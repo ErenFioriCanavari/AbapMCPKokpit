@@ -108,6 +108,7 @@ async function checkAll(clear = false) {
 }
 
 async function refresh() {
+  state.rules = {}; // CLAUDE.md de yeniden okunsun
   await loadCustomers();
   await checkAll(true);
 }
@@ -123,8 +124,8 @@ function renderNav() {
     return `
       <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)}">
         <span class="nav-swatch">${esc(initials(c.id))}</span>
-        <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${esc(sub)}</div></span>
-        <span class="dot ${a.cls}" title="${a.ok}/${a.total} erişilebilir"></span>
+        <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${c.problems.length ? '<span style="color:var(--bad)">Ayar hatası</span>' : esc(sub)}</div></span>
+        <span class="dot ${a.cls}" title="${a.ok}/${a.total} port açık"></span>
       </button>`;
   };
   const own = state.customers.filter((c) => !c.isCustomer && match(c));
@@ -190,18 +191,19 @@ function renderHome() {
           <div><div class="tile-name">${esc(c.id)}</div><div class="tile-kind">${c.isCustomer ? 'Müşteri' : 'Şirket içi'} · ${kindLabel(c)}</div></div>
         </div>
         ${rows.join('') || '<div class="tile-row">Bağlantı tanımı yok</div>'}
+        ${c.problems.length ? `<div class="tile-row" title="${esc(c.problems.join('\n'))}"><span class="badge bad">Ayar hatası</span><span class="grow">${esc(c.problems[0])}</span></div>` : ''}
       </button>`;
   };
 
   return `
     <div class="page">
       <h1 class="page-title">Genel bakış</h1>
-      <p class="page-sub">${cs.length} müşteri klasörü · ${systems.length} SAP bağlantısı${cs.some((c) => c.cloud) ? ` · ${cs.filter((c) => c.cloud).length} Public Cloud` : ''}</p>
+      <p class="page-sub">${cs.length} klasör · ${systems.length} SAP bağlantısı${cs.some((c) => c.cloud) ? ` · ${cs.filter((c) => c.cloud).length} Public Cloud` : ''}</p>
       <div class="stats">
-        ${stat('Erişilebilir uçlar', checking ? '…' : reachOk, reachTotal, checking ? 0 : pct(reachOk, reachTotal))}
+        ${stat('Açık portlar', checking ? '…' : reachOk, reachTotal, checking ? 0 : pct(reachOk, reachTotal))}
         ${stat('Şifresi Windows kasasında', vaultOk, vaultSys.length, pct(vaultOk, vaultSys.length), vaultOk < vaultSys.length ? 'var(--warn)' : '')}
         ${stat('Salt okunur bağlantı', ro, systems.length, pct(ro, systems.length), 'var(--accent)')}
-        ${stat('Müşteri / şirket içi', `${cs.filter((c) => c.isCustomer).length}`, null, null)}
+        ${stat('Müşteri / şirket içi', `${cs.filter((c) => c.isCustomer).length} / ${cs.filter((c) => !c.isCustomer).length}`, null, null)}
       </div>
       <div class="section-title">Şirket içi sistemler</div>
       <div class="tiles">${cs.filter((c) => !c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
@@ -212,7 +214,7 @@ function renderHome() {
 
 // ---------- Müşteri ayrıntısı ----------
 
-function statusPill(r, checking, okText = 'Erişilebilir', badText = 'Erişilemiyor') {
+function statusPill(r, checking, okText = 'Port açık', badText = 'Port kapalı') {
   if (checking) return '<span class="pill"><span class="dot wait"></span>Kontrol ediliyor</span>';
   return r?.ok
     ? `<span class="pill ok"><span class="dot ok"></span>${okText} <span class="ms">${r.ms} ms</span></span>`
@@ -253,7 +255,7 @@ function systemCard(c, s) {
       <div class="card-head">
         <span class="row-icon">${ICON.server}</span>
         <span class="card-title">${esc(s.name)}</span>
-        ${statusPill(st?.systems[s.name], !st, 'Erişilebilir', 'Erişilemiyor · VPN?')}
+        ${statusPill(st?.systems[s.name], !st, 'Port açık', 'Porta ulaşılamıyor · VPN?')}
         <span class="spacer"></span>
         <label class="switch" title="${locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
@@ -277,6 +279,12 @@ function systemCard(c, s) {
             ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
             : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
         </div>
+        <div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
+          <div class="row-label">Güvenlik ayarları</div>
+          <div class="badges">
+            <span class="badge ${s.insecure ? 'warn' : 'ok'}" title="--insecure / SAP_INSECURE">TLS sertifikası ${s.insecure ? 'doğrulanmıyor' : 'doğrulanıyor'}</span>
+            <span class="badge ${s.transportable ? 'warn' : ''}" title="--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS">Taşınabilir paketlerde düzenleme ${s.transportable ? 'açık' : 'kapalı'}</span>
+          </div></div></div>
         ${credRow}
       </div>
     </div>`;
@@ -322,7 +330,8 @@ function renderDetail(c) {
       invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = `Okunamadı: ${e}`; render(); });
     }
   } else {
-    body = c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
+    body = c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
+    body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
     if (!body) body = '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
     body += `<div class="note" style="margin-top:16px">${ICON.info}<div>Paket ve salt okunur değişikliklerinden önce dosyanın yedeği <code class="mono">_kokpit\\yedek\\${esc(c.id)}</code> altına alınır. Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</div></div>`;
   }
@@ -337,7 +346,7 @@ function renderDetail(c) {
           <div class="badges">
             <span class="badge cust">${c.isCustomer ? 'Müşteri' : 'Şirket içi'}</span>
             <span class="badge">${kindLabel(c)}</span>
-            ${a.total ? `<span class="badge ${a.cls === 'ok' ? 'ok' : a.cls === 'wait' ? '' : a.cls === 'part' ? 'warn' : 'bad'}">${a.cls === 'wait' ? 'Kontrol ediliyor' : `${a.ok}/${a.total} erişilebilir`}</span>` : ''}
+            ${a.total ? `<span class="badge ${a.cls === 'ok' ? 'ok' : a.cls === 'wait' ? '' : a.cls === 'part' ? 'warn' : 'bad'}">${a.cls === 'wait' ? 'Kontrol ediliyor' : `${a.ok}/${a.total} port açık`}</span>` : ''}
           </div>
         </div>
         <div class="actions">
@@ -388,7 +397,8 @@ function markdown(text) {
       const items = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
         const m = lines[i].match(/^(\s*)([-*]|\d+\.)\s+(.*)/);
-        items.push(`<li style="margin-left:${Math.floor(m[1].length / 2) * 18}px">${inline(m[3])}</li>`);
+        const num = /^\d/.test(m[2]);
+        items.push(`<li ${num ? `value="${parseInt(m[2], 10)}"` : ''} style="margin-left:${Math.floor(m[1].length / 2) * 18}px;${num ? 'list-style-type:decimal' : ''}">${inline(m[3])}</li>`);
         i++;
       }
       out.push(`<ul>${items.join('')}</ul>`);
@@ -581,13 +591,16 @@ $('#main').addEventListener('change', async (e) => {
   const value = cb.checked;
   cb.checked = !value; // onaydan sonra gerçek durumdan yeniden çizilecek
   const sys = cb.dataset.ro;
+  // SAP_READ_ONLY .env'dedir: --read-only ile sabit olmayan tüm sunucuları birlikte etkiler.
+  const names = c.systems.filter((s) => s.readOnlySource === 'env').map((s) => s.name);
+  const target = `<b>${esc(c.id)} · ${names.map(esc).join(', ')}</b> ${names.length > 1 ? 'bağlantılarının hepsinde (ayar ortaktır)' : 'bağlantısında'}`;
   const ok = await confirmDialog(value
-    ? { title: 'Salt okunur yapılsın mı?', text: `<b>${esc(c.id)} · ${esc(sys)}</b> bağlantısında oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
-    : { title: 'Yazma izni açılsın mı?', text: `<b>${esc(c.id)} · ${esc(sys)}</b> bağlantısında Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`, ok: 'Yazma iznini aç', danger: true });
+    ? { title: 'Salt okunur yapılsın mı?', text: `${target} oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
+    : { title: 'Yazma izni açılsın mı?', text: `${target} Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`, ok: 'Yazma iznini aç', danger: true });
   if (!ok) return;
   try {
     await call('salt_okunur', { id: c.id, sistem: sys, deger: value });
-    toast(`${c.id} · ${sys}: ${value ? 'salt okunur' : 'yazılabilir'} (yedek alındı). Açık Claude oturumlarını yeniden başlatın.`);
+    toast(`${c.id} · ${names.join(', ')}: ${value ? 'salt okunur' : 'yazılabilir'} (yedek alındı). Açık Claude oturumlarını yeniden başlatın.`);
     await loadCustomers();
   } catch {}
 });

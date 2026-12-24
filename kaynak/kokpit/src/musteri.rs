@@ -22,6 +22,8 @@ pub struct Customer {
     pub workspace: String,
     pub systems: Vec<System>,
     pub cloud: Option<Cloud>,
+    /// Kullanıcıya gösterilecek ayar hataları (bozuk JSON, eksik dosya...).
+    pub problems: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -37,6 +39,10 @@ pub struct System {
     pub read_only: bool,
     /// Salt okunur ayarının kaynağı: "env" (.env, kokpitten değiştirilebilir) | "flag" (--read-only, kilitli)
     pub read_only_source: String,
+    /// TLS sertifikası doğrulanmıyor (--insecure / SAP_INSECURE).
+    pub insecure: bool,
+    /// Taşınabilir paketlerde düzenleme açık (--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS).
+    pub transportable: bool,
     pub packages: Vec<String>,
     pub cred_target: Option<String>,
     pub cred_saved: bool,
@@ -120,106 +126,156 @@ pub fn workspace_file(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.extension().map(|x| x == "code-workspace").unwrap_or(false))
 }
 
+/// `_` ve `.` ile başlayan klasörler müşteri değildir.
+fn is_customer_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(['_', '.']) && !name.contains(['/', '\\', ':'])
+}
+
+fn vault_users() -> HashMap<String, String> {
+    kasa::list(&format!("{}*", kasa::PREFIX)).into_iter().collect()
+}
+
 pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
-    let vault: HashMap<String, String> = kasa::list(&format!("{}*", kasa::PREFIX)).into_iter().collect();
-    let mut list = Vec::new();
-    let Ok(entries) = fs::read_dir(mcp_dir) else { return list };
-    for ent in entries.flatten() {
-        let name = ent.file_name().to_string_lossy().to_string();
-        let dir = ent.path();
-        if !dir.is_dir() || name.starts_with('_') || name.starts_with('.') {
-            continue;
-        }
-        let Some(ws_path) = workspace_file(&dir) else { continue };
-        let ws = dosya::read_text(&ws_path).and_then(|t| dosya::parse_jsonc(&t)).unwrap_or(Value::Null);
-        let s = &ws["settings"];
-        let title = s["window.title"].as_str().unwrap_or("");
-        let label = title
-            .split_once('[')
-            .and_then(|(_, r)| r.split_once(']'))
-            .map(|(l, _)| l.to_string())
-            .unwrap_or_else(|| name.clone());
-        let color = s["workbench.colorCustomizations"]["titleBar.activeBackground"]
-            .as_str()
-            .unwrap_or("#64748b")
-            .to_string();
-        let md = dosya::read_text(&dir.join("CLAUDE.md"));
-
-        let mut c = Customer {
-            id: name.clone(),
-            label,
-            color,
-            is_customer: title.to_uppercase().contains("MÜŞTERİ") || title.to_uppercase().contains("MUSTERI"),
-            kind: "bilinmiyor".into(),
-            summary: md.as_deref().map(system_summary).unwrap_or_default(),
-            has_start_script: dir.join("start-claude.ps1").exists(),
-            has_rules: md.is_some(),
-            workspace: ws_path.file_name().unwrap().to_string_lossy().to_string(),
-            systems: vec![],
-            cloud: None,
-        };
-
-        if !s["adt.mcpServer.enabled"].is_null() || !s["adt.mcpServer.port"].is_null() {
-            c.kind = "cloud".into();
-            let r = &s["adt.mcpServer.accessRestrictions"];
-            c.cloud = Some(Cloud {
-                port: s["adt.mcpServer.port"].as_u64().unwrap_or(0) as u16,
-                enabled: s["adt.mcpServer.enabled"].as_bool().unwrap_or(false),
-                destination: r["destinations"].as_str().unwrap_or("").to_string(),
-                packages: r["packages-objectChanges"].as_str().unwrap_or("").to_string(),
-            });
-        }
-
-        if let Some(mcp) = dosya::read_text(&dir.join(".mcp.json")).and_then(|t| dosya::parse_jsonc(&t)) {
-            if c.kind == "bilinmiyor" {
-                c.kind = "onprem".into();
-            }
-            let env = dosya::read_env(&dir.join(".env"));
-            if let Some(servers) = mcp["mcpServers"].as_object() {
-                for (sname, srv) in servers {
-                    let command = srv["command"].as_str().unwrap_or("");
-                    let raw_args: Vec<String> = srv["args"]
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default();
-                    let Some((cred_target, args, launcher)) = split_launcher(command, &raw_args) else { continue };
-                    let own_url = arg_value(&args, "--url");
-                    let from_env = |k: &str| if own_url.is_some() { String::new() } else { env.get(k).unwrap_or("").to_string() };
-                    let flag_ro = args.iter().any(|a| a == "--read-only");
-                    let env_ro = own_url.is_none() && env.get("SAP_READ_ONLY").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
-                    let cred_saved = cred_target.as_ref().map(|t| vault.contains_key(t)).unwrap_or(false);
-                    let cred_user = cred_target.as_ref().and_then(|t| vault.get(t)).cloned().unwrap_or_default();
-                    let user_flag = arg_value(&args, "--user");
-                    let user = effective_user(user_flag.as_deref(), &cred_user, &from_env("SAP_USER"));
-                    c.systems.push(System {
-                        name: sname.clone(),
-                        url: own_url.clone().unwrap_or_else(|| env.get("SAP_URL").unwrap_or("").to_string()),
-                        client: arg_value(&args, "--client").unwrap_or_else(|| from_env("SAP_CLIENT")),
-                        user,
-                        user_locked: user_flag.is_some(),
-                        read_only: flag_ro || env_ro,
-                        read_only_source: if flag_ro || own_url.is_some() { "flag".into() } else { "env".into() },
-                        packages: arg_value(&args, "--allowed-packages")
-                            .map(|p| p.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
-                            .unwrap_or_default(),
-                        cred_target,
-                        cred_saved,
-                        cred_user,
-                        plain_password: own_url.is_none() && env.has_plain_password,
-                        launcher: launcher.into(),
-                    });
-                }
-            }
-        }
-        list.push(c);
-    }
+    let vault = vault_users();
+    let Ok(entries) = fs::read_dir(mcp_dir) else { return Vec::new() };
+    let mut list: Vec<Customer> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| is_customer_name(n))
+        .map(|n| read_customer(mcp_dir, &n, &vault))
+        .collect();
     // Önce şirket içi sistemler, sonra müşteriler; kendi içinde alfabetik.
     list.sort_by(|a, b| a.is_customer.cmp(&b.is_customer).then(a.id.to_lowercase().cmp(&b.id.to_lowercase())));
     list
 }
 
+/// Tek bir müşteri klasörünü okur. Okunamayan ayarlar `problems` listesine yazılır.
+fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) -> Customer {
+    let dir = mcp_dir.join(name);
+    let mut problems = Vec::new();
+    let ws_path = workspace_file(&dir);
+    let ws = match &ws_path {
+        None => {
+            problems.push("Workspace dosyası (.code-workspace) yok; VS Code buradan açılamaz.".to_string());
+            Value::Null
+        }
+        Some(p) => dosya::read_text(p).and_then(|t| dosya::parse_jsonc(&t)).unwrap_or_else(|| {
+            problems.push("Workspace dosyası okunamadı veya geçerli JSON değil.".to_string());
+            Value::Null
+        }),
+    };
+    let s = &ws["settings"];
+    let title = s["window.title"].as_str().unwrap_or("");
+    let label = title
+        .split_once('[')
+        .and_then(|(_, r)| r.split_once(']'))
+        .map(|(l, _)| l.to_string())
+        .unwrap_or_else(|| name.to_string());
+    let color = s["workbench.colorCustomizations"]["titleBar.activeBackground"]
+        .as_str()
+        .unwrap_or("#64748b")
+        .to_string();
+    let md = dosya::read_text(&dir.join("CLAUDE.md"));
+
+    let mut c = Customer {
+        id: name.to_string(),
+        label,
+        color,
+        // Başlık okunamıyorsa ihtiyatlı davran: müşteri sistemi say.
+        is_customer: ws.is_null() || title.to_uppercase().contains("MÜŞTERİ") || title.to_uppercase().contains("MUSTERI"),
+        kind: "bilinmiyor".into(),
+        summary: md.as_deref().map(system_summary).unwrap_or_default(),
+        has_start_script: dir.join("start-claude.ps1").exists(),
+        has_rules: md.is_some(),
+        workspace: ws_path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        systems: vec![],
+        cloud: None,
+        problems,
+    };
+
+    if !s["adt.mcpServer.enabled"].is_null() || !s["adt.mcpServer.port"].is_null() {
+        c.kind = "cloud".into();
+        let r = &s["adt.mcpServer.accessRestrictions"];
+        c.cloud = Some(Cloud {
+            port: s["adt.mcpServer.port"].as_u64().unwrap_or(0) as u16,
+            enabled: s["adt.mcpServer.enabled"].as_bool().unwrap_or(false),
+            destination: r["destinations"].as_str().unwrap_or("").to_string(),
+            packages: r["packages-objectChanges"].as_str().unwrap_or("").to_string(),
+        });
+    }
+
+    let mcp_path = dir.join(".mcp.json");
+    let mcp_text = dosya::read_text(&mcp_path);
+    let mcp = mcp_text.as_deref().and_then(dosya::parse_jsonc);
+    if mcp_path.exists() {
+        if mcp.is_none() {
+            c.problems.push(".mcp.json okunamadı veya geçerli JSON değil; bağlantılar gösterilemiyor.".into());
+        } else if mcp_text.is_some_and(|t| serde_json::from_str::<Value>(&t).is_err()) {
+            c.problems.push(".mcp.json yorum veya fazladan virgül içeriyor; paketler buradan kaydedilemez.".into());
+        }
+    } else if c.cloud.is_none() && !ws.is_null() {
+        c.problems.push(".mcp.json yok; bağlantı tanımlı değil.".into());
+    }
+    if let Some(mcp) = mcp {
+        if c.kind == "bilinmiyor" {
+            c.kind = "onprem".into();
+        }
+        let env = dosya::read_env(&dir.join(".env"));
+        if let Some(servers) = mcp["mcpServers"].as_object() {
+            for (sname, srv) in servers {
+                let command = srv["command"].as_str().unwrap_or("");
+                let raw_args: Vec<String> = srv["args"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let Some((cred_target, args, launcher)) = split_launcher(command, &raw_args) else {
+                    c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp ile başlamıyor)."));
+                    continue;
+                };
+                let own_url = arg_value(&args, "--url");
+                let from_env = |k: &str| if own_url.is_some() { String::new() } else { env.get(k).unwrap_or("").to_string() };
+                let flag_ro = args.iter().any(|a| a == "--read-only");
+                // vsp .env'i --url verilmiş sunucularda da okur; bu ayarlar yalnızca bağlantıya bağlı değildir.
+                let env_on = |k: &str| env.get(k).is_some_and(dosya::is_true);
+                let has_flag = |f: &str| args.iter().any(|a| a == f);
+                if own_url.is_none() && env.get("SAP_URL").unwrap_or("").is_empty() {
+                    c.problems.push(format!("{sname}: .env dosyasında SAP_URL yok."));
+                }
+                let cred_saved = cred_target.as_ref().map(|t| vault.contains_key(t)).unwrap_or(false);
+                let cred_user = cred_target.as_ref().and_then(|t| vault.get(t)).cloned().unwrap_or_default();
+                let user_flag = arg_value(&args, "--user");
+                let user = effective_user(user_flag.as_deref(), &cred_user, &from_env("SAP_USER"));
+                c.systems.push(System {
+                    name: sname.clone(),
+                    url: own_url.clone().unwrap_or_else(|| env.get("SAP_URL").unwrap_or("").to_string()),
+                    client: arg_value(&args, "--client").unwrap_or_else(|| from_env("SAP_CLIENT")),
+                    user,
+                    user_locked: user_flag.is_some(),
+                    read_only: flag_ro || env_on("SAP_READ_ONLY"),
+                    read_only_source: if flag_ro { "flag".into() } else { "env".into() },
+                    insecure: has_flag("--insecure") || env_on("SAP_INSECURE"),
+                    transportable: has_flag("--allow-transportable-edits") || env_on("SAP_ALLOW_TRANSPORTABLE_EDITS"),
+                    packages: arg_value(&args, "--allowed-packages")
+                        .map(|p| p.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+                        .unwrap_or_default(),
+                    cred_target,
+                    cred_saved,
+                    cred_user,
+                    plain_password: own_url.is_none() && env.has_plain_password,
+                    launcher: launcher.into(),
+                });
+            }
+        }
+    }
+    c
+}
+
 pub fn find(mcp_dir: &Path, id: &str) -> Result<Customer, String> {
-    scan(mcp_dir).into_iter().find(|c| c.id == id).ok_or_else(|| format!("Müşteri bulunamadı: {id}"))
+    if !is_customer_name(id) || !mcp_dir.join(id).is_dir() {
+        return Err(format!("Müşteri bulunamadı: {id}"));
+    }
+    Ok(read_customer(mcp_dir, id, &vault_users()))
 }
 
 pub fn find_system(c: &Customer, system: &str) -> Result<System, String> {
@@ -282,7 +338,7 @@ pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
         return Err(format!("{system} için salt okunur ayarı .mcp.json'da sabit; kokpitten değiştirilemez."));
     }
     let file = mcp_dir.join(id).join(".env");
-    if s.plain_password {
+    if dosya::read_env(&file).has_plain_password {
         // Yedek, şifrenin bir kopyasını daha oluştururdu.
         return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
     }
@@ -293,6 +349,7 @@ pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dosya::tests::Gecici;
 
     fn system(user: &str, user_locked: bool) -> System {
         System {
@@ -303,6 +360,8 @@ mod tests {
             user_locked,
             read_only: true,
             read_only_source: "flag".into(),
+            insecure: false,
+            transportable: false,
             packages: vec![],
             cred_target: None,
             cred_saved: false,
@@ -310,6 +369,84 @@ mod tests {
             plain_password: false,
             launcher: "exe".into(),
         }
+    }
+
+    /// Geçici MCP klasöründe bir müşteri oluşturur; None verilen dosya yazılmaz.
+    fn kur(d: &Gecici, id: &str, ws: Option<&str>, mcp: Option<&str>, env: Option<&str>) -> Customer {
+        let dir = d.0.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        for (ad, icerik) in [("x.code-workspace", ws), (".mcp.json", mcp), (".env", env)] {
+            if let Some(t) = icerik {
+                fs::write(dir.join(ad), t).unwrap();
+            }
+        }
+        find(&d.0, id).unwrap()
+    }
+
+    const WS: &str = r#"{"settings":{"window.title":"[X - MÜŞTERİ] a"}}"#;
+    const MCP: &str = r#"{"mcpServers":{
+        "Dev":{"command":"C:\\a\\vsp-baslat.exe","args":["SAP-Kokpit:_Yok:Dev","vsp.exe","--allowed-packages","ZPP"]},
+        "Url":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:_Yok:Url","vsp.exe","--url","https://b","--insecure"]},
+        "Prod":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:_Yok:Prod","vsp.exe","--url","https://c","--read-only"]}}}"#;
+
+    #[test]
+    fn saglam_musteri_okunur() {
+        let d = Gecici::new("saglam");
+        let env = "SAP_URL=https://a\nSAP_READ_ONLY=true # not\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n";
+        let c = kur(&d, "A", Some(WS), Some(MCP), Some(env));
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert!(c.is_customer);
+        let s = |n: &str| find_system(&c, n).unwrap();
+        assert_eq!((s("Dev").url.as_str(), s("Url").url.as_str()), ("https://a", "https://b"));
+        // --url verilmiş sunucuda da .env'deki salt okunur ayarı geçerlidir.
+        assert!(s("Url").read_only && s("Url").read_only_source == "env");
+        assert_eq!(s("Prod").read_only_source, "flag");
+        assert!(s("Url").insecure && !s("Dev").insecure && s("Dev").transportable);
+    }
+
+    #[test]
+    fn bozuk_ayarlar_bildirilir() {
+        let d = Gecici::new("bozuk");
+        let sorun = |c: Customer, t: &str| assert!(c.problems.iter().any(|p| p.contains(t)), "{t}: {:?}", c.problems);
+        let ws_yok = kur(&d, "WsYok", None, Some(MCP), Some("SAP_URL=https://a"));
+        assert!(ws_yok.is_customer && ws_yok.systems.len() == 3);
+        sorun(ws_yok, "Workspace dosyası (.code-workspace) yok");
+        sorun(kur(&d, "WsBozuk", Some("{"), Some(MCP), Some("SAP_URL=https://a")), "Workspace dosyası okunamadı");
+        sorun(kur(&d, "McpBozuk", Some(WS), Some("{"), None), ".mcp.json okunamadı");
+        sorun(kur(&d, "McpYok", Some(WS), None, None), ".mcp.json yok");
+        sorun(kur(&d, "Yorum", Some(WS), Some(&format!("// not\n{MCP}")), Some("SAP_URL=https://a")), "yorum");
+        sorun(kur(&d, "EnvYok", Some(WS), Some(MCP), None), "Dev: .env dosyasında SAP_URL yok");
+        sorun(kur(&d, "Baska", Some(WS), Some(r#"{"mcpServers":{"X":{"command":"npx"}}}"#), None), "X: bu sunucuyu");
+        fs::create_dir_all(d.0.join("_kokpit")).unwrap();
+        assert_eq!(scan(&d.0).len(), 7);
+        for id in ["_kokpit", "..", "", "A\\..\\WsYok", "Olmayan"] {
+            assert!(find(&d.0, id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn kayitlar_dosyaya_yazilir_ve_yedeklenir() {
+        let d = Gecici::new("kayit");
+        kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a\nSAP_READ_ONLY=false\n"));
+        let k = d.0.join("_kokpit");
+        set_packages(&d.0, &k, "A", "Dev", &["zmm".into()]).unwrap();
+        set_read_only(&d.0, &k, "A", "Dev", true).unwrap();
+        assert!(set_read_only(&d.0, &k, "A", "Prod", false).is_err());
+        let c = find(&d.0, "A").unwrap();
+        assert_eq!(c.systems[0].packages, ["ZMM"]);
+        assert!(c.systems.iter().all(|s| s.read_only));
+        assert_eq!(fs::read_dir(k.join("yedek").join("A")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn acik_sifreli_env_yedeklenmez() {
+        let d = Gecici::new("acik");
+        kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a\nSAP_PASSWORD=x\n"));
+        let k = d.0.join("_kokpit");
+        for s in ["Dev", "Url"] {
+            assert!(set_read_only(&d.0, &k, "A", s, true).is_err());
+        }
+        assert!(!k.exists());
     }
 
     fn paketler(l: &[&str]) -> Result<Vec<String>, String> {

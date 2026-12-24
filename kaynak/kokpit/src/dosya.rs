@@ -62,6 +62,12 @@ pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&cleaned).ok()
 }
 
+/// .env'deki açık/kapalı değer. vsp-baslat'taki okumayla aynı: true/1, sonda açıklama olabilir.
+pub fn is_true(value: &str) -> bool {
+    let v = value.split(" #").next().unwrap_or("").trim().trim_matches(['"', '\'']);
+    v.eq_ignore_ascii_case("true") || v == "1"
+}
+
 /// .env satırları. Şifre benzeri anahtarların değeri döndürülmez; yalnızca dolu olup olmadığı bildirilir.
 pub struct EnvFile {
     pub values: Vec<(String, String)>,
@@ -172,14 +178,14 @@ pub fn backup(kokpit_dir: &Path, customer: &str, file: &Path) -> Result<PathBuf,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
 
     /// Test bitince silinen geçici klasör.
-    struct Gecici(PathBuf);
+    pub(crate) struct Gecici(pub(crate) PathBuf);
     impl Gecici {
-        fn new(ad: &str) -> Self {
+        pub(crate) fn new(ad: &str) -> Self {
             let d = std::env::temp_dir().join(format!("kokpit-test-{}-{ad}", std::process::id()));
             fs::create_dir_all(&d).unwrap();
             Gecici(d)
