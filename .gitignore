@@ -9,3 +9,6 @@ target/
 # Şifre / yerel ayar
 .env
 .env.*
+
+# derle.ps1 üretir (bilgisayara özel yol)
+/kaynak/.cargo/config.toml
