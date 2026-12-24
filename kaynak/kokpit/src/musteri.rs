@@ -226,7 +226,8 @@ pub fn find_system(c: &Customer, system: &str) -> Result<System, String> {
     c.systems.iter().find(|s| s.name == system).cloned().ok_or_else(|| format!("Sistem bulunamadı: {system}"))
 }
 
-/// SAP paket adı: harf, rakam, _, /, $ ve * (joker). Boş liste kabul edilmez (kısıtsız erişim anlamına gelir).
+/// SAP paket adı: harf, rakam, _, /, $ ve * (joker). Boş liste ve tek başına `*` kabul edilmez
+/// (kısıtsız erişim anlamına gelir).
 pub fn normalize_packages(packages: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for p in packages {
@@ -236,6 +237,9 @@ pub fn normalize_packages(packages: &[String]) -> Result<Vec<String>, String> {
         }
         if p.len() > 30 || !p.chars().all(|c| c.is_ascii_alphanumeric() || "_/$*".contains(c)) {
             return Err(format!("Geçersiz paket adı: {p}"));
+        }
+        if p.chars().all(|c| c == '*') {
+            return Err("Tek başına * kullanılamaz: tüm paketlere yazma izni verir. Z* gibi bir ön ek yazın.".into());
         }
         if !out.contains(&p) {
             out.push(p);
@@ -266,7 +270,7 @@ pub fn set_packages(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, p
     }
     dosya::backup(kokpit_dir, id, &file)?;
     let out = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n";
-    fs::write(&file, out).map_err(|e| format!(".mcp.json yazılamadı: {e}"))?;
+    dosya::write_safe(&file, &out).map_err(|e| format!(".mcp.json yazılamadı: {e}"))?;
     Ok(pk)
 }
 
@@ -280,7 +284,7 @@ pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
     let file = mcp_dir.join(id).join(".env");
     if s.plain_password {
         // Yedek, şifrenin bir kopyasını daha oluştururdu.
-        return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına taşıyın.".into());
+        return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
     }
     dosya::backup(kokpit_dir, id, &file)?;
     dosya::set_env_value(&file, "SAP_READ_ONLY", if value { "true" } else { "false" })
@@ -305,6 +309,22 @@ mod tests {
             cred_user: String::new(),
             plain_password: false,
             launcher: "exe".into(),
+        }
+    }
+
+    fn paketler(l: &[&str]) -> Result<Vec<String>, String> {
+        normalize_packages(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn paket_adlari_duzeltilir() {
+        assert_eq!(paketler(&[" zpp ", "ZPP", "", "z*", "$tmp", "/ABC/X"]).unwrap(), ["ZPP", "Z*", "$TMP", "/ABC/X"]);
+    }
+
+    #[test]
+    fn kisitsiz_veya_gecersiz_paket_reddedilir() {
+        for l in [&[][..], &["", " "], &["*"], &["ZPP", "**"], &["ZPP,ZMM"], &["Z-X"]] {
+            assert!(paketler(l).is_err(), "{l:?}");
         }
     }
 

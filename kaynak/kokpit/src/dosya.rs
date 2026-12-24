@@ -1,6 +1,7 @@
 //! Dosya yardımcıları: JSONC okuma, .env okuma/yazma, yedek alma.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn read_text(path: &Path) -> Option<String> {
@@ -103,6 +104,21 @@ pub fn read_env(path: &Path) -> EnvFile {
     e
 }
 
+/// Dosyayı yarım kalmayacak biçimde yazar: önce yanındaki geçici dosyaya, sonra ad değiştirerek yerine.
+/// Hata olursa eski dosya olduğu gibi kalır.
+pub fn write_safe(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".kokpit-gecici");
+    let tmp = path.with_file_name(name);
+    let result = fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(content.as_bytes()).and_then(|_| f.sync_all()))
+        .and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// .env içinde tek bir anahtarı ayarlar; diğer satırlar (BOM ve satır sonları dahil) aynen kalır.
 pub fn set_env_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let raw = fs::read_to_string(path).map_err(|e| format!(".env okunamadı: {e}"))?;
@@ -131,7 +147,7 @@ pub fn set_env_value(path: &Path, key: &str, value: &str) -> Result<(), String> 
             lines.push(format!("{key}={value}"));
         }
     }
-    fs::write(path, lines.join(eol)).map_err(|e| format!(".env yazılamadı: {e}"))
+    write_safe(path, &lines.join(eol)).map_err(|e| format!(".env yazılamadı: {e}"))
 }
 
 /// Yerel saatle zaman damgası: 20261224-153012
@@ -153,4 +169,87 @@ pub fn backup(kokpit_dir: &Path, customer: &str, file: &Path) -> Result<PathBuf,
     let dest = dir.join(format!("{}-{}", timestamp(), name));
     fs::copy(file, &dest).map_err(|e| format!("Yedek alınamadı: {e}"))?;
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Test bitince silinen geçici klasör.
+    struct Gecici(PathBuf);
+    impl Gecici {
+        fn new(ad: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("kokpit-test-{}-{ad}", std::process::id()));
+            fs::create_dir_all(&d).unwrap();
+            Gecici(d)
+        }
+    }
+    impl Drop for Gecici {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn guvenli_yazma_gecici_dosya_birakmaz() {
+        let d = Gecici::new("yaz");
+        let f = d.0.join(".env");
+        write_safe(&f, "bir").unwrap();
+        write_safe(&f, "iki").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "iki");
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn yazma_basarisizsa_eski_dosya_kalir() {
+        let d = Gecici::new("kilit");
+        let f = d.0.join(".mcp.json");
+        fs::write(&f, "eski").unwrap();
+        let kilit = fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert!(write_safe(&f, "yeni").is_err());
+        drop(kilit);
+        assert_eq!(fs::read_to_string(&f).unwrap(), "eski");
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn env_degeri_degisir_gerisi_aynen_kalir() {
+        let d = Gecici::new("env");
+        let f = d.0.join(".env");
+        fs::write(&f, "\u{feff}SAP_READ_ONLY=false\r\n# not\r\nSAP_USER=a\r\n").unwrap();
+        set_env_value(&f, "SAP_READ_ONLY", "true").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "\u{feff}SAP_READ_ONLY=true\r\n# not\r\nSAP_USER=a\r\n");
+        set_env_value(&f, "YENI", "1").unwrap();
+        assert!(fs::read_to_string(&f).unwrap().ends_with("SAP_USER=a\r\nYENI=1\r\n"));
+    }
+
+    #[test]
+    fn env_sifreyi_dondurmez() {
+        let d = Gecici::new("sifre");
+        let f = d.0.join(".env");
+        fs::write(&f, "SAP_USER=a\nSAP_PASSWORD=gizli\n").unwrap();
+        let e = read_env(&f);
+        assert!(e.has_plain_password);
+        assert_eq!(e.get("SAP_USER"), Some("a"));
+        assert_eq!(e.get("SAP_PASSWORD"), None);
+    }
+
+    #[test]
+    fn yorumlu_json_okunur() {
+        let v = parse_jsonc("{ // yorum\n \"url\": \"https://x//y\", /* blok */ \"l\": [1, 2,],\n}").unwrap();
+        assert_eq!(v["url"], "https://x//y");
+        assert_eq!(v["l"].as_array().unwrap().len(), 2);
+        assert!(parse_jsonc("{ bozuk").is_none());
+    }
+
+    #[test]
+    fn yedek_ayni_icerikle_alinir() {
+        let d = Gecici::new("yedek");
+        let f = d.0.join(".env");
+        fs::write(&f, "x").unwrap();
+        let y = backup(&d.0, "Musteri", &f).unwrap();
+        assert!(y.starts_with(d.0.join("yedek").join("Musteri")));
+        assert_eq!(fs::read_to_string(y).unwrap(), "x");
+    }
 }

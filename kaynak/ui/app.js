@@ -19,6 +19,9 @@ const state = {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** Aramada I, İ, ı ve i aynı sayılır: Türkçe küçültme "ISD"yi "ısd" yapar ve "isd" araması bulamazdı. */
+const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
+
 const ICON = {
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
@@ -112,8 +115,8 @@ async function refresh() {
 // ---------- Kenar çubuğu ----------
 
 function renderNav() {
-  const q = state.query.toLocaleLowerCase('tr');
-  const match = (c) => !q || `${c.id} ${c.label} ${c.summary}`.toLocaleLowerCase('tr').includes(q);
+  const q = fold(state.query);
+  const match = (c) => !q || fold(`${c.id} ${c.label} ${c.summary}`).includes(q);
   const item = (c) => {
     const a = aggregate(c);
     const sub = c.kind === 'cloud' ? 'Public Cloud' : `${kindLabel(c)} · ${c.systems.length} sistem`;
@@ -231,8 +234,12 @@ function systemCard(c, s) {
 
   let credRow = '';
   if (s.plainPassword) {
+    const adim = !s.credTarget ? 'Bu sistem Windows kasasını kullanmıyor; .mcp.json önce vsp-baslat.exe ile düzenlenmeli.'
+      : s.credSaved ? 'Kasada kayıt var; .env dosyasındaki şifre satırını silin.'
+      : 'Önce şifreyi kasaya girin, sonra .env dosyasındaki şifre satırını silin.';
     credRow = `<div class="row"><span class="row-icon">${ICON.key}</span><div class="row-main">
-      <div class="row-label">Şifre</div><div class="row-desc" style="color:var(--bad)">.env dosyasında açık metin olarak duruyor. Kasaya taşınmalı.</div></div></div>`;
+      <div class="row-label">Şifre</div><div class="row-desc" style="color:var(--bad)">.env dosyasında açık metin olarak duruyor. ${adim}</div></div>
+      ${s.credTarget ? `<button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button>` : ''}</div>`;
   } else if (s.credTarget) {
     credRow = `<div class="row"><span class="row-icon">${ICON.key}</span><div class="row-main">
         <div class="row-label">Windows kasası</div>
@@ -514,15 +521,32 @@ $('#main').addEventListener('click', async (e) => {
   if (t.dataset.pkgCancel !== undefined) { state.editing = null; return render(); }
   if (t.dataset.chipDel !== undefined) { state.editing.draft.splice(Number(t.dataset.chipDel), 1); return render(); }
   if (t.dataset.pkgSave && c) {
+    if (!state.editing) return;
     addChipFromInput();
+    render(); // onay veya hata sırasında yazılan paket ekranda kalsın
+    const draft = [...state.editing.draft];
+    if (!(await confirmPackages(c, c.systems.find((s) => s.name === t.dataset.pkgSave), draft))) return;
     try {
-      const saved = await call('paketleri_kaydet', { id: c.id, sistem: t.dataset.pkgSave, paketler: state.editing.draft });
+      const saved = await call('paketleri_kaydet', { id: c.id, sistem: t.dataset.pkgSave, paketler: draft });
       state.editing = null;
       toast(`${c.id} · ${t.dataset.pkgSave}: ${saved.length} paket kaydedildi (yedek alındı).`);
       await loadCustomers();
     } catch {}
   }
 });
+
+/** Yazma alanı genişliyorsa onay ister. Kısıtsız sisteme paket eklemek daraltmadır, sorulmaz. */
+async function confirmPackages(c, s, draft) {
+  const added = draft.filter((p) => !s.packages.includes(p));
+  if (!s.packages.length || !added.length) return true;
+  const wide = added.filter((p) => p.includes('*'));
+  return confirmDialog({
+    title: 'Yeni paketlere izin verilsin mi?',
+    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> bağlantısında şu paketler izinli olacak: <b>${added.map(esc).join(', ')}</b>.${wide.length ? ` <b>Dikkat:</b> ${wide.map(esc).join(', ')} birden çok paketi kapsar.` : ''}${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`,
+    ok: 'İzin ver',
+    danger: wide.length > 0,
+  });
+}
 
 function addChipFromInput() {
   const inp = $('#chip-input');
@@ -582,7 +606,7 @@ document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, 
 
 /** Müşteri adını (büyük/küçük harf duyarsız) sayfaya çevirir. */
 function showCustomer(name) {
-  const c = state.customers.find((x) => x.id.toLocaleLowerCase('tr') === String(name).toLocaleLowerCase('tr'));
+  const c = state.customers.find((x) => fold(x.id) === fold(name));
   if (c) go(c.id);
 }
 
