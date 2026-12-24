@@ -1,0 +1,133 @@
+// SAP Kokpit: MCP klasöründeki müşteri/SAP sistemlerini tek pencereden yönetir.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod dosya;
+mod islem;
+mod musteri;
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use tauri::{Emitter, Manager, State};
+
+struct Paths {
+    mcp: PathBuf,
+    kokpit: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ortam {
+    mcp_dir: String,
+    version: String,
+    /// Komut satırında verilen müşteri (ör. `Kokpit.exe Alpet`): açılışta o sayfa gösterilir.
+    baslangic: Option<String>,
+}
+
+fn arg_customer(args: &[String]) -> Option<String> {
+    args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
+}
+
+/// MCP ana klasörü: GENEL_KURALLAR.md içeren ilk üst klasör (exe'nin yanından, sonra kaynak koddan aranır).
+fn find_mcp_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SAP_KOKPIT_MCP") {
+        return Some(PathBuf::from(p));
+    }
+    let from = |start: &Path| start.ancestors().find(|d| d.join("GENEL_KURALLAR.md").is_file()).map(Path::to_path_buf);
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| from(&e))
+        .or_else(|| from(Path::new(env!("CARGO_MANIFEST_DIR"))))
+}
+
+#[tauri::command]
+fn ortam(p: State<'_, Paths>) -> Ortam {
+    Ortam {
+        mcp_dir: p.mcp.to_string_lossy().to_string(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        baslangic: arg_customer(&std::env::args().collect::<Vec<_>>()),
+    }
+}
+
+#[tauri::command]
+fn musteriler(p: State<'_, Paths>) -> Vec<musteri::Customer> {
+    musteri::scan(&p.mcp)
+}
+
+#[tauri::command]
+async fn durum(p: State<'_, Paths>, id: String) -> Result<islem::Status, String> {
+    let mcp = p.mcp.clone();
+    tauri::async_runtime::spawn_blocking(move || musteri::find(&mcp, &id).map(|c| islem::status(&c)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn calistir(p: State<'_, Paths>, id: String, islem: String) -> Result<String, String> {
+    let c = musteri::find(&p.mcp, &id)?;
+    islem::run(&p.mcp, &c, &islem)
+}
+
+#[tauri::command]
+fn mcp_klasoru_ac(p: State<'_, Paths>) -> Result<(), String> {
+    std::process::Command::new("explorer.exe").arg(&p.mcp).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn kurallar(p: State<'_, Paths>, id: String) -> Result<String, String> {
+    musteri::find(&p.mcp, &id)?;
+    dosya::read_text(&p.mcp.join(&id).join("CLAUDE.md")).ok_or_else(|| "CLAUDE.md bulunamadı.".into())
+}
+
+#[tauri::command]
+fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: String, sifre: String) -> Result<(), String> {
+    let c = musteri::find(&p.mcp, &id)?;
+    let s = musteri::find_system(&c, &sistem)?;
+    let target = s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
+    let kullanici = kullanici.trim();
+    if kullanici.is_empty() || sifre.is_empty() {
+        return Err("Kullanıcı ve şifre boş olamaz.".into());
+    }
+    kasa::write(&target, kullanici, &sifre)
+}
+
+#[tauri::command]
+fn paketleri_kaydet(p: State<'_, Paths>, id: String, sistem: String, paketler: Vec<String>) -> Result<Vec<String>, String> {
+    musteri::set_packages(&p.mcp, &p.kokpit, &id, &sistem, &paketler)
+}
+
+#[tauri::command]
+fn salt_okunur(p: State<'_, Paths>, id: String, sistem: String, deger: bool) -> Result<(), String> {
+    musteri::set_read_only(&p.mcp, &p.kokpit, &id, &sistem, deger)
+}
+
+fn main() {
+    let mcp = find_mcp_dir().unwrap_or_else(|| PathBuf::from("."));
+    let kokpit = mcp.join("_kokpit");
+    tauri::Builder::default()
+        // İkinci kez açılırsa yeni pencere yerine mevcut pencere öne gelsin.
+        // Müşteri adıyla açılmışsa (ör. masaüstü kısayolu) o sayfaya geç.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+                if let Some(id) = arg_customer(&args) {
+                    let _ = w.emit("goster", id);
+                }
+            }
+        }))
+        .manage(Paths { mcp, kokpit })
+        .invoke_handler(tauri::generate_handler![
+            ortam,
+            musteriler,
+            durum,
+            calistir,
+            mcp_klasoru_ac,
+            kurallar,
+            sifre_kaydet,
+            paketleri_kaydet,
+            salt_okunur
+        ])
+        .run(tauri::generate_context!())
+        .expect("SAP Kokpit başlatılamadı");
+}

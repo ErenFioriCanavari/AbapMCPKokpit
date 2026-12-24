@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Ana pencere: yalnızca çekirdek izinler. Uygulamanın kendi komutları ayrıca izin istemez.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

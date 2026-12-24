@@ -1,0 +1,8 @@
+[package]
+name = "kasa"
+description = "SAP Kokpit: Windows Credential Manager erişimi"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

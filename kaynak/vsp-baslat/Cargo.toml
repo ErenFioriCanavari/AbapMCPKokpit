@@ -1,0 +1,9 @@
+[package]
+name = "vsp-baslat"
+description = "vsp.exe'yi Windows kasasındaki SAP kullanıcı/şifresiyle başlatır"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kasa = { path = "../kasa" }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

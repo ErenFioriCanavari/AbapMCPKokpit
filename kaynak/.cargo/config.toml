@@ -1,0 +1,3 @@
+# Derleme çıktısı birkaç GB tutar: OneDrive'a senkronize olmasın diye klasör dışında tutulur.
+[build]
+target-dir = "C:/Users/TeamPro 26/AppData/Local/SAP-Kokpit/target"

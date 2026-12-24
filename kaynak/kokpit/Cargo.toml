@@ -1,0 +1,21 @@
+[package]
+name = "kokpit"
+description = "SAP Kokpit: MCP müşteri klasörlerini tek ekrandan yönetir"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+kasa = { path = "../kasa" }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
+
+[features]
+# cargo build ile derlenen exe, arayüzü kendi içinde taşısın (geliştirme sunucusu yok).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

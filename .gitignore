@@ -1,0 +1,11 @@
+# Derleme çıktıları (derle.ps1 yeniden üretir)
+/bin/
+target/
+/kaynak/kokpit/gen/schemas/
+
+# Müşteri ayarlarının yedekleri: bağlantı bilgisi içerir
+/yedek/
+
+# Şifre / yerel ayar
+.env
+.env.*

@@ -1,0 +1,606 @@
+'use strict';
+// SAP Kokpit arayüzü. Arka uç (Rust) komutları: window.__TAURI__.core.invoke
+
+const { invoke } = window.__TAURI__.core;
+
+const state = {
+  customers: [],
+  statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
+  view: 'home',        // 'home' | müşteri id
+  tab: 'sistemler',    // 'sistemler' | 'kurallar'
+  query: '',
+  editing: null,       // { key: 'id|sistem', draft: [...] }
+  rules: {},           // id -> CLAUDE.md metni
+  lastCheck: null,
+};
+
+// ---------- Yardımcılar ----------
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const ICON = {
+  home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
+  code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
+  term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
+  folder: '<svg viewBox="0 0 16 16"><path d="M1.5 4.5v8h13v-6.5h-6.5l-1.5-1.5z"/></svg>',
+  key: '<svg viewBox="0 0 20 20"><circle cx="7" cy="12" r="3.5"/><path d="m9.5 9.5 6-6M13.5 5.5l2 2M12 7l1.5 1.5"/></svg>',
+  pkg: '<svg viewBox="0 0 20 20"><path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/></svg>',
+  shield: '<svg viewBox="0 0 20 20"><path d="M10 2.5 3.5 5v4.5c0 4 2.8 7 6.5 8 3.7-1 6.5-4 6.5-8V5z"/></svg>',
+  lock: '<svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
+  x: '<svg viewBox="0 0 10 10"><line x1="2" y1="2" x2="8" y2="8"/><line x1="8" y1="2" x2="2" y2="8"/></svg>',
+  eye: '<svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
+  info: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><line x1="8" y1="7" x2="8" y2="11"/><circle cx="8" cy="4.8" r=".4"/></svg>',
+  check: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><polyline points="5 8.2 7 10 11 6"/></svg>',
+  err: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><line x1="5.5" y1="5.5" x2="10.5" y2="10.5"/><line x1="10.5" y1="5.5" x2="5.5" y2="10.5"/></svg>',
+  cloud: '<svg viewBox="0 0 20 20"><path d="M6 15.5h8.5a3.5 3.5 0 0 0 .3-7A5 5 0 0 0 5 9.5a3 3 0 0 0 1 6z"/></svg>',
+  server: '<svg viewBox="0 0 20 20"><rect x="3" y="3.5" width="14" height="5.5" rx="1.2"/><rect x="3" y="11" width="14" height="5.5" rx="1.2"/><circle cx="6" cy="6.25" r=".6"/><circle cx="6" cy="13.75" r=".6"/></svg>',
+};
+
+function initials(id) {
+  const parts = id.split(/[-_\s]+/).filter(Boolean);
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : id.slice(0, 2)).toLocaleUpperCase('tr');
+}
+
+function hostOf(url) {
+  try { return new URL(url).host; } catch { return url || '—'; }
+}
+
+function kindLabel(c) {
+  if (c.kind === 'cloud') return 'Public Cloud';
+  if (c.kind === 'onprem') return 'On-premise';
+  return 'Bilinmiyor';
+}
+
+/** Müşterinin tüm uçları (sistemler + cloud portu) için toplu durum. */
+function aggregate(c) {
+  const st = state.statuses[c.id];
+  const total = c.systems.length + (c.cloud ? 1 : 0);
+  if (!st) return { cls: 'wait', ok: 0, total };
+  let ok = c.systems.filter((s) => st.systems[s.name]?.ok).length;
+  if (c.cloud && st.cloud?.ok) ok++;
+  const cls = total === 0 ? '' : ok === total ? 'ok' : ok === 0 ? 'bad' : 'part';
+  return { cls, ok, total };
+}
+
+function toast(msg, kind = 'ok') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.innerHTML = (kind === 'err' ? ICON.err : ICON.check) + `<div>${esc(msg)}</div>`;
+  $('#toasts').append(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250); }, kind === 'err' ? 6000 : 3200);
+}
+
+async function call(cmd, args) {
+  try {
+    return await invoke(cmd, args);
+  } catch (e) {
+    toast(String(e), 'err');
+    throw e;
+  }
+}
+
+// ---------- Veri ----------
+
+async function loadCustomers() {
+  state.customers = await call('musteriler');
+  render();
+}
+
+async function checkOne(c) {
+  try {
+    state.statuses[c.id] = await invoke('durum', { id: c.id });
+  } catch {
+    state.statuses[c.id] = { systems: {}, cloud: null };
+  }
+  render();
+}
+
+async function checkAll(clear = false) {
+  // Otomatik kontrolde eski sonuçlar yenisi gelene kadar ekranda kalsın (titreme olmasın).
+  if (clear) { state.statuses = {}; render(); }
+  await Promise.all(state.customers.map(checkOne));
+  state.lastCheck = new Date();
+  renderFooter();
+}
+
+async function refresh() {
+  await loadCustomers();
+  await checkAll(true);
+}
+
+// ---------- Kenar çubuğu ----------
+
+function renderNav() {
+  const q = state.query.toLocaleLowerCase('tr');
+  const match = (c) => !q || `${c.id} ${c.label} ${c.summary}`.toLocaleLowerCase('tr').includes(q);
+  const item = (c) => {
+    const a = aggregate(c);
+    const sub = c.kind === 'cloud' ? 'Public Cloud' : `${kindLabel(c)} · ${c.systems.length} sistem`;
+    return `
+      <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)}">
+        <span class="nav-swatch">${esc(initials(c.id))}</span>
+        <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${esc(sub)}</div></span>
+        <span class="dot ${a.cls}" title="${a.ok}/${a.total} erişilebilir"></span>
+      </button>`;
+  };
+  const own = state.customers.filter((c) => !c.isCustomer && match(c));
+  const cust = state.customers.filter((c) => c.isCustomer && match(c));
+  $('#nav').innerHTML = `
+    <button class="nav-item ${state.view === 'home' ? 'active' : ''}" data-view="home">
+      <span class="nav-swatch home">${ICON.home}</span>
+      <span class="nav-text"><div class="nav-title">Genel bakış</div></span>
+    </button>
+    ${own.length ? `<div class="nav-group">Şirket içi</div>${own.map(item).join('')}` : ''}
+    ${cust.length ? `<div class="nav-group">Müşteriler</div>${cust.map(item).join('')}` : ''}
+    ${!own.length && !cust.length ? '<div class="nav-group">Sonuç yok</div>' : ''}`;
+}
+
+function renderFooter() {
+  $('#last-check').textContent = state.lastCheck
+    ? `Son kontrol ${state.lastCheck.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`
+    : 'Kontrol ediliyor…';
+}
+
+// ---------- Genel bakış ----------
+
+function renderHome() {
+  const cs = state.customers;
+  const systems = cs.flatMap((c) => c.systems.map((s) => ({ c, s })));
+  let reachOk = 0, reachTotal = 0, checking = false;
+  for (const c of cs) {
+    const a = aggregate(c);
+    reachOk += a.ok; reachTotal += a.total;
+    if (a.cls === 'wait') checking = true;
+  }
+  const vaultSys = systems.filter(({ s }) => s.credTarget || s.plainPassword);
+  const vaultOk = vaultSys.filter(({ s }) => s.credSaved).length;
+  const ro = systems.filter(({ s }) => s.readOnly).length;
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+
+  const stat = (label, val, total, barPct, color) => `
+    <div class="stat">
+      <div class="stat-label">${label}</div>
+      <div class="stat-value">${val}${total !== null ? ` <small>/ ${total}</small>` : ''}</div>
+      ${barPct !== null ? `<div class="bar"><i style="width:${barPct}%;${color ? `background:${color}` : ''}"></i></div>` : ''}
+    </div>`;
+
+  const tile = (c) => {
+    const st = state.statuses[c.id];
+    const rows = c.systems.map((s) => {
+      const r = st?.systems[s.name];
+      return `<div class="tile-row"><span class="dot ${!st ? 'wait' : r?.ok ? 'ok' : 'bad'}"></span>
+        <span class="grow">${esc(s.name)} · <span class="mono">${esc(hostOf(s.url))}</span></span>
+        ${s.readOnly ? '<span class="badge">Salt okunur</span>' : ''}
+        ${r?.ok ? `<span class="ms">${r.ms} ms</span>` : ''}</div>`;
+    });
+    if (c.cloud) {
+      const r = st?.cloud;
+      rows.push(`<div class="tile-row"><span class="dot ${!st ? 'wait' : r?.ok ? 'ok' : 'bad'}"></span>
+        <span class="grow">ADT MCP · <span class="mono">port ${esc(c.cloud.port)}</span></span>
+        <span class="badge">${r?.ok ? 'Açık' : st ? 'Kapalı' : '…'}</span></div>`);
+    }
+    return `
+      <button class="tile" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)}">
+        <div class="tile-head">
+          <span class="nav-swatch">${esc(initials(c.id))}</span>
+          <div><div class="tile-name">${esc(c.id)}</div><div class="tile-kind">${c.isCustomer ? 'Müşteri' : 'Şirket içi'} · ${kindLabel(c)}</div></div>
+        </div>
+        ${rows.join('') || '<div class="tile-row">Bağlantı tanımı yok</div>'}
+      </button>`;
+  };
+
+  return `
+    <div class="page">
+      <h1 class="page-title">Genel bakış</h1>
+      <p class="page-sub">${cs.length} müşteri klasörü · ${systems.length} SAP bağlantısı${cs.some((c) => c.cloud) ? ` · ${cs.filter((c) => c.cloud).length} Public Cloud` : ''}</p>
+      <div class="stats">
+        ${stat('Erişilebilir uçlar', checking ? '…' : reachOk, reachTotal, checking ? 0 : pct(reachOk, reachTotal))}
+        ${stat('Şifresi Windows kasasında', vaultOk, vaultSys.length, pct(vaultOk, vaultSys.length), vaultOk < vaultSys.length ? 'var(--warn)' : '')}
+        ${stat('Salt okunur bağlantı', ro, systems.length, pct(ro, systems.length), 'var(--accent)')}
+        ${stat('Müşteri / şirket içi', `${cs.filter((c) => c.isCustomer).length}`, null, null)}
+      </div>
+      <div class="section-title">Şirket içi sistemler</div>
+      <div class="tiles">${cs.filter((c) => !c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
+      <div class="section-title">Müşteri sistemleri</div>
+      <div class="tiles">${cs.filter((c) => c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
+    </div>`;
+}
+
+// ---------- Müşteri ayrıntısı ----------
+
+function statusPill(r, checking, okText = 'Erişilebilir', badText = 'Erişilemiyor') {
+  if (checking) return '<span class="pill"><span class="dot wait"></span>Kontrol ediliyor</span>';
+  return r?.ok
+    ? `<span class="pill ok"><span class="dot ok"></span>${okText} <span class="ms">${r.ms} ms</span></span>`
+    : `<span class="pill bad"><span class="dot bad"></span>${badText}</span>`;
+}
+
+function systemCard(c, s) {
+  const st = state.statuses[c.id];
+  const key = `${c.id}|${s.name}`;
+  const editing = state.editing?.key === key;
+  const locked = s.readOnlySource !== 'env';
+  const launcher = { exe: 'Windows kasası', node: 'Kasa (eski başlatıcı)', dogrudan: 'Doğrudan vsp' }[s.launcher] || s.launcher;
+
+  const pkgView = s.packages.length
+    ? s.packages.map((p) => `<span class="chip">${esc(p)}</span>`).join('')
+    : '<span class="row-desc">Kısıt yok: tüm paketlere erişim</span>';
+  const pkgEdit = `${state.editing?.draft.map((p, i) => `<span class="chip">${esc(p)}<button data-chip-del="${i}" title="Kaldır">${ICON.x}</button></span>`).join('') ?? ''}
+    <input class="chip-input" id="chip-input" placeholder="Paket ekle ↵" spellcheck="false">`;
+
+  let credRow = '';
+  if (s.plainPassword) {
+    credRow = `<div class="row"><span class="row-icon">${ICON.key}</span><div class="row-main">
+      <div class="row-label">Şifre</div><div class="row-desc" style="color:var(--bad)">.env dosyasında açık metin olarak duruyor. Kasaya taşınmalı.</div></div></div>`;
+  } else if (s.credTarget) {
+    credRow = `<div class="row"><span class="row-icon">${ICON.key}</span><div class="row-main">
+        <div class="row-label">Windows kasası</div>
+        <div class="row-desc">${s.credSaved ? `Kayıtlı · ${esc(s.credUser)} · <code>${esc(s.credTarget)}</code>` : `<span style="color:var(--bad)">Şifre girilmemiş; bağlantı açılmaz.</span>`}</div>
+      </div>
+      <button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button></div>`;
+  }
+
+  return `
+    <div class="card">
+      <div class="card-head">
+        <span class="row-icon">${ICON.server}</span>
+        <span class="card-title">${esc(s.name)}</span>
+        ${statusPill(st?.systems[s.name], !st, 'Erişilebilir', 'Erişilemiyor · VPN?')}
+        <span class="spacer"></span>
+        <label class="switch" title="${locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
+          ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
+          <input type="checkbox" data-ro="${esc(s.name)}" ${s.readOnly ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+        </label>
+      </div>
+      <div class="facts">
+        <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value" title="${esc(s.url)}">${esc(hostOf(s.url))}</div></div>
+        <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')}</div></div>
+        <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
+        <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
+      </div>
+      <div class="rows">
+        <div class="row" style="align-items:flex-start">
+          <span class="row-icon" style="margin-top:2px">${ICON.pkg}</span>
+          <div class="row-main">
+            <div class="row-label">İzinli paketler</div>
+            <div class="chips">${editing ? pkgEdit : pkgView}</div>
+          </div>
+          ${editing
+            ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
+            : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
+        </div>
+        ${credRow}
+      </div>
+    </div>`;
+}
+
+function cloudCard(c) {
+  const st = state.statuses[c.id];
+  const cl = c.cloud;
+  const open = st?.cloud?.ok;
+  return `
+    <div class="card">
+      <div class="card-head">
+        <span class="row-icon">${ICON.cloud}</span>
+        <span class="card-title">ADT MCP sunucusu</span>
+        ${statusPill(st?.cloud, !st, 'Açık', 'Kapalı')}
+      </div>
+      <div class="facts">
+        <div class="fact"><div class="fact-label">Port</div><div class="fact-value">${esc(cl.port)}</div></div>
+        <div class="fact"><div class="fact-label">Destination</div><div class="fact-value">${esc(cl.destination || '—')}</div></div>
+        <div class="fact"><div class="fact-label">Yazma paketleri</div><div class="fact-value">${esc(cl.packages || '—')}</div></div>
+        <div class="fact"><div class="fact-label">Workspace ayarı</div><div class="fact-value" style="font-family:var(--font)">${cl.enabled ? 'Etkin' : 'Devre dışı'}</div></div>
+      </div>
+      ${st && !open ? `<div class="rows"><div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+        <div class="row-label">Sunucu VS Code içinde çalışır</div>
+        <div class="row-desc">Workspace'i aç, ardından <b>ABAP: Log On to Destination → ${esc(cl.destination)}</b> ile giriş yap.</div></div>
+        <button class="btn small" data-act="vscode">VS Code'u aç</button></div></div>` : ''}
+    </div>`;
+}
+
+function renderDetail(c) {
+  const a = aggregate(c);
+  const tabs = `
+    <div class="tabs">
+      <button class="tab ${state.tab === 'sistemler' ? 'active' : ''}" data-tab="sistemler">Bağlantılar</button>
+      ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar">Kurallar (CLAUDE.md)</button>` : ''}
+    </div>`;
+  let body;
+  if (state.tab === 'kurallar' && c.hasRules) {
+    body = state.rules[c.id] !== undefined
+      ? `<div class="md">${markdown(state.rules[c.id])}</div>`
+      : '<div class="empty">Yükleniyor…</div>';
+    if (state.rules[c.id] === undefined) {
+      invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = `Okunamadı: ${e}`; render(); });
+    }
+  } else {
+    body = c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
+    if (!body) body = '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
+    body += `<div class="note" style="margin-top:16px">${ICON.info}<div>Paket ve salt okunur değişikliklerinden önce dosyanın yedeği <code class="mono">_kokpit\\yedek\\${esc(c.id)}</code> altına alınır. Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</div></div>`;
+  }
+
+  return `
+    <div class="page" style="--c:${esc(c.color)}">
+      <div class="hero">
+        <div class="hero-mark">${esc(initials(c.id))}</div>
+        <div class="hero-body">
+          <h1 class="page-title">${esc(c.id)}</h1>
+          ${c.summary ? `<div class="hero-summary">${esc(c.summary)}</div>` : ''}
+          <div class="badges">
+            <span class="badge cust">${c.isCustomer ? 'Müşteri' : 'Şirket içi'}</span>
+            <span class="badge">${kindLabel(c)}</span>
+            ${a.total ? `<span class="badge ${a.cls === 'ok' ? 'ok' : a.cls === 'wait' ? '' : a.cls === 'part' ? 'warn' : 'bad'}">${a.cls === 'wait' ? 'Kontrol ediliyor' : `${a.ok}/${a.total} erişilebilir`}</span>` : ''}
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-act="vscode">${ICON.code} VS Code</button>
+          <button class="btn" data-act="claude">${ICON.term} Claude terminali</button>
+          <button class="btn" data-act="klasor" title="Klasörü Gezgin'de aç">${ICON.folder}</button>
+        </div>
+      </div>
+      ${tabs}
+      ${body}
+    </div>`;
+}
+
+// ---------- Basit Markdown (CLAUDE.md görüntüleme) ----------
+
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+}
+
+function markdown(text) {
+  const lines = text.replace(/\r/g, '').split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (l.startsWith('```')) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith('```')) buf.push(lines[i++]);
+      out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`);
+      i++;
+      continue;
+    }
+    if (l.trim().startsWith('|')) {
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) rows.push(lines[i++].trim());
+      const cells = (r) => r.replace(/^\||\|$/g, '').split('|').map((x) => x.trim());
+      const body = rows.filter((r, k) => !(k === 1 && /^\|?[\s:|-]+\|?$/.test(r)));
+      out.push(`<table>${body.map((r, k) => `<tr>${cells(r).map((x) => (k === 0 ? `<th>${inline(x)}</th>` : `<td>${inline(x)}</td>`)).join('')}</tr>`).join('')}</table>`);
+      continue;
+    }
+    const h = l.match(/^(#{1,3})\s+(.*)/);
+    if (h) { out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); i++; continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+        const m = lines[i].match(/^(\s*)([-*]|\d+\.)\s+(.*)/);
+        items.push(`<li style="margin-left:${Math.floor(m[1].length / 2) * 18}px">${inline(m[3])}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+    if (l.startsWith('>')) { out.push(`<blockquote>${inline(l.replace(/^>\s?/, ''))}</blockquote>`); i++; continue; }
+    if (l.trim()) out.push(`<p>${inline(l)}</p>`);
+    i++;
+  }
+  return out.join('');
+}
+
+// ---------- İletişim kutuları ----------
+
+function openDialog(html, onMount) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay"><div class="dialog" role="dialog" aria-modal="true">${html}</div></div>`;
+  const close = () => { root.innerHTML = ''; };
+  root.querySelector('.overlay').addEventListener('mousedown', (e) => { if (e.target.classList.contains('overlay')) close(); });
+  root.querySelector('.dialog').addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  onMount?.(root.querySelector('.dialog'), close);
+  return close;
+}
+
+function confirmDialog({ title, text, ok = 'Onayla', danger = false }) {
+  return new Promise((resolve) => {
+    openDialog(`
+      <div class="dialog-body"><h2>${esc(title)}</h2><p>${text}</p></div>
+      <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent ${danger ? 'danger' : ''}" data-yes>${esc(ok)}</button></div>`,
+    (d, close) => {
+      d.querySelector('[data-yes]').onclick = () => { close(); resolve(true); };
+      d.querySelector('[data-no]').onclick = () => { close(); resolve(false); };
+      d.querySelector('[data-no]').focus();
+      d.addEventListener('keydown', (e) => { if (e.key === 'Escape') resolve(false); });
+    });
+  });
+}
+
+function passwordDialog(c, s) {
+  openDialog(`
+    <form id="pw-form">
+      <div class="dialog-body">
+        <h2>${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</h2>
+        <p>${esc(c.id)} · ${esc(s.name)} (${esc(hostOf(s.url))}). Şifre Windows kasasına kaydedilir; hiçbir dosyaya yazılmaz.</p>
+        <label class="field"><span>Kullanıcı</span><div class="input"><input id="pw-user" value="${esc(s.credUser || s.user)}" autocomplete="off" spellcheck="false"></div></label>
+        <label class="field"><span>Şifre</span><div class="input"><input id="pw-pass" type="password" autocomplete="new-password"><button type="button" id="pw-eye" title="Göster / gizle">${ICON.eye}</button></div></label>
+        <div class="error" id="pw-err"></div>
+      </div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+    </form>`,
+  (d, close) => {
+    const pass = d.querySelector('#pw-pass');
+    d.querySelector('#pw-eye').onclick = () => { pass.type = pass.type === 'password' ? 'text' : 'password'; pass.focus(); };
+    d.querySelector('[data-no]').onclick = close;
+    (s.credUser || s.user ? pass : d.querySelector('#pw-user')).focus();
+    d.querySelector('#pw-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const user = d.querySelector('#pw-user').value.trim();
+      if (!user || !pass.value) { d.querySelector('#pw-err').textContent = 'Kullanıcı ve şifre gerekli.'; return; }
+      try {
+        await invoke('sifre_kaydet', { id: c.id, sistem: s.name, kullanici: user, sifre: pass.value });
+        pass.value = '';
+        close();
+        toast(`${c.id} · ${s.name}: şifre Windows kasasına kaydedildi. Açık Claude oturumlarını yeniden başlatın.`);
+        loadCustomers();
+      } catch (err) {
+        d.querySelector('#pw-err').textContent = String(err);
+      }
+    };
+  });
+}
+
+// ---------- Çizim ----------
+
+function render() {
+  renderNav();
+  const main = $('#main');
+  const scroll = main.scrollTop;
+  const c = state.customers.find((x) => x.id === state.view);
+  if (state.view !== 'home' && !c) state.view = 'home';
+  const html = state.view === 'home' ? renderHome() : renderDetail(c);
+  // Aynı sayfa yeniden çizilirken giriş animasyonu ve kaydırma konumu korunsun.
+  const same = main.dataset.view === state.view + state.tab;
+  const typed = $('#chip-input')?.value ?? '';
+  main.innerHTML = html;
+  if (same) { main.firstElementChild?.style.setProperty('animation', 'none'); main.scrollTop = scroll; }
+  main.dataset.view = state.view + state.tab;
+  if (state.editing) {
+    const inp = $('#chip-input');
+    if (inp) { inp.value = typed; inp.focus(); }
+  }
+}
+
+function go(view) {
+  state.view = view;
+  state.tab = 'sistemler';
+  state.editing = null;
+  $('#main').scrollTop = 0;
+  render();
+}
+
+// ---------- Olaylar ----------
+
+$('#nav').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-view]');
+  if (b) go(b.dataset.view);
+});
+
+$('#main').addEventListener('click', async (e) => {
+  const t = e.target.closest('button, [data-view]');
+  if (!t) return;
+  const c = state.customers.find((x) => x.id === state.view);
+
+  if (t.dataset.view && t.classList.contains('tile')) return go(t.dataset.view);
+  if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; return render(); }
+
+  if (t.dataset.act && c) {
+    t.disabled = true;
+    try { toast(`${c.id}: ${await call('calistir', { id: c.id, islem: t.dataset.act })}`); } catch {}
+    setTimeout(() => { t.disabled = false; }, 1200);
+    return;
+  }
+  if (t.dataset.pw && c) return passwordDialog(c, c.systems.find((s) => s.name === t.dataset.pw));
+
+  if (t.dataset.pkgEdit && c) {
+    const s = c.systems.find((x) => x.name === t.dataset.pkgEdit);
+    state.editing = { key: `${c.id}|${s.name}`, draft: [...s.packages] };
+    return render();
+  }
+  if (t.dataset.pkgCancel !== undefined) { state.editing = null; return render(); }
+  if (t.dataset.chipDel !== undefined) { state.editing.draft.splice(Number(t.dataset.chipDel), 1); return render(); }
+  if (t.dataset.pkgSave && c) {
+    addChipFromInput();
+    try {
+      const saved = await call('paketleri_kaydet', { id: c.id, sistem: t.dataset.pkgSave, paketler: state.editing.draft });
+      state.editing = null;
+      toast(`${c.id} · ${t.dataset.pkgSave}: ${saved.length} paket kaydedildi (yedek alındı).`);
+      await loadCustomers();
+    } catch {}
+  }
+});
+
+function addChipFromInput() {
+  const inp = $('#chip-input');
+  if (!inp || !state.editing) return;
+  for (const p of inp.value.split(/[\s,;]+/)) {
+    const v = p.trim().toLocaleUpperCase('en');
+    if (v && !state.editing.draft.includes(v)) state.editing.draft.push(v);
+  }
+  inp.value = '';
+}
+
+$('#main').addEventListener('keydown', (e) => {
+  if (e.target.id !== 'chip-input') return;
+  if (e.key === 'Enter' || e.key === ',' || e.key === ' ') {
+    e.preventDefault();
+    addChipFromInput();
+    e.target.value = '';
+    render();
+  } else if (e.key === 'Backspace' && !e.target.value && state.editing.draft.length) {
+    state.editing.draft.pop();
+    render();
+  } else if (e.key === 'Escape') {
+    state.editing = null;
+    render();
+  }
+});
+
+$('#main').addEventListener('change', async (e) => {
+  const cb = e.target.closest('[data-ro]');
+  const c = state.customers.find((x) => x.id === state.view);
+  if (!cb || !c) return;
+  const value = cb.checked;
+  cb.checked = !value; // onaydan sonra gerçek durumdan yeniden çizilecek
+  const sys = cb.dataset.ro;
+  const ok = await confirmDialog(value
+    ? { title: 'Salt okunur yapılsın mı?', text: `<b>${esc(c.id)} · ${esc(sys)}</b> bağlantısında oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
+    : { title: 'Yazma izni açılsın mı?', text: `<b>${esc(c.id)} · ${esc(sys)}</b> bağlantısında Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`, ok: 'Yazma iznini aç', danger: true });
+  if (!ok) return;
+  try {
+    await call('salt_okunur', { id: c.id, sistem: sys, deger: value });
+    toast(`${c.id} · ${sys}: ${value ? 'salt okunur' : 'yazılabilir'} (yedek alındı). Açık Claude oturumlarını yeniden başlatın.`);
+    await loadCustomers();
+  } catch {}
+});
+
+$('#q').addEventListener('input', (e) => { state.query = e.target.value; renderNav(); });
+$('#btn-refresh').addEventListener('click', refresh);
+$('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); refresh(); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); }
+});
+document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .md')) e.preventDefault(); });
+
+// ---------- Başlangıç ----------
+
+/** Müşteri adını (büyük/küçük harf duyarsız) sayfaya çevirir. */
+function showCustomer(name) {
+  const c = state.customers.find((x) => x.id.toLocaleLowerCase('tr') === String(name).toLocaleLowerCase('tr'));
+  if (c) go(c.id);
+}
+
+window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
+
+(async () => {
+  let start = null;
+  try {
+    const o = await invoke('ortam');
+    $('#version').textContent = `Sürüm ${o.version}`;
+    $('#btn-mcp').title = o.mcpDir;
+    start = o.baslangic;
+  } catch {}
+  renderFooter();
+  await loadCustomers();
+  if (start) showCustomer(start);
+  await checkAll(true);
+  setInterval(() => {
+    if (!document.hidden && !state.editing && !$('#modal-root').children.length) checkAll();
+  }, 60000);
+})();

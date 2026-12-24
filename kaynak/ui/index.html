@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>SAP Kokpit</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="sidebar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e3a8a"/><stop offset="1" stop-color="#0e7490"/></linearGradient></defs>
+      <rect x="1" y="1" width="30" height="30" rx="7" fill="url(#lg)"/>
+      <path d="M8.2 22.5 A9.5 9.5 0 1 1 23.8 22.5" fill="none" stroke="rgba(255,255,255,.3)" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M8.2 22.5 A9.5 9.5 0 0 1 19.4 10.3" fill="none" stroke="#34d399" stroke-width="2.6" stroke-linecap="round"/>
+      <line x1="16" y1="18.5" x2="20.2" y2="12" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="16" cy="18.5" r="2.2" fill="#fff"/>
+    </svg>
+    <div>
+      <div class="brand-name">SAP Kokpit</div>
+      <div class="brand-sub" id="version"></div>
+    </div>
+  </div>
+
+  <label class="search">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><line x1="10.4" y1="10.4" x2="14" y2="14"/></svg>
+    <input id="q" type="search" placeholder="Müşteri ara" autocomplete="off" spellcheck="false">
+  </label>
+
+  <nav id="nav"></nav>
+
+  <div class="side-foot">
+    <button class="ghost" id="btn-refresh" title="Klasörleri yeniden tara ve erişimi kontrol et (F5)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><polyline points="13.5 2.5 13.5 5.5 10.5 5.5"/></svg>
+      Yenile
+    </button>
+    <button class="ghost" id="btn-mcp" title="MCP klasörünü Gezgin'de aç">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.5v8h13v-6.5h-6.5l-1.5-1.5z"/></svg>
+      MCP klasörü
+    </button>
+    <div class="last-check" id="last-check"></div>
+  </div>
+</aside>
+
+<main id="main"></main>
+
+<div id="modal-root"></div>
+<div id="toasts"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
