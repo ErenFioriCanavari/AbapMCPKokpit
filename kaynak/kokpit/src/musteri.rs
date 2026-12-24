@@ -30,7 +30,10 @@ pub struct System {
     pub name: String,
     pub url: String,
     pub client: String,
+    /// vsp'nin gerçekten kullanacağı kullanıcı (bkz. `effective_user`).
     pub user: String,
+    /// Kullanıcı .mcp.json'da --user ile sabit; kasadaki kullanıcı adı kullanılmaz.
+    pub user_locked: bool,
     pub read_only: bool,
     /// Salt okunur ayarının kaynağı: "env" (.env, kokpitten değiştirilebilir) | "flag" (--read-only, kilitli)
     pub read_only_source: String,
@@ -54,6 +57,25 @@ pub struct Cloud {
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// vsp'nin öncelik sırası: --user bayrağı, kasa (vsp-baslat ortam değişkeni olarak verir), .env.
+fn effective_user(flag: Option<&str>, vault: &str, env: &str) -> String {
+    match flag {
+        Some(u) => u,
+        None if !vault.is_empty() => vault,
+        None => env,
+    }
+    .to_string()
+}
+
+/// Kasaya yazılacak kullanıcı adını denetler. --user sabitse başka kullanıcı kabul edilmez: yeni şifre
+/// eski kullanıcıyla denenir ve SAP hesabı kilitlenebilir.
+pub fn check_user(s: &System, user: &str) -> Result<(), String> {
+    if s.user_locked && !user.eq_ignore_ascii_case(&s.user) {
+        return Err(format!("{} için kullanıcı .mcp.json'da {} olarak sabit; buradan değiştirilemez.", s.name, s.user));
+    }
+    Ok(())
 }
 
 /// CLAUDE.md içindeki "## Sistem" bölümünün ilk maddesi.
@@ -167,15 +189,14 @@ pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
                     let env_ro = own_url.is_none() && env.get("SAP_READ_ONLY").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
                     let cred_saved = cred_target.as_ref().map(|t| vault.contains_key(t)).unwrap_or(false);
                     let cred_user = cred_target.as_ref().and_then(|t| vault.get(t)).cloned().unwrap_or_default();
-                    let mut user = arg_value(&args, "--user").unwrap_or_else(|| from_env("SAP_USER"));
-                    if user.is_empty() {
-                        user = cred_user.clone();
-                    }
+                    let user_flag = arg_value(&args, "--user");
+                    let user = effective_user(user_flag.as_deref(), &cred_user, &from_env("SAP_USER"));
                     c.systems.push(System {
                         name: sname.clone(),
                         url: own_url.clone().unwrap_or_else(|| env.get("SAP_URL").unwrap_or("").to_string()),
                         client: arg_value(&args, "--client").unwrap_or_else(|| from_env("SAP_CLIENT")),
                         user,
+                        user_locked: user_flag.is_some(),
                         read_only: flag_ro || env_ro,
                         read_only_source: if flag_ro || own_url.is_some() { "flag".into() } else { "env".into() },
                         packages: arg_value(&args, "--allowed-packages")
@@ -263,4 +284,42 @@ pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
     }
     dosya::backup(kokpit_dir, id, &file)?;
     dosya::set_env_value(&file, "SAP_READ_ONLY", if value { "true" } else { "false" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn system(user: &str, user_locked: bool) -> System {
+        System {
+            name: "SAP-Prod".into(),
+            url: String::new(),
+            client: String::new(),
+            user: user.into(),
+            user_locked,
+            read_only: true,
+            read_only_source: "flag".into(),
+            packages: vec![],
+            cred_target: None,
+            cred_saved: false,
+            cred_user: String::new(),
+            plain_password: false,
+            launcher: "exe".into(),
+        }
+    }
+
+    #[test]
+    fn kullanici_onceligi_bayrak_kasa_env() {
+        assert_eq!(effective_user(Some("BAYRAK"), "kasa", "env"), "BAYRAK");
+        assert_eq!(effective_user(None, "kasa", "env"), "kasa");
+        assert_eq!(effective_user(None, "", "env"), "env");
+    }
+
+    #[test]
+    fn sabit_kullanici_degistirilemez() {
+        let s = system("DANISMAN", true);
+        assert!(check_user(&s, "danisman").is_ok());
+        assert!(check_user(&s, "BASKASI").is_err());
+        assert!(check_user(&system("DANISMAN", false), "BASKASI").is_ok());
+    }
 }

@@ -82,11 +82,12 @@ fn kurallar(p: State<'_, Paths>, id: String) -> Result<String, String> {
 fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: String, sifre: String) -> Result<(), String> {
     let c = musteri::find(&p.mcp, &id)?;
     let s = musteri::find_system(&c, &sistem)?;
-    let target = s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
     let kullanici = kullanici.trim();
     if kullanici.is_empty() || sifre.is_empty() {
         return Err("Kullanıcı ve şifre boş olamaz.".into());
     }
+    musteri::check_user(&s, kullanici)?;
+    let target = s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
     kasa::write(&target, kullanici, &sifre)
 }
 

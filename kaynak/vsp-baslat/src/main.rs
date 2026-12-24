@@ -20,6 +20,21 @@ fn fail(msg: &str) -> ! {
     exit(1);
 }
 
+/// .env metnindeki SAP_READ_ONLY değeri. Anahtar yoksa ya da değer tanınmıyorsa `None`.
+fn env_read_only(text: &str) -> Option<bool> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value = text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "SAP_READ_ONLY").then_some(value)
+    })?;
+    let value = value.split(" #").next().unwrap_or("").trim().trim_matches(['"', '\'']);
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 /// Bu süreç kapanınca (normal ya da zorla) alt süreçlerin de kapanmasını sağlar.
 fn kill_with_parent(child: &std::process::Child) {
     unsafe {
@@ -58,12 +73,14 @@ fn main() {
     }
 
     // Ortam değişkenleri .env dosyasından önceliklidir; komut satırındaki --user ise her ikisinden de.
-    let mut child = match Command::new(&vsp)
-        .args(args)
-        .env("SAP_USER", &cred.user)
-        .env("SAP_PASSWORD", &cred.password)
-        .spawn()
-    {
+    let mut cmd = Command::new(&vsp);
+    cmd.args(args).env("SAP_USER", &cred.user).env("SAP_PASSWORD", &cred.password);
+    // start-claude.ps1 .env'i terminalin ortamına yükler; Kokpit'te sonradan değiştirilen salt okunur
+    // ayarı o terminalde eski kalmasın diye güncel değer her başlatmada dosyadan alınır.
+    if let Some(ro) = std::fs::read_to_string(".env").ok().and_then(|t| env_read_only(&t)) {
+        cmd.env("SAP_READ_ONLY", if ro { "true" } else { "false" });
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => fail(&format!("vsp başlatılamadı ({vsp}): {e}")),
     };
@@ -73,5 +90,25 @@ fn main() {
     match child.wait() {
         Ok(status) => exit(status.code().unwrap_or(1)),
         Err(e) => fail(&format!("vsp beklenirken hata: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_read_only;
+
+    #[test]
+    fn salt_okunur_degeri_okunur() {
+        assert_eq!(env_read_only("SAP_URL=https://x\r\nSAP_READ_ONLY=true\r\n"), Some(true));
+        assert_eq!(env_read_only("\u{feff}SAP_READ_ONLY = \"False\""), Some(false));
+        assert_eq!(env_read_only("SAP_READ_ONLY=1 # açıklama"), Some(true));
+    }
+
+    #[test]
+    fn yoksa_veya_taninmiyorsa_dokunulmaz() {
+        assert_eq!(env_read_only("SAP_URL=https://x"), None);
+        assert_eq!(env_read_only("#SAP_READ_ONLY=false"), None);
+        assert_eq!(env_read_only("SAP_READ_ONLY="), None);
+        assert_eq!(env_read_only("SAP_READ_ONLY=belki"), None);
     }
 }

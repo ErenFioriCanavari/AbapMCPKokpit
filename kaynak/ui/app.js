@@ -426,7 +426,7 @@ function passwordDialog(c, s) {
       <div class="dialog-body">
         <h2>${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</h2>
         <p>${esc(c.id)} · ${esc(s.name)} (${esc(hostOf(s.url))}). Şifre Windows kasasına kaydedilir; hiçbir dosyaya yazılmaz.</p>
-        <label class="field"><span>Kullanıcı</span><div class="input"><input id="pw-user" value="${esc(s.credUser || s.user)}" autocomplete="off" spellcheck="false"></div></label>
+        <label class="field"><span>Kullanıcı${s.userLocked ? ' (.mcp.json içinde --user ile sabit)' : ''}</span><div class="input"><input id="pw-user" value="${esc(s.user)}" ${s.userLocked ? 'readonly' : ''} autocomplete="off" spellcheck="false"></div></label>
         <label class="field"><span>Şifre</span><div class="input"><input id="pw-pass" type="password" autocomplete="new-password"><button type="button" id="pw-eye" title="Göster / gizle">${ICON.eye}</button></div></label>
         <div class="error" id="pw-err"></div>
       </div>
@@ -436,7 +436,7 @@ function passwordDialog(c, s) {
     const pass = d.querySelector('#pw-pass');
     d.querySelector('#pw-eye').onclick = () => { pass.type = pass.type === 'password' ? 'text' : 'password'; pass.focus(); };
     d.querySelector('[data-no]').onclick = close;
-    (s.credUser || s.user ? pass : d.querySelector('#pw-user')).focus();
+    (s.user ? pass : d.querySelector('#pw-user')).focus();
     d.querySelector('#pw-form').onsubmit = async (e) => {
       e.preventDefault();
       const user = d.querySelector('#pw-user').value.trim();
