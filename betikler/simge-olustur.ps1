@@ -1,7 +1,7 @@
 ﻿# SAP Kokpit uygulama simgesini (icon.png + çok boyutlu icon.ico) üretir.
 # Simge: koyu mavi yuvarlak kare üzerinde gösterge kadranı ve ibresi.
 Add-Type -AssemblyName System.Drawing
-$dir = $PSScriptRoot
+$dir = Join-Path (Split-Path $PSScriptRoot -Parent) 'crates\kokpit\icons'
 
 function New-Icon([int]$size) {
     $bmp = New-Object Drawing.Bitmap $size, $size

@@ -1,7 +1,7 @@
 # Derleme çıktıları (derle.ps1 yeniden üretir)
 /bin/
 target/
-/kaynak/kokpit/gen/schemas/
+/crates/kokpit/gen/schemas/
 
 # Müşteri ayarlarının yedekleri: bağlantı bilgisi içerir
 /yedek/
@@ -14,7 +14,7 @@ target/
 .env.*
 
 # derle.ps1 üretir (bilgisayara özel yol)
-/kaynak/.cargo/config.toml
+/.cargo/config.toml
 
 # İnceleme raporu: müşteri bilgisi içerir, yalnızca bu bilgisayarda kalır
 /RAPOR.md
