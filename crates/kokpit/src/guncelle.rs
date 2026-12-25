@@ -299,6 +299,80 @@ pub fn setup(mcp: &Path, current: &str) -> Result<PathBuf, String> {
     }, VSP_SHA256)
 }
 
+/// Kokpit'in denenmiş vsp sürümü ve klasörlerdeki sürümler.
+#[derive(Serialize)]
+pub struct VspState {
+    pub surum: String,
+    /// (klasör, sürüm, eski mi)
+    pub klasorler: Vec<(String, String, bool)>,
+}
+
+fn vsp_version() -> &'static str {
+    VSP_URL.split("/download/v").nth(1).and_then(|s| s.split('/').next()).unwrap_or("")
+}
+
+/// `vsp version v2.61.0 (commit: ...)` -> 2.61.0
+fn parse_vsp_version(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|w| w.strip_prefix('v').filter(|v| version(v).is_some())).map(String::from)
+}
+
+fn vsp_files(mcp: &Path) -> Vec<(String, PathBuf)> {
+    let mut l: Vec<_> = fs::read_dir(mcp).into_iter().flatten().flatten()
+        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path().join("tools").join("vsp").join("vsp.exe")))
+        .filter(|(n, p)| (n == "_kokpit" || !n.starts_with(['_', '.'])) && p.is_file()).collect();
+    l.sort();
+    l
+}
+
+fn vsp_state_with(mcp: &Path, hash: &str, ask: &dyn Fn(&Path) -> Option<String>) -> VspState {
+    let klasorler = vsp_files(mcp).into_iter().map(|(name, p)| {
+        if file_hash(&p).is_ok_and(|h| h == hash) {
+            return (name, vsp_version().to_string(), false);
+        }
+        let v = ask(&p);
+        // Elle konmuş daha yeni bir sürüm eskitilmez.
+        let old = v.as_deref().is_some_and(|v| newer(vsp_version(), v));
+        (name, v.unwrap_or_else(|| "bilinmiyor".into()), old)
+    }).collect();
+    VspState { surum: vsp_version().into(), klasorler }
+}
+
+fn ask_vsp(p: &Path) -> Option<String> {
+    let out = Command::new(p).arg("--version").current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    parse_vsp_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn vsp_state(mcp: &Path) -> VspState {
+    vsp_state_with(mcp, VSP_SHA256, &ask_vsp)
+}
+
+fn update_vsp_with(mcp: &Path, hash: &str, ask: &dyn Fn(&Path) -> Option<String>, get: &dyn Fn(&str, &Path) -> Result<bool, String>) -> Result<Vec<String>, String> {
+    let state = vsp_state_with(mcp, hash, ask);
+    let old: Vec<_> = state.klasorler.into_iter().filter(|k| k.2).map(|k| k.0).collect();
+    if old.is_empty() {
+        return Ok(old);
+    }
+    let tmp = Temp::new()?;
+    let new = tmp.0.join("vsp.exe");
+    fetch_file(get, "vsp.exe", &new, hash)?;
+    let mut done = vec![];
+    for name in old {
+        let dir = mcp.join(&name).join("tools").join("vsp");
+        let r = fs::copy(&new, dir.join("vsp.exe.yeni")).map_err(|e| e.to_string()).and_then(|_| swap(&dir, &["vsp.exe"]));
+        if let Err(e) = r {
+            let _ = fs::remove_file(dir.join("vsp.exe.yeni"));
+            return Err(format!("{name}: {e}{}", if done.is_empty() { String::new() } else { format!(" Güncellenenler: {}", done.join(", ")) }));
+        }
+        done.push(name);
+    }
+    Ok(done)
+}
+
+/// Eski vsp.exe'leri günceller; açık oturumlar kapanana kadar eskisiyle çalışır. Güncellenen klasörleri döner.
+pub fn update_vsp(mcp: &Path) -> Result<Vec<String>, String> {
+    update_vsp_with(mcp, VSP_SHA256, &ask_vsp, &|_, to| download(VSP_URL, to, 600))
+}
+
 /// Masaüstüne "SAP Kokpit" kısayolu koyar.
 pub fn desktop_shortcut(exe: &Path) -> Result<(), String> {
     const SCRIPT: &str = "$ErrorActionPreference='Stop'; $w = New-Object -ComObject WScript.Shell; \
@@ -480,6 +554,28 @@ mod tests {
         let d = Gecici::new("paket");
         install(&d.0, &r, &|ad, to| fs::copy(paket.join(ad), to).map(|_| true).map_err(|e| e.to_string())).unwrap();
         assert_eq!(fs::read_dir(&d.0).unwrap().count(), FILES.len());
+    }
+
+    #[test]
+    fn vsp_yalniz_eskiyse_guncellenir() {
+        assert_eq!(vsp_version(), "2.61.0");
+        assert_eq!(parse_vsp_version("vsp version v2.61.0 (commit: 6e)").as_deref(), Some("2.61.0"));
+        let d = Gecici::new("vsp");
+        for (ad, icerik) in [("A", "1.0.0"), ("B", "yeni"), ("C", "99.0.0"), ("D", "?"), ("_kurulum", "1.0.0")] {
+            let p = d.0.join(ad).join("tools/vsp");
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("vsp.exe"), icerik).unwrap();
+        }
+        let hash = hex(&sha256(b"yeni").unwrap());
+        let ask = |p: &Path| fs::read_to_string(p).ok().filter(|v| version(v).is_some());
+        let oku = |ad: &str| fs::read_to_string(d.0.join(ad).join("tools/vsp/vsp.exe")).unwrap();
+        // Yanlış dosya inerse hiçbir şey değişmez.
+        assert!(update_vsp_with(&d.0, &hash, &ask, &|_, to| fs::write(to, "sahte").map(|_| true).map_err(|e| e.to_string())).is_err());
+        assert_eq!(oku("A"), "1.0.0");
+        let get = |_: &str, to: &Path| fs::write(to, "yeni").map(|_| true).map_err(|e| e.to_string());
+        assert_eq!(update_vsp_with(&d.0, &hash, &ask, &get).unwrap(), ["A"]);
+        assert_eq!((oku("A").as_str(), oku("C").as_str(), oku("D").as_str(), oku("_kurulum").as_str()), ("yeni", "99.0.0", "?", "1.0.0"));
+        assert!(update_vsp_with(&d.0, &hash, &ask, &|_, _| panic!("indirilmemeli")).unwrap().is_empty());
     }
 
     /// İnternet gerektirir: `cargo test -- --ignored internet`

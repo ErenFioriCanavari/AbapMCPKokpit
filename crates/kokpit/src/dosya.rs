@@ -199,7 +199,7 @@ fn parse_backup_name(name: &str) -> Option<BackupFile> {
         Some((n, f)) if n.bytes().all(|b| b.is_ascii_digit()) => (n.parse().ok()?, f),
         _ => (1, rest),
     };
-    let known = [".env", ".mcp.json"].contains(&file) || file.ends_with(".code-workspace");
+    let known = [".env", ".mcp.json", "CLAUDE.md"].contains(&file) || file.ends_with(".code-workspace");
     known.then(|| BackupFile { name: name.into(), time: time.into(), seq, file: file.into() })
 }
 
@@ -333,7 +333,7 @@ pub(crate) mod tests {
         assert_eq!(f("20260101-100000-A-B.code-workspace"), Some((1, "A-B.code-workspace".into())));
         assert_eq!(f("20260101-100000-3-A-B.code-workspace"), Some((3, "A-B.code-workspace".into())));
         assert_eq!(f("20260101-100000-2-.env"), Some((2, ".env".into())));
-        assert_eq!(f("20260101-100000-CLAUDE.md"), None);
+        assert_eq!(f("20260101-100000-README.md"), None);
     }
 
     #[test]
