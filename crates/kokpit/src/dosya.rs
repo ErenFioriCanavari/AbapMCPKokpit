@@ -240,7 +240,10 @@ pub(crate) mod tests {
     pub(crate) struct Gecici(pub(crate) PathBuf);
     impl Gecici {
         pub(crate) fn new(ad: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("kokpit-test-{}-{ad}", std::process::id()));
+            // Testler paralel çalışır: aynı adı kullanan iki test aynı klasörü paylaşmasın.
+            static SIRA: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let sira = SIRA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let d = std::env::temp_dir().join(format!("kokpit-test-{}-{sira}-{ad}", std::process::id()));
             fs::create_dir_all(&d).unwrap();
             Gecici(d)
         }
