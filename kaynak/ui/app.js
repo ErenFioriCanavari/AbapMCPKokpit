@@ -285,8 +285,8 @@ function systemCard(c, s) {
         <div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
           <div class="row-label">Güvenlik ayarları</div>
           <div class="badges">
-            <span class="badge ${s.insecure ? 'warn' : 'ok'}" title="--insecure / SAP_INSECURE">TLS sertifikası ${s.insecure ? 'doğrulanmıyor' : 'doğrulanıyor'}</span>
-            <span class="badge ${s.transportable ? 'warn' : ''}" title="--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS">Taşınabilir paketlerde düzenleme ${s.transportable ? 'açık' : 'kapalı'}</span>
+            <span class="badge" title="--insecure / SAP_INSECURE">Sertifika kontrolü: ${s.insecure ? 'atlanıyor' : 'yapılıyor'}</span>
+            <span class="badge" title="--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS">${s.readOnly ? 'Yazma kapalı (salt okunur)' : `Taşınabilir paketlerde düzenleme ${s.transportable ? 'açık' : 'kapalı'}`}</span>
           </div></div></div>
         ${credRow}
       </div>

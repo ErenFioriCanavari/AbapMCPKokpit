@@ -12,3 +12,6 @@ target/
 
 # derle.ps1 üretir (bilgisayara özel yol)
 /kaynak/.cargo/config.toml
+
+# İnceleme raporu: müşteri bilgisi içerir, yalnızca bu bilgisayarda kalır
+/RAPOR.md
