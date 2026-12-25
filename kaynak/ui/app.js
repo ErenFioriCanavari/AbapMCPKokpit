@@ -14,6 +14,9 @@ const state = {
   backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
   palette: { musteri: [], sirket: [] },
+  usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
+  usageDays: 7,        // Kullanım sayfasındaki dönem: 1 | 7 | 30
+  usageBusy: false,
   update: null,        // { surum, notlar } ; yeni sürüm varsa
 };
 
@@ -26,6 +29,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 
 const ICON = {
+  gauge: '<svg viewBox="0 0 16 16"><path d="M3 12.5a6 6 0 1 1 10 0"/><line x1="8" y1="9.5" x2="10.8" y2="6"/></svg>',
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
@@ -113,6 +117,7 @@ async function checkAll(clear = false) {
 
 async function refresh() {
   checkUpdate();
+  loadUsage(true);
   state.rules = {}; // CLAUDE.md de yeniden okunsun
   await loadCustomers();
   await checkAll(true);
@@ -196,6 +201,7 @@ function renderNav() {
       <span class="nav-swatch home">${ICON.home}</span>
       <span class="nav-text"><div class="nav-title">Genel bakış</div></span>
     </button>
+    ${usageNav()}
     ${own.length ? `<div class="nav-group">Şirket içi</div>${own.map(item).join('')}` : ''}
     ${cust.length ? `<div class="nav-group">Müşteriler</div>${cust.map(item).join('')}` : ''}
     ${!own.length && !cust.length ? '<div class="nav-group">Sonuç yok</div>' : ''}`;
@@ -270,6 +276,130 @@ function renderHome() {
       <div class="tiles">${cs.filter((c) => !c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
       <div class="section-title">Müşteri sistemleri</div>
       <div class="tiles">${cs.filter((c) => c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
+    </div>`;
+}
+
+// ---------- Kullanım (Claude, Codex) ----------
+
+const USAGE = '#kullanim'; // klasör adı olamaz, müşterilerle karışmaz
+
+/** Kayıtları okur; `fresh` ise önce Claude'dan güncel kalan hakkı ister. */
+async function loadUsage(fresh = false, loud = false) {
+  if (state.usageBusy) return;
+  state.usageBusy = true;
+  render();
+  if (fresh) await invoke('kullanim_tazele').catch((e) => { if (loud) toast(String(e), 'err'); });
+  try {
+    state.usage = await invoke('kullanim_oku');
+  } catch (e) {
+    state.usage ??= [];
+    if (loud) toast(String(e), 'err');
+  }
+  state.usageBusy = false;
+  render();
+}
+
+/** Claude'un kalan hak bilgisi 5 dakikadan eski mi? */
+const usageStale = () => {
+  const c = state.usage?.find((t) => t.ad === 'Claude');
+  return !!c?.var && Date.now() - (c.limitZamaniMs ?? 0) > 300000;
+};
+
+/** Bilgi alındıktan sonra sınır sıfırlandıysa eldeki yüzde artık geçersizdir. */
+const limitOld = (l) => l.sifirlanmaMs !== null && l.sifirlanmaMs <= Date.now();
+const limitLeft = (l) => Math.max(0, Math.round(100 - l.yuzde));
+const limitState = (l) => (l.yuzde >= 90 ? 'bad' : l.yuzde >= 75 ? 'warn' : 'ok');
+
+/** Araç için en az kalan sınır; kenar çubuğunda o görünür. */
+const tightest = (t) => t.limitler.filter((l) => !limitOld(l)).sort((a, b) => b.yuzde - a.yuzde)[0];
+
+function usageNav() {
+  const known = (state.usage || []).map((t) => [t, tightest(t)]).filter(([, l]) => l);
+  const sub = known.map(([t, l]) => `${t.ad} %${limitLeft(l)} kaldı`).join(' · ') || 'Claude ve Codex';
+  const worst = known.map(([, l]) => l).sort((a, b) => b.yuzde - a.yuzde)[0];
+  const cls = worst && { ok: '', warn: 'part', bad: 'bad' }[limitState(worst)];
+  return `
+    <button class="nav-item ${state.view === USAGE ? 'active' : ''}" data-view="${USAGE}">
+      <span class="nav-swatch home">${ICON.gauge}</span>
+      <span class="nav-text"><div class="nav-title">Kullanım</div><div class="nav-sub">${esc(sub)}</div></span>
+      ${cls ? `<span class="dot ${cls}" title="Kullanım hakkı azalıyor"></span>` : ''}
+    </button>`;
+}
+
+function clock(ms) {
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const day = (x) => new Date(x).toDateString();
+  if (day(ms) === day(Date.now())) return `bugün ${time}`;
+  if (day(ms) === day(Date.now() + 86400000)) return `yarın ${time}`;
+  return `${d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })} ${time}`;
+}
+
+function short(n) {
+  const f = (x, u) => `${x.toLocaleString('tr-TR', { maximumFractionDigits: x < 10 ? 1 : 0 })} ${u}`;
+  return n >= 1e9 ? f(n / 1e9, 'Mr') : n >= 1e6 ? f(n / 1e6, 'Mn') : n >= 1e3 ? f(n / 1e3, 'B') : String(n);
+}
+
+function limitCard(l) {
+  if (limitOld(l)) return `<div class="stat"><div class="stat-label">${esc(l.ad)}</div><div class="stat-value">Sıfırlandı</div><div class="stat-note">Yeni oran, ilk kullanımdan veya tazelemeden sonra görünür.</div></div>`;
+  const st = limitState(l);
+  const badge = { ok: '', warn: '<span class="badge warn">Azalıyor</span>', bad: '<span class="badge bad">Bitmek üzere</span>' }[st];
+  return `
+    <div class="stat">
+      <div class="stat-label">${esc(l.ad)} ${badge}</div>
+      <div class="stat-value">%${limitLeft(l)} <small>kaldı</small></div>
+      <div class="bar" title="%${Math.round(l.yuzde)} kullanıldı"><i style="width:${Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div>
+      <div class="stat-note">%${Math.round(l.yuzde)} kullanıldı${l.sifirlanmaMs ? ` · ${clock(l.sifirlanmaMs)} sıfırlanır` : ''}</div>
+    </div>`;
+}
+
+/** Satırları bir alana (yer, model) göre toplar; payı büyük olan önce. */
+function sumBy(rows, key) {
+  const m = new Map();
+  for (const r of rows) {
+    const x = m.get(r[key]) ?? { ad: r[key], istek: 0, token: 0, agirlik: 0 };
+    x.istek += r.istek; x.token += r.token; x.agirlik += r.agirlik;
+    m.set(r[key], x);
+  }
+  return [...m.values()].sort((a, b) => b.agirlik - a.agirlik);
+}
+
+function usageTable(title, rows) {
+  const total = rows.reduce((n, r) => n + r.agirlik, 0) || 1;
+  const pct = (r) => { const p = (r.agirlik / total) * 100; return p > 0 && p < 1 ? '<1' : Math.round(p); };
+  return `
+    <table class="usage">
+      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th><th class="n">Yanıt</th><th class="n">Token</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr title="${esc(r.ad)}: ${r.token.toLocaleString('tr-TR')} token"><td>${esc(r.ad)}</td>
+        <td><div class="share"><div class="bar"><i style="width:${(r.agirlik / total) * 100}%"></i></div><span>%${pct(r)}</span></div></td>
+        <td class="n">${r.istek.toLocaleString('tr-TR')}</td><td class="n">${short(r.token)}</td></tr>`).join('')}</tbody>
+    </table>`;
+}
+
+function usageTool(t) {
+  const open = `<button class="btn" data-usage-page="${t.ad}">Hesap sayfasını aç</button>`;
+  const head = `<div class="usage-head"><h2>${t.ad}</h2>${t.plan ? `<span class="badge">${esc(t.plan)}</span>` : ''}<span class="grow">${t.limitZamaniMs ? `Kalan hak: ${clock(t.limitZamaniMs)} itibarıyla` : ''}</span>${open}</div>`;
+  if (!t.var) return `${head}<div class="empty">Bu bilgisayarda ${t.ad} kullanımı yok. Kullanmaya başlayınca burada görünür.</div>`;
+  const start = state.usageDays === 1 ? new Date().setHours(0, 0, 0, 0) : Date.now() - state.usageDays * 86400000;
+  const rows = t.satirlar.filter((r) => r.saatMs >= start);
+  const products = t.urunler.length ? `<p class="usage-note">Haftalık hakkın harcandığı yer: ${t.urunler.map(([ad, p]) => `<b>${esc(ad)}</b> %${Math.round(p)}`).join(', ')}. Tablolar yalnızca bu bilgisayardaki ${t.ad === 'Claude' ? 'Claude Code' : t.ad} kullanımını gösterir.</p>` : '';
+  return `${head}
+    ${t.limitler.length ? `<div class="stats">${t.limitler.map(limitCard).join('')}</div>` : '<div class="empty">Kalan hak bilgisi henüz yok.</div>'}
+    ${products}
+    ${rows.length ? usageTable('Müşteri / klasör', sumBy(rows, 'yer')) + usageTable('Model', sumBy(rows, 'model')) : '<div class="empty">Bu dönemde kullanım yok.</div>'}`;
+}
+
+function renderUsage() {
+  const period = (d, label) => `<button class="btn ${state.usageDays === d ? 'accent' : ''}" data-days="${d}" aria-pressed="${state.usageDays === d}">${label}</button>`;
+  return `
+    <div class="page">
+      <h1 class="page-title">Kullanım</h1>
+      <p class="page-sub">Ne kadar hakkınız kaldı ve nerede harcandı.</p>
+      <div class="usage-bar">${period(1, 'Bugün')}${period(7, 'Son 7 gün')}${period(30, 'Son 30 gün')}<span class="grow"></span>
+        <button class="btn" data-usage-refresh ${state.usageBusy ? 'disabled' : ''}>${state.usageBusy ? 'Okunuyor…' : 'Tazele'}</button></div>
+      ${state.usage ? state.usage.map(usageTool).join('') : '<div class="empty">Kullanım kayıtları okunuyor…</div>'}
+      <div class="usage-head"><h2>GitHub Copilot</h2><span class="grow">Kullanım bilgisini bilgisayara kaydetmez; GitHub hesabınızdan görülür.</span><button class="btn" data-usage-page="Copilot">Hesap sayfasını aç</button></div>
+      <p class="usage-note">Pay, token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>
     </div>`;
 }
 
@@ -814,8 +944,8 @@ function render() {
   const main = $('#main');
   const scroll = main.scrollTop;
   const c = state.customers.find((x) => x.id === state.view);
-  if (state.view !== 'home' && !c) state.view = 'home';
-  const html = state.view === 'home' ? renderHome() : renderDetail(c);
+  if (state.view !== 'home' && state.view !== USAGE && !c) state.view = 'home';
+  const html = state.view === 'home' ? renderHome() : state.view === USAGE ? renderUsage() : renderDetail(c);
   // Aynı sayfa yeniden çizilirken giriş animasyonu ve kaydırma konumu korunsun.
   const same = main.dataset.view === state.view + state.tab;
   const typed = $('#chip-input')?.value ?? '';
@@ -834,6 +964,7 @@ function go(view) {
   state.editing = null;
   $('#main').scrollTop = 0;
   render();
+  if (view === USAGE) loadUsage(usageStale());
 }
 
 // ---------- Olaylar ----------
@@ -849,6 +980,9 @@ $('#main').addEventListener('click', async (e) => {
   const c = state.customers.find((x) => x.id === state.view);
 
   if (t.dataset.view && t.classList.contains('tile')) return go(t.dataset.view);
+  if (t.dataset.days) { state.usageDays = Number(t.dataset.days); return render(); }
+  if (t.dataset.usagePage) return call('kullanim_sayfasi', { arac: t.dataset.usagePage }).catch(() => {});
+  if ('usageRefresh' in t.dataset) return loadUsage(true, true);
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; return render(); }
 
   if (t.dataset.act && c) {
@@ -992,6 +1126,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   } catch {}
   renderFooter();
   checkUpdate();
+  loadUsage();
   await loadCustomers();
   if (start) showCustomer(start);
   await checkAll(true);

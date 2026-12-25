@@ -431,3 +431,24 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 body.setup #sidebar { display: none; }
 .setup-box { max-width: 520px; margin: 14vh auto 0; display: grid; gap: 14px; }
 .setup-box .btn { justify-self: start; }
+
+/* ---------- Kullanım ---------- */
+.stat-note { font-size: 12px; color: var(--text-2); margin-top: 8px; }
+.usage-bar, .usage-head { display: flex; align-items: center; gap: 8px; }
+.usage-bar .grow, .usage-head .grow { flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); }
+.usage-head { margin: 28px 0 12px; }
+.usage-head h2 { font: 600 18px/26px var(--font-display); margin: 0; }
+.usage-note { font-size: 13px; color: var(--text-2); margin: 14px 0 0; }
+table.usage {
+  width: 100%; table-layout: fixed; border-spacing: 0; margin-top: 12px; font-size: 13px;
+  background: var(--card); border: 1px solid var(--stroke); border-radius: var(--r); box-shadow: var(--shadow);
+}
+.usage th { font-weight: 400; font-size: 12px; color: var(--text-2); text-align: left; }
+.usage th, .usage td { padding: 8px 16px; }
+.usage td { border-top: 1px solid var(--stroke); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage .wide { width: 42%; }
+.usage .n { text-align: right; width: 110px; font-variant-numeric: tabular-nums; }
+.usage .share { display: flex; align-items: center; gap: 10px; }
+.usage .share .bar { flex: 1; height: 8px; margin: 0; background: none; }
+.usage .share .bar > i { background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+.usage .share span { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }

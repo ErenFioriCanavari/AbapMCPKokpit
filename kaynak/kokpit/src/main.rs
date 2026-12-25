@@ -4,6 +4,7 @@
 mod dosya;
 mod guncelle;
 mod islem;
+mod kullanim;
 mod musteri;
 mod sapgui;
 mod sistem;
@@ -169,6 +170,23 @@ async fn kur(app: tauri::AppHandle, klasor: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn kullanim_oku(p: State<'_, Paths>) -> Result<Vec<kullanim::Tool>, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || Ok(kullanim::read(&mcp))).await
+}
+
+#[tauri::command]
+async fn kullanim_tazele() -> Result<(), String> {
+    arka_planda(kullanim::refresh_claude).await
+}
+
+#[tauri::command]
+fn kullanim_sayfasi(arac: String) -> Result<(), String> {
+    let url = kullanim::page(&arac).ok_or("Bilinmeyen araç.")?;
+    std::process::Command::new("explorer.exe").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn adres_bul(p: State<'_, Paths>, sunucu: String, instance: String) -> Result<sistem::Address, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || sistem::detect(&mcp, &sunucu, &instance)).await
@@ -245,6 +263,9 @@ fn main() {
             guncelleme_bak,
             guncelle_kur,
             kur,
+            kullanim_oku,
+            kullanim_tazele,
+            kullanim_sayfasi,
             musteriler,
             durum,
             calistir,
