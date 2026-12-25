@@ -1,22 +1,22 @@
 ﻿# Yeni sürümü yayına hazırlar: derler, imzalar ve GitHub'a yüklenecek dosyaları tek klasöre koyar.
-# Kullanım:  powershell -ExecutionPolicy Bypass -File yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
+# Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
 # Hiçbir şeyi kendisi yayınlamaz; sonda GitHub sayfasını ve dosya klasörünü açar.
 # -YalnizAnahtar: derlemeden, yalnızca imza anahtarını oluşturur (ilk kurulum).
 param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma)
 
 $ErrorActionPreference = 'Stop'
-$kaynak = $PSScriptRoot
+$kok = Split-Path $PSScriptRoot -Parent
 $depo = 'https://github.com/ErenFioriCanavari/AbapMCPKokpit'
 $utf8 = New-Object Text.UTF8Encoding $false
 
 # --- İmza anahtarı ---
 # Özel anahtar yalnızca bu Windows kullanıcısının anahtar deposundadır ve dışa aktarılamaz; dosyaya yazılmaz.
-# Uygulamanın içine yalnızca açık anahtar (kokpit\imza.pub) girer.
+# Uygulamanın içine yalnızca açık anahtar (crates\kokpit\imza.pub) girer.
 $ad = 'SAP-Kokpit-Imza'
-$pub = Join-Path $kaynak 'kokpit\imza.pub'
+$pub = Join-Path $kok 'crates\kokpit\imza.pub'
 if (-not [Security.Cryptography.CngKey]::Exists($ad)) {
     if (Test-Path $pub) {
-        throw "Bu bilgisayarda imza anahtarı yok, ama kokpit\imza.pub var. Yayın, anahtarın olduğu bilgisayardan yapılmalı. Anahtar kaybolduysa imza.pub silinip yenisi oluşturulur; o zaman herkes yeni sürümü bir kez elle indirir."
+        throw "Bu bilgisayarda imza anahtarı yok, ama crates\kokpit\imza.pub var. Yayın, anahtarın olduğu bilgisayardan yapılmalı. Anahtar kaybolduysa imza.pub silinip yenisi oluşturulur; o zaman herkes yeni sürümü bir kez elle indirir."
     }
     [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $ad).Dispose()
     Write-Host 'İmza anahtarı oluşturuldu.' -ForegroundColor Green
@@ -24,18 +24,18 @@ if (-not [Security.Cryptography.CngKey]::Exists($ad)) {
 $anahtar = [Security.Cryptography.CngKey]::Open($ad)
 $acik = -join ($anahtar.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob) | ForEach-Object { $_.ToString('x2') })
 if (-not (Test-Path $pub)) { [IO.File]::WriteAllText($pub, $acik, $utf8) }
-elseif ([IO.File]::ReadAllText($pub).Trim() -ne $acik) { throw 'kokpit\imza.pub bu bilgisayardaki imza anahtarıyla uyuşmuyor.' }
+elseif ([IO.File]::ReadAllText($pub).Trim() -ne $acik) { throw 'crates\kokpit\imza.pub bu bilgisayardaki imza anahtarıyla uyuşmuyor.' }
 if ($YalnizAnahtar) { return }
 
 # --- Sürüm numarası ---
 if ($Surum -notmatch '^\d+\.\d+\.\d+$') { throw 'Sürüm 1.2.0 biçiminde olmalı.' }
-$cargo = Join-Path $kaynak 'Cargo.toml'
+$cargo = Join-Path $kok 'Cargo.toml'
 $metin = [IO.File]::ReadAllText($cargo)
 $eski = [regex]::Match($metin, '(?m)^version = "([^"]+)"').Groups[1].Value
 if ([version]$Surum -lt [version]$eski) { throw "Sürüm $eski sürümünden küçük olamaz." }
 if ($Surum -ne $eski) {
     [IO.File]::WriteAllText($cargo, $metin.Replace("version = `"$eski`"", "version = `"$Surum`""), $utf8)
-    $kilit = Join-Path $kaynak 'Cargo.lock'
+    $kilit = Join-Path $kok 'Cargo.lock'
     $k = [IO.File]::ReadAllText($kilit)
     foreach ($p in 'kasa', 'kokpit', 'vsp-baslat') {
         $k = [regex]::Replace($k, "(name = `"$p`"\r?\nversion = `")[^`"]+", "`${1}$Surum")
@@ -45,8 +45,8 @@ if ($Surum -ne $eski) {
 
 # --- Test ve derleme --- (aynı dosyalar bu bilgisayardaki bin klasörüne de kurulur)
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-& (Join-Path $kaynak 'derle.ps1')
-Push-Location $kaynak
+& (Join-Path $PSScriptRoot 'derle.ps1')
+Push-Location $kok
 try {
     cargo test --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Testler başarısız, sürüm hazırlanmadı.' }
@@ -75,7 +75,7 @@ if (-not $imzaci.VerifyData($bayt, $imza)) { throw 'İmza doğrulanamadı.' }
 
 # Paketi, kullanıcıların Kokpit'inin yapacağı biçimde doğrula.
 $env:KOKPIT_PAKET = $cikti
-Push-Location $kaynak
+Push-Location $kok
 try {
     cargo test --release --locked -p kokpit paket_dogrulanir -- --ignored
     if ($LASTEXITCODE -ne 0) { throw 'Paket doğrulanamadı, yayınlamayın.' }

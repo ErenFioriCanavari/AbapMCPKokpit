@@ -3,7 +3,7 @@
   "productName": "SAP Kokpit",
   "identifier": "com.teampro.sapkokpit",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../../ui"
   },
   "app": {
     "withGlobalTauri": true,

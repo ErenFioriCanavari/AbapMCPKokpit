@@ -20,10 +20,20 @@ Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yay
 Müşteri bilgileri, ayarlar ve şifreler yalnızca sizin bilgisayarınızda durur. Şifreler Windows kasasında saklanır, dosyaya yazılmaz.
 
 ## Geliştirme
-Rust (rustup) ve Microsoft C++ Build Tools gerekir. Komutlar `kaynak` klasöründe çalıştırılır.
+Rust (rustup) ve Microsoft C++ Build Tools gerekir. Komutlar deponun ana klasöründe çalıştırılır.
 
-- Derleme: `powershell -ExecutionPolicy Bypass -File derle.ps1`
-- Yeni sürüm: `powershell -ExecutionPolicy Bypass -File yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
+| Klasör | İçerik |
+|---|---|
+| `crates/kokpit` | Ana uygulama (Tauri): komutlar, simgeler, müşteri klasörü şablonları |
+| `crates/vsp-baslat` | vsp.exe'yi Windows kasasındaki şifreyle başlatan küçük program |
+| `crates/kasa` | Windows kasasına erişim; diğer ikisi kullanır |
+| `ui` | Arayüz (HTML, CSS, JavaScript) |
+| `betikler` | Derleme, yayın ve simge üretme betikleri |
+
+Derleme `bin` klasörünü oluşturur; `bin`, `tools` ve `yedek` git'e girmez.
+
+- Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
+- Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
   Derler, test eder, imzalar ve GitHub'a yüklenecek 4 dosyayı hazırlar. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) sağlar; kurulum sırasında kendi sayfasından indirilir.
