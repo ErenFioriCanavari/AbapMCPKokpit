@@ -1703,6 +1703,7 @@ name = "kokpit"
 version = "1.0.0"
 dependencies = [
  "kasa",
+ "quick-xml",
  "serde",
  "serde_json",
  "tauri",

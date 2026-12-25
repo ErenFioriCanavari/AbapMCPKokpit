@@ -13,6 +13,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 kasa = { path = "../kasa" }
+quick-xml = { version = "0.42", default-features = false }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
 
 [features]

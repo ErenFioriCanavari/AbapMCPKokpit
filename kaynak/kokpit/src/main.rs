@@ -4,6 +4,8 @@
 mod dosya;
 mod islem;
 mod musteri;
+mod sapgui;
+mod sistem;
 mod yedek;
 
 use serde::Serialize;
@@ -98,6 +100,35 @@ fn sifre_sil(p: State<'_, Paths>, id: String, sistem: String) -> Result<(), Stri
     kasa::delete(&s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?)
 }
 
+/// SAP GUI'deki sistemler (notlar okunmaz).
+#[tauri::command]
+fn sap_listesi() -> Vec<sapgui::GuiSystem> {
+    sapgui::list()
+}
+
+/// Uzun sürebilen işi arayüzü dondurmadan çalıştırır.
+async fn arka_planda<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn adres_bul(p: State<'_, Paths>, sunucu: String, instance: String) -> Result<sistem::Address, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || sistem::detect(&mcp, &sunucu, &instance)).await
+}
+
+#[tauri::command]
+async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String) -> Result<String, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || sistem::refresh_address(&mcp, &kokpit, &id, &sistem)).await
+}
+
+#[tauri::command]
+async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || sistem::add(&mcp, &kokpit, &bilgi, kasa::write)).await
+}
+
 #[tauri::command]
 fn yedekler(p: State<'_, Paths>, id: String) -> Result<Vec<yedek::Backup>, String> {
     musteri::find(&p.mcp, &id)?;
@@ -150,6 +181,10 @@ fn main() {
             kurallar,
             sifre_kaydet,
             sifre_sil,
+            sap_listesi,
+            adres_bul,
+            adres_yenile,
+            sistem_ekle,
             yedekler,
             yedek_fark,
             yedek_geri_yukle,

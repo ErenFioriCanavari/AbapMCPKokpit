@@ -1,0 +1,617 @@
+//! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
+
+use crate::{dosya, musteri};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const START_SCRIPT: &str = include_str!("../sablon/start-claude.ps1");
+/// Müşteri sistemleri turuncu / kırmızı, şirket içi sistemler mavi / yeşil tonlarda.
+const CUSTOMER_COLORS: [&str; 10] =
+    ["#c2410c", "#9a3412", "#be123c", "#b45309", "#7f1d1d", "#e11d48", "#92400e", "#dc2626", "#ea580c", "#78350f"];
+const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
+
+#[derive(Deserialize, Clone)]
+pub struct NewSystem {
+    /// Müşteri adı (Türkçe olabilir); klasör adı bundan türetilir.
+    pub musteri: String,
+    /// Müşteri sistemi mi (false: şirket içi).
+    pub dis: bool,
+    /// "Dev" | "Test" | "Prod"
+    pub rol: String,
+    pub url: String,
+    /// Boş olabilir; doluysa vsp yalnızca bu sisteme bağlanır (--expect).
+    pub sid: String,
+    pub client: String,
+    pub kullanici: String,
+    /// Boşsa sonradan "Şifre gir" ile girilir.
+    pub sifre: String,
+    pub paketler: Vec<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Added {
+    pub id: String,
+    pub sistem: String,
+    /// Şifre kasaya yazılamadıysa nedeni.
+    pub uyari: Option<String>,
+}
+
+/// Klasör adı: Türkçe harfler sadeleşir, kalanlar tire olur ("İğde A.Ş." -> "Igde-A-S").
+pub fn folder_name(name: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        let c = match c {
+            'ç' => 'c', 'Ç' => 'C', 'ğ' => 'g', 'Ğ' => 'G', 'ı' => 'i', 'İ' => 'I',
+            'ö' => 'o', 'Ö' => 'O', 'ş' => 's', 'Ş' => 'S', 'ü' => 'u', 'Ü' => 'U',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        };
+        if c != '-' || !(out.is_empty() || out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    let up = out.to_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&up.as_str())
+        || (up.len() == 4 && (up.starts_with("COM") || up.starts_with("LPT")) && up.ends_with(|c: char| c.is_ascii_digit()));
+    if out.is_empty() || out.len() > 40 || reserved {
+        return Err("Müşteri adı geçersiz: harf veya rakam içermeli, en çok 40 karakter olmalı.".into());
+    }
+    Ok(out)
+}
+
+fn upper_tr(s: &str) -> String {
+    s.trim().replace('i', "İ").replace('ı', "I").to_uppercase()
+}
+
+fn check_host(host: &str) -> Result<(), String> {
+    let ok = !host.is_empty() && !host.starts_with('-') && host.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !ok {
+        return Err("Sunucu adresi geçersiz. Örnek: 10.0.0.5 veya https://sunucu:44300".into());
+    }
+    if host.to_lowercase().ends_with(".cloud.sap") {
+        return Err("Bu bir Public Cloud adresi. Public Cloud sistemleri VS Code eklentisiyle bağlanır, buradan eklenemez.".into());
+    }
+    Ok(())
+}
+
+/// `https://sunucu:port` biçimine indirger (yol varsa atılır).
+fn normalize_url(url: &str) -> Result<String, String> {
+    let bad = || "Adres geçersiz. Örnek: https://10.0.0.5:44300".to_string();
+    let (scheme, rest) = url.trim().split_once("://").ok_or_else(bad)?;
+    let scheme = scheme.to_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(bad());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(bad)?),
+        None => (authority, if scheme == "https" { 443 } else { 80 }),
+    };
+    check_host(host)?;
+    Ok(format!("{scheme}://{host}:{port}"))
+}
+
+/// Klasörlerdeki vsp.exe'lerden en yenisi.
+fn find_vsp(mcp_dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(mcp_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("tools").join("vsp").join("vsp.exe"))
+        .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()
+        .map(|(_, p)| p)
+}
+
+#[derive(Serialize, Debug)]
+pub struct Address {
+    pub url: String,
+    /// ADT bu adreste yanıt verdi. false ise adres yalnızca tahmindir (ör. VPN kapalı).
+    pub bulundu: bool,
+}
+
+/// Elle yazılan veya SAP GUI'den gelen sunucunun ADT adresini bulur. Giriş yapılmaz.
+pub fn detect(mcp_dir: &Path, server: &str, instance: &str) -> Result<Address, String> {
+    let server = server.trim();
+    if server.contains("://") {
+        return Ok(Address { url: normalize_url(server)?, bulundu: false });
+    }
+    let (host, port) = match server.split_once(':') {
+        Some((h, p)) => (h, Some(p.parse::<u16>().map_err(|_| "Port geçersiz.")?)),
+        None => (server, None),
+    };
+    check_host(host)?;
+    // 32NN bir SAP GUI portudur: yalnızca örnek numarasını verir.
+    let nn = match port {
+        Some(p) if (3200..3300).contains(&p) => p - 3200,
+        _ => instance.parse::<u16>().ok().filter(|n| *n < 100).unwrap_or(0),
+    };
+    let https = 44300 + nn;
+    let mut ports = vec![https, 443, 8443, 8000 + nn];
+    if let Some(p) = port.filter(|p| !(3200..3300).contains(p)) {
+        ports.insert(0, p);
+    }
+    let fallback = port.filter(|p| !(3200..3300).contains(p)).unwrap_or(https);
+    let guess = Address { url: format!("https://{host}:{fallback}"), bulundu: false };
+    let Some(vsp) = find_vsp(mcp_dir) else { return Ok(guess) };
+
+    // vsp, IP'yi SAP GUI listesindeki benzer bir sistemle karıştırabiliyor; liste ondan gizlenir (boş APPDATA).
+    let empty = std::env::temp_dir().join("sap-kokpit-bos");
+    fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(vsp);
+    cmd.args(["detect", host, "--insecure", "--json"]).current_dir(&empty).env("APPDATA", &empty).creation_flags(CREATE_NO_WINDOW);
+    for p in &ports {
+        cmd.args(["--port", &p.to_string()]);
+    }
+    let out = cmd.output().map_err(|e| format!("Adres aranamadı: {e}"))?;
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    Ok(pick_address(&v, host, &ports).map(|url| Address { url, bulundu: true }).unwrap_or(guess))
+}
+
+/// vsp detect çıktısından, istenen sunucuya ait ve ADT yanıtı veren ilk portu seçer.
+fn pick_address(v: &Value, host: &str, ports: &[u16]) -> Option<String> {
+    if v["host"].as_str()? != host {
+        return None;
+    }
+    let found = v["findings"].as_array()?;
+    let hit = ports.iter().find_map(|p| found.iter().find(|f| f["kind"] == "adt" && f["port"] == *p))?;
+    normalize_url(hit["url"].as_str()?).ok()
+}
+
+fn validate(r: &NewSystem) -> Result<NewSystem, String> {
+    let mut r = r.clone();
+    r.url = normalize_url(&r.url)?;
+    r.client = r.client.trim().to_string();
+    r.kullanici = r.kullanici.trim().to_string();
+    r.sid = r.sid.trim().to_uppercase();
+    if r.client.len() != 3 || !r.client.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Client üç haneli olmalı (ör. 100).".into());
+    }
+    if r.kullanici.is_empty() || r.kullanici.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'#=".contains(c)) {
+        return Err("Kullanıcı adı boş olamaz; boşluk veya tırnak içeremez.".into());
+    }
+    if !r.sid.is_empty() && (r.sid.len() != 3 || !r.sid.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        return Err("SID üç karakter olmalı (ör. DS4).".into());
+    }
+    if !["Dev", "Test", "Prod"].contains(&r.rol.as_str()) {
+        return Err("Sistem türü geçersiz.".into());
+    }
+    r.paketler = musteri::normalize_packages(&r.paketler)?;
+    Ok(r)
+}
+
+/// .mcp.json sunucu kaydı. `own` ise bağlantı bilgisi bayraklarla verilir ve sunucu salt okunurdur;
+/// değilse .env'den okunur.
+fn server_entry(kokpit_dir: &Path, dir: &Path, target: &str, r: &NewSystem, own: bool) -> Value {
+    let p = |p: PathBuf| p.to_string_lossy().to_string();
+    let mut args = vec![target.to_string(), p(dir.join("tools").join("vsp").join("vsp.exe"))];
+    let mut add = |l: &[&str]| args.extend(l.iter().map(|s| s.to_string()));
+    if own {
+        add(&["--url", &r.url, "--client", &r.client, "--insecure", "--read-only"]);
+    }
+    add(&["--allowed-packages", &r.paketler.join(",")]);
+    if !r.sid.is_empty() {
+        // Kullanıcı yazılmaz: şifre penceresinden kullanıcı değişince bağlantı reddedilirdi.
+        add(&["--expect", &format!("{}.{}", r.sid, r.client)]);
+    }
+    add(&["--language", "TR"]);
+    json!({ "command": p(kokpit_dir.join("bin").join("vsp-baslat.exe")), "args": args })
+}
+
+fn env_values(r: &NewSystem) -> [(&'static str, String); 3] {
+    [("SAP_URL", r.url.clone()), ("SAP_CLIENT", r.client.clone()), ("SAP_USER", r.kullanici.clone())]
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    dosya::write_safe(path, text).map_err(|e| format!("{} yazılamadı: {e}", path.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default() + "\n"
+}
+
+fn copy_vsp(from: &Path, dir: &Path) -> Result<(), String> {
+    let to = dir.join("tools").join("vsp");
+    fs::create_dir_all(&to).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+    fs::copy(from, to.join("vsp.exe")).map_err(|e| format!("vsp.exe kopyalanamadı: {e}"))?;
+    let sums = from.with_file_name("checksums.txt");
+    if sums.exists() {
+        let _ = fs::copy(sums, to.join("checksums.txt"));
+    }
+    Ok(())
+}
+
+fn role_text(rol: &str) -> &'static str {
+    match rol {
+        "Prod" => "canlı sistem",
+        "Test" => "test sistemi",
+        _ => "geliştirme sistemi",
+    }
+}
+
+fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) -> String {
+    let kind = if r.dis { "**Müşteri sistemi.**" } else { "Şirket içi sistem. Müşteri sistemi değildir." };
+    let vpn = if r.dis { "Erişim için müşteri VPN'i gerekebilir." } else { "Erişim için şirket ağı / VPN gerekebilir." };
+    let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
+    let pk = r.paketler.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
+    format!(
+        "# {id}: Proje Kuralları\n\nGenel kurallar (`MCP\\GENEL_KURALLAR.md`) geçerlidir. Bu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
+         ## Sistem\n- {kind}\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. {vpn}\n\
+         - İzin verilen paketler: {pk}.\n\n## İsimlendirme\n- Genel kuraldaki modül ön eki geçerli (`ZPP_`, `ZMM_` ...).\n",
+        role_text(&r.rol), r.client
+    )
+}
+
+/// Var olan CLAUDE.md'de "## Sistem" bölümünün sonuna satır ekler; bölüm yoksa dosyanın sonuna.
+fn insert_rule(md: &str, line: &str) -> String {
+    let mut lines: Vec<&str> = md.lines().collect();
+    let start = lines.iter().position(|l| l.trim() == "## Sistem");
+    let mut at = match start {
+        Some(s) => lines.iter().skip(s + 1).position(|l| l.starts_with("## ")).map_or(lines.len(), |n| s + 1 + n),
+        None => lines.len(),
+    };
+    while at > 0 && lines[at - 1].trim().is_empty() {
+        at -= 1;
+    }
+    lines.insert(at, line);
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    lines.join(eol) + eol
+}
+
+pub fn add(
+    mcp_dir: &Path,
+    kokpit_dir: &Path,
+    req: &NewSystem,
+    save_password: impl Fn(&str, &str, &str) -> Result<(), String>,
+) -> Result<Added, String> {
+    let r = validate(req)?;
+    let folder = folder_name(&r.musteri)?;
+    let all = musteri::scan(mcp_dir);
+    let existing = all.iter().find(|c| c.id.eq_ignore_ascii_case(&folder));
+    let (id, sistem) = match existing {
+        Some(c) => (c.id.clone(), add_to_existing(mcp_dir, kokpit_dir, c, &r)?),
+        None => {
+            let colors: Vec<String> = all.iter().map(|c| c.color.to_lowercase()).collect();
+            let sistem = create_folder(mcp_dir, kokpit_dir, &folder, &r, &colors)?;
+            (folder, sistem)
+        }
+    };
+    let uyari = if r.sifre.is_empty() {
+        None
+    } else {
+        save_password(&kasa::target(&id, &sistem), &r.kullanici, &r.sifre).err()
+    };
+    Ok(Added { id, sistem, uyari })
+}
+
+fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String]) -> Result<String, String> {
+    let dir = mcp_dir.join(id);
+    if dir.exists() {
+        return Err(format!("{id} adında bir dosya var; başka bir müşteri adı yazın."));
+    }
+    let vsp = find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?;
+    // Önce geçici klasörde kur: yarım kalan bir müşteri klasörü oluşmasın.
+    let tmp = mcp_dir.join(format!(".{id}.kokpit-gecici"));
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp).map_err(|e| format!("Önceki yarım kurulum temizlenemedi: {e}"))?;
+    }
+    let result = fill_folder(&tmp, &dir, kokpit_dir, id, r, used, &vsp)
+        .and_then(|s| fs::rename(&tmp, &dir).map(|_| s).map_err(|e| format!("Klasör oluşturulamadı: {e}")));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    result
+}
+
+fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String], vsp: &Path) -> Result<String, String> {
+    copy_vsp(vsp, tmp)?;
+    fs::create_dir_all(tmp.join(".claude")).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+    // Test ve canlı sistemler .env yerine bayraklarla, kilitli salt okunur tanımlanır.
+    let own = r.rol != "Dev";
+    let server = format!("SAP-{}", r.rol);
+    let target = kasa::target(id, &server);
+
+    let mut env = String::new();
+    if !own {
+        for (k, v) in env_values(r) {
+            env += &format!("{k}={v}\n");
+        }
+        env += "SAP_INSECURE=true\n";
+    }
+    env += "SAP_READ_ONLY=true\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n";
+    write(&tmp.join(".env"), &env)?;
+
+    let mut servers = serde_json::Map::new();
+    servers.insert(server.clone(), server_entry(kokpit_dir, dir, &target, r, own));
+    write(&tmp.join(".mcp.json"), &pretty(&json!({ "mcpServers": servers })))?;
+    write(
+        &tmp.join(".claude").join("settings.local.json"),
+        &pretty(&json!({ "enabledMcpjsonServers": [server], "enableAllProjectMcpServers": true })),
+    )?;
+    write(&tmp.join("CLAUDE.md"), &rules_text(id, &server, &target, r, own))?;
+    write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
+
+    let palette: &[&str] = if r.dis { &CUSTOMER_COLORS } else { &OWN_COLORS };
+    let color = palette.iter().find(|c| !used.iter().any(|u| u == *c)).unwrap_or(&palette[used.len() % palette.len()]);
+    let title = if r.dis { format!("[{} - MÜŞTERİ]", upper_tr(&r.musteri).replace(['[', ']'], "")) } else { format!("[{id}]") };
+    write(
+        &tmp.join(format!("{id}.code-workspace")),
+        &pretty(&json!({
+            "folders": [{ "path": "." }],
+            "settings": {
+                "window.title": format!("{title} ${{activeEditorShort}}"),
+                "workbench.colorCustomizations": {
+                    "titleBar.activeBackground": color,
+                    "titleBar.activeForeground": "#ffffff",
+                    "titleBar.inactiveBackground": format!("{color}aa"),
+                    "statusBar.background": color,
+                    "statusBar.foreground": "#ffffff"
+                }
+            }
+        })),
+    )?;
+    Ok(server)
+}
+
+fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: &NewSystem) -> Result<String, String> {
+    if c.cloud.is_some() {
+        return Err(format!("{} bir Public Cloud müşterisi; on-premise sistem için başka bir müşteri adı yazın.", c.id));
+    }
+    let same = |s: &&musteri::System| normalize_url(&s.url).is_ok_and(|u| u.eq_ignore_ascii_case(&r.url)) && s.client == r.client;
+    if let Some(s) = c.systems.iter().find(same) {
+        return Err(format!("Bu sistem zaten ekli: {} · {}", c.id, s.name));
+    }
+    let dir = mcp_dir.join(&c.id);
+    let mcp_path = dir.join(".mcp.json");
+    let mut mcp: Value = dosya::read_text(&mcp_path)
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|v: &Value| v["mcpServers"].is_object())
+        .ok_or_else(|| format!("{} klasöründeki .mcp.json okunamadı; önce o düzeltilmeli.", c.id))?;
+    let servers = mcp["mcpServers"].as_object_mut().ok_or("mcpServers yok")?;
+
+    let mut server = format!("SAP-{}", r.rol);
+    if servers.contains_key(&server) && !r.sid.is_empty() {
+        server = format!("{server}-{}", r.sid);
+    }
+    let base = server.clone();
+    let mut n = 2;
+    while servers.contains_key(&server) {
+        server = format!("{base}-{n}");
+        n += 1;
+    }
+
+    // .env tek bir sistemi tanımlar: boşsa geliştirme sistemi oraya, diğerleri bayraklarla ve salt okunur eklenir.
+    let env_path = dir.join(".env");
+    let env = dosya::read_env(&env_path);
+    let own = r.rol != "Dev" || !env_path.exists() || env.get("SAP_URL").is_some_and(|u| !u.is_empty());
+    if !own && env.has_plain_password {
+        return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
+    }
+    if !dir.join("tools").join("vsp").join("vsp.exe").exists() {
+        copy_vsp(&find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?, &dir)?;
+    }
+    let target = kasa::target(&c.id, &server);
+    servers.insert(server.clone(), server_entry(kokpit_dir, &dir, &target, r, own));
+
+    dosya::backup(kokpit_dir, &c.id, &mcp_path)?;
+    if !own {
+        dosya::backup(kokpit_dir, &c.id, &env_path)?;
+        for (k, v) in env_values(r) {
+            dosya::set_env_value(&env_path, k, &v)?;
+        }
+        dosya::set_env_value(&env_path, "SAP_INSECURE", "true")?;
+        dosya::set_env_value(&env_path, "SAP_READ_ONLY", "true")?;
+    }
+    write(&mcp_path, &pretty(&mcp))?;
+
+    // Bundan sonrası bağlantı için şart değil: olmazsa sistem yine de eklenmiş sayılır.
+    let settings = dir.join(".claude").join("settings.local.json");
+    if let Some(mut v) = dosya::read_text(&settings).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        if let Some(l) = v["enabledMcpjsonServers"].as_array_mut().filter(|l| !l.iter().any(|x| x == server.as_str())) {
+            l.push(json!(server));
+            let _ = write(&settings, &pretty(&v));
+        }
+    }
+    let rules = dir.join("CLAUDE.md");
+    if let Some(md) = dosya::read_text(&rules) {
+        let ro = if own { " Salt okunurdur." } else { "" };
+        let line = format!("- Ek bağlantı: MCP sunucusu `{server}` ({}), client {}; şifre Windows kasasında (`{target}`).{ro}", role_text(&r.rol), r.client);
+        let _ = write(&rules, &insert_rule(&md, &line));
+    }
+    Ok(server)
+}
+
+/// Var olan bir sistemin adresini yeniden arar; ADT farklı bir portta yanıt verirse ayarı günceller.
+pub fn refresh_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) -> Result<String, String> {
+    let s = musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
+    let url = normalize_url(&s.url)?;
+    let authority = url.split_once("://").map_or("", |(_, a)| a);
+    let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(0);
+    let nn = match port {
+        44300..=44399 => port - 44300,
+        8000..=8099 => port - 8000,
+        _ => 0,
+    };
+    let found = detect(mcp_dir, authority, &format!("{nn:02}"))?;
+    if !found.bulundu {
+        return Err("Sunucu yanıt vermiyor. VPN bağlantısını kontrol edip yeniden deneyin.".into());
+    }
+    if found.url == url {
+        return Ok(format!("Adres doğru: {url}"));
+    }
+    set_address(mcp_dir, kokpit_dir, id, system, &found.url)?;
+    Ok(format!("Adres güncellendi: {}", found.url))
+}
+
+fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
+    let path = mcp_dir.join(id).join(".mcp.json");
+    let mut mcp: Value = dosya::read_text(&path).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı")?;
+    let args = mcp["mcpServers"][system]["args"].as_array_mut().ok_or("Sunucunun args listesi yok")?;
+    if let Some(i) = args.iter().position(|a| a == "--url").filter(|i| i + 1 < args.len()) {
+        args[i + 1] = json!(url);
+        dosya::backup(kokpit_dir, id, &path)?;
+        return write(&path, &pretty(&mcp));
+    }
+    let env = mcp_dir.join(id).join(".env");
+    if dosya::read_env(&env).has_plain_password {
+        return Err(".env dosyasında açık şifre var; adres güncellenmedi.".into());
+    }
+    dosya::backup(kokpit_dir, id, &env)?;
+    dosya::set_env_value(&env, "SAP_URL", url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dosya::tests::Gecici;
+    use std::cell::RefCell;
+
+    fn req(musteri: &str, rol: &str, url: &str) -> NewSystem {
+        NewSystem {
+            musteri: musteri.into(), dis: true, rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
+            kullanici: "TESTKUL".into(), sifre: "gizli-sifre".into(), paketler: vec!["zpp".into(), "ZMM".into()],
+        }
+    }
+
+    /// İçinde vsp.exe bulunan bir müşterisi olan geçici MCP klasörü.
+    fn kur(ad: &str) -> (Gecici, PathBuf) {
+        let d = Gecici::new(ad);
+        let v = d.0.join("Kaynak").join("tools").join("vsp");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("vsp.exe"), "sahte").unwrap();
+        let k = d.0.join("_kokpit");
+        (d, k)
+    }
+
+    fn all_text(dir: &Path) -> String {
+        fs::read_dir(dir).unwrap().flatten().map(|e| e.path())
+            .map(|p| if p.is_dir() { all_text(&p) } else { fs::read_to_string(p).unwrap() }).collect()
+    }
+
+    #[test]
+    fn yeni_musteri_eksiksiz_kurulur() {
+        let (d, k) = kur("yeni");
+        let kayit = RefCell::new(vec![]);
+        let a = add(&d.0, &k, &req("İğde A.Ş.", "Dev", "https://10.0.0.1:44300/sap"), |t, u, p| {
+            kayit.borrow_mut().push(format!("{t}|{u}|{p}"));
+            Ok(())
+        }).unwrap();
+        assert_eq!((a.id.as_str(), a.sistem.as_str(), a.uyari), ("Igde-A-S", "SAP-Dev", None));
+        assert_eq!(*kayit.borrow(), ["SAP-Kokpit:Igde-A-S:SAP-Dev|TESTKUL|gizli-sifre"]);
+
+        let c = musteri::find(&d.0, "Igde-A-S").unwrap();
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert!(c.is_customer && c.has_rules && c.has_start_script);
+        assert_eq!((c.label.as_str(), c.color.as_str()), ("İĞDE A.Ş. - MÜŞTERİ", CUSTOMER_COLORS[0]));
+        let s = &c.systems[0];
+        assert_eq!((s.url.as_str(), s.client.as_str(), s.user.as_str()), ("https://10.0.0.1:44300", "100", "TESTKUL"));
+        assert!(s.read_only && s.read_only_source == "env" && s.insecure);
+        assert_eq!(s.packages, ["ZPP", "ZMM"]);
+        let dir = d.0.join("Igde-A-S");
+        let mcp = fs::read_to_string(dir.join(".mcp.json")).unwrap();
+        assert!(mcp.contains("ABC.100") && mcp.contains("Igde-A-S\\\\tools\\\\vsp\\\\vsp.exe") && !mcp.contains("gecici"));
+        // Şifre hiçbir dosyaya yazılmaz.
+        assert!(!all_text(&dir).contains("gizli-sifre"));
+        assert!(!d.0.join(".Igde-A-S.kokpit-gecici").exists());
+
+        // İkinci müşteri başka renk alır.
+        add(&d.0, &k, &req("Diger", "Dev", "https://10.0.0.2:44300"), |_, _, _| Ok(())).unwrap();
+        assert_eq!(musteri::find(&d.0, "Diger").unwrap().color, CUSTOMER_COLORS[1]);
+    }
+
+    #[test]
+    fn var_olan_musteriye_eklenir() {
+        let (d, k) = kur("ek");
+        let ok = |_: &str, _: &str, _: &str| Ok(());
+        add(&d.0, &k, &req("Ornek", "Dev", "https://10.0.0.1:44300"), ok).unwrap();
+        let env = fs::read_to_string(d.0.join("Ornek").join(".env")).unwrap();
+        let a = add(&d.0, &k, &req("ornek", "Prod", "https://10.0.0.9:44300"), ok).unwrap();
+        assert_eq!((a.id.as_str(), a.sistem.as_str()), ("Ornek", "SAP-Prod"));
+        assert_eq!(add(&d.0, &k, &req("Ornek", "Dev", "https://10.0.0.8:44300"), ok).unwrap().sistem, "SAP-Dev-ABC");
+        let e = add(&d.0, &k, &req("Ornek", "Test", "https://10.0.0.9:44300"), ok).unwrap_err();
+        assert!(e.contains("zaten ekli"), "{e}");
+
+        let c = musteri::find(&d.0, "Ornek").unwrap();
+        assert!(c.problems.is_empty() && c.systems.len() == 3);
+        assert_eq!(c.systems[0].read_only_source, "env");
+        assert!(c.systems[1..].iter().all(|s| s.read_only && s.read_only_source == "flag"));
+        assert_eq!(c.systems[1].url, "https://10.0.0.9:44300");
+        // İlk sistemin ayarı değişmez.
+        assert_eq!(fs::read_to_string(d.0.join("Ornek").join(".env")).unwrap(), env);
+        let set = fs::read_to_string(d.0.join("Ornek").join(".claude").join("settings.local.json")).unwrap();
+        assert!(set.contains("SAP-Prod") && set.contains("SAP-Dev-ABC"));
+        let md = fs::read_to_string(d.0.join("Ornek").join("CLAUDE.md")).unwrap();
+        assert!(md.find("Ek bağlantı").unwrap() < md.find("## İsimlendirme").unwrap());
+        assert_eq!(dosya::backups(&k.join("yedek").join("Ornek")).len(), 2);
+    }
+
+    #[test]
+    fn once_canli_sonra_gelistirme() {
+        let (d, k) = kur("sira");
+        let ok = |_: &str, _: &str, _: &str| Ok(());
+        add(&d.0, &k, &req("X", "Prod", "https://10.0.0.1:44300"), ok).unwrap();
+        assert!(musteri::find(&d.0, "X").unwrap().problems.is_empty());
+        add(&d.0, &k, &req("X", "Dev", "https://10.0.0.2:44300"), ok).unwrap();
+        let c = musteri::find(&d.0, "X").unwrap();
+        assert_eq!((c.systems[0].read_only_source.as_str(), c.systems[1].read_only_source.as_str()), ("flag", "env"));
+        assert_eq!((c.systems[0].url.as_str(), c.systems[1].url.as_str()), ("https://10.0.0.1:44300", "https://10.0.0.2:44300"));
+
+        set_address(&d.0, &k, "X", "SAP-Prod", "https://10.0.0.1:8443").unwrap();
+        set_address(&d.0, &k, "X", "SAP-Dev", "https://10.0.0.2:443").unwrap();
+        let c = musteri::find(&d.0, "X").unwrap();
+        assert_eq!((c.systems[0].url.as_str(), c.systems[1].url.as_str()), ("https://10.0.0.1:8443", "https://10.0.0.2:443"));
+    }
+
+    #[test]
+    fn hatali_bilgi_klasor_birakmaz() {
+        let (d, k) = kur("hata");
+        let bozuk: [fn(&mut NewSystem); 8] = [
+            |r| r.client = "10".into(),
+            |r| r.kullanici = "A\nSAP_READ_ONLY=false".into(),
+            |r| r.url = "https://a b:1".into(),
+            |r| r.url = "ftp://a".into(),
+            |r| r.url = "https://my1.s4hana.cloud.sap".into(),
+            |r| r.musteri = "..\\".into(),
+            |r| r.sid = "ABCD".into(),
+            |r| r.paketler = vec!["*".into()],
+        ];
+        for (i, f) in bozuk.iter().enumerate() {
+            let mut r = req("Y", "Dev", "https://10.0.0.1:44300");
+            f(&mut r);
+            assert!(add(&d.0, &k, &r, |_, _, _| panic!("şifre yazılmamalı")).is_err(), "{i}");
+        }
+        fs::remove_file(d.0.join("Kaynak/tools/vsp/vsp.exe")).unwrap();
+        assert!(add(&d.0, &k, &req("Y", "Dev", "https://10.0.0.1:44300"), |_, _, _| Ok(())).is_err());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn kasa_hatasi_uyari_olur() {
+        let (d, k) = kur("kasa");
+        let a = add(&d.0, &k, &req("Z", "Dev", "https://10.0.0.1:44300"), |_, _, _| Err("olmadı".into())).unwrap();
+        assert_eq!(a.uyari.as_deref(), Some("olmadı"));
+        assert!(d.0.join("Z").exists());
+    }
+
+    #[test]
+    fn adres_secimi() {
+        let v = json!({"host":"10.0.0.1","findings":[
+            {"port":8000,"url":"http://10.0.0.1:8000","kind":"adt"},{"port":443,"url":"https://10.0.0.1:443","kind":"other"},
+            {"port":8443,"url":"https://10.0.0.1:8443","kind":"adt"}]});
+        let p = [44300, 443, 8443, 8000];
+        assert_eq!(pick_address(&v, "10.0.0.1", &p).unwrap(), "https://10.0.0.1:8443");
+        assert!(pick_address(&v, "10.0.0.2", &p).is_none());
+        let d = Gecici::new("adres"); // vsp yok: yalnızca tahmin
+        assert_eq!(detect(&d.0, "10.0.0.1", "05").unwrap().url, "https://10.0.0.1:44305");
+        assert_eq!(detect(&d.0, "10.0.0.1:3210", "00").unwrap().url, "https://10.0.0.1:44310");
+        assert_eq!(detect(&d.0, "10.0.0.1:8443", "00").unwrap().url, "https://10.0.0.1:8443");
+        for h in ["", "a b", "--help", "x.cloud.sap", "a:b"] {
+            assert!(detect(&d.0, h, "00").is_err(), "{h}");
+        }
+    }
+}

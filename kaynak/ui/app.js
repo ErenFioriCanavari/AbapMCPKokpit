@@ -282,6 +282,10 @@ function systemCard(c, s) {
             ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
             : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
         </div>
+        ${st && !st.systems[s.name]?.ok ? `<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+          <div class="row-label">Porta ulaşılamıyor</div>
+          <div class="row-desc">VPN açıkken de sürüyorsa adres yanlış olabilir.</div></div>
+          <button class="btn small" data-addr="${esc(s.name)}">Adresi bul</button></div>` : ''}
         <div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
           <div class="row-label">Güvenlik ayarları</div>
           <div class="badges">
@@ -531,6 +535,128 @@ function passwordDialog(c, s) {
   });
 }
 
+// ---------- Sistem ekleme ----------
+
+const ROLES = { Dev: 'Geliştirme', Test: 'Test', Prod: 'Canlı' };
+
+/** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
+async function addSystemDialog() {
+  const list = await call('sap_listesi').catch(() => []);
+  if (!list.length) return newSystemForm(null);
+  const added = new Set(state.customers.flatMap((c) => c.systems.map((s) => { try { return new URL(s.url).hostname; } catch { return ''; } })));
+  openDialog(`
+    <div class="dialog-body">
+      <h2>Hangi sistemi ekleyelim?</h2>
+      <div class="input"><input id="sys-q" placeholder="Müşteri, sistem adı veya SID ara" autocomplete="off" spellcheck="false"></div>
+      <div class="sys-list" id="sys-list"></div>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-manual>Listede yok, elle gir</button><button class="btn" data-no>Vazgeç</button></div>`,
+  (d, close) => {
+    const q = d.querySelector('#sys-q');
+    const draw = () => {
+      const f = fold(q.value.trim());
+      const groups = new Map();
+      list.forEach((s, i) => {
+        if (f && !fold(`${s.grup} ${s.ad} ${s.sid} ${s.host}`).includes(f)) return;
+        const g = s.grup || 'Diğer';
+        groups.set(g, [...(groups.get(g) || []), [s, i]]);
+      });
+      d.querySelector('#sys-list').innerHTML = [...groups].sort((a, b) => a[0].localeCompare(b[0], 'tr')).map(([g, items]) =>
+        `<div class="sys-group">${esc(g)}</div>${items.map(([s, i]) => {
+          const has = added.has(s.host);
+          const badge = has ? 'Ekli' : s.router ? 'SAProuter' : '';
+          return `<button class="sys-item" data-sys="${i}" ${has ? 'disabled' : ''}><span class="grow">${esc(s.ad)}</span>${badge ? `<span class="badge">${badge}</span>` : ''}<span class="mono">${esc(s.sid)}</span></button>`;
+        }).join('')}`).join('') || '<div class="empty">Sonuç yok. "Listede yok, elle gir" ile ekleyebilirsiniz.</div>';
+    };
+    draw();
+    q.addEventListener('input', draw);
+    q.addEventListener('keydown', (e) => {
+      const hits = d.querySelectorAll('.sys-item:not(:disabled)');
+      if (e.key === 'Enter' && hits.length === 1) hits[0].click();
+    });
+    d.querySelector('#sys-list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sys]');
+      if (b) newSystemForm(list[Number(b.dataset.sys)]);
+    });
+    d.querySelector('[data-manual]').onclick = () => newSystemForm(null);
+    d.querySelector('[data-no]').onclick = close;
+    q.focus();
+  });
+}
+
+/** 2. adım: kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
+function newSystemForm(s) {
+  const field = (label, inner) => `<label class="field"><span>${label}</span><div class="input">${inner}</div></label>`;
+  const text = (id, value, ph = '') => `<input id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
+  const name = field('Müşteri adı', text('ns-name', s?.musteri ?? '', 'Örn. Örnek Holding'));
+  openDialog(`
+    <form id="ns-form">
+      <div class="dialog-body scroll">
+        <h2>${s ? esc(s.ad) : 'Yeni sistem'}</h2>
+        ${s ? '' : name + field('Sunucu', text('ns-host', '', '10.0.0.5 veya https://sunucu:44300'))}
+        <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', text('ns-client', '100'))}</div>
+        ${field('Şifre', '<input id="ns-pass" type="password" autocomplete="new-password" placeholder="Windows kasasına kaydedilir">')}
+        ${s ? '<div class="addr" id="ns-addr">Adres aranıyor…</div>' : ''}
+        <details><summary>Ayrıntılar (genelde değiştirmek gerekmez)</summary>
+          ${s ? name : ''}
+          <div class="form-2">${field('Sistem türü', `<select id="ns-role">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === (s?.rol ?? 'Dev') ? 'selected' : ''}>${v}</option>`).join('')}</select>`)}${field('SID', text('ns-sid', s?.sid ?? ''))}</div>
+          ${s ? field('Adres', text('ns-url', '', 'Otomatik bulunur')) : ''}
+          ${field('İzinli paketler', text('ns-pkg', 'ZPP, ZMM'))}
+          <label class="check"><input type="checkbox" id="ns-ext" ${s && !s.dis ? '' : 'checked'}> Müşteri sistemi (şirket içi değil)</label>
+        </details>
+        <p>Sistem <b>salt okunur</b> olarak eklenir. Test ve canlı sistemlerde bu ayar kilitlidir.</p>
+        <div class="error" id="ns-err"></div>
+      </div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent" id="ns-ok">Ekle</button></div>
+    </form>`,
+  (d, close) => {
+    const el = (id) => d.querySelector('#ns-' + id);
+    const val = (id) => el(id).value.trim();
+    d.querySelector('[data-no]').onclick = close;
+    el(s ? 'user' : 'name').focus();
+
+    // Adres arka planda aranır; siz kullanıcı ve şifreyi yazarken biter.
+    let probe = null;
+    if (s) {
+      probe = invoke('adres_bul', { sunucu: s.host, instance: s.instance });
+      probe.then((a) => {
+        el('addr').textContent = a.bulundu ? `Adres bulundu: ${a.url}` : `Sunucuya şu an ulaşılamıyor (VPN kapalı olabilir). Olası adres: ${a.url}${s.router ? '. SAP GUI bu sisteme SAProuter ile bağlanıyor; ADT için sunucuya doğrudan erişim gerekir.' : ''}`;
+        if (!val('url')) el('url').value = a.url;
+      }).catch((e) => { el('addr').textContent = String(e); });
+    }
+
+    el('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const err = (m) => { el('err').textContent = m; };
+      if (!val('name')) { d.querySelector('details').open = true; return err('Müşteri adı gerekli.'); }
+      if (!s && !val('host')) return err('Sunucu gerekli.');
+      if (!val('user')) return err('SAP kullanıcısı gerekli.');
+      err('');
+      el('ok').disabled = true;
+      el('ok').textContent = 'Ekleniyor…';
+      try {
+        const typed = s ? val('url') : '';
+        const found = typed ? null : await (probe ?? invoke('adres_bul', { sunucu: val('host'), instance: '00' }));
+        const r = await invoke('sistem_ekle', { bilgi: {
+          musteri: val('name'), dis: el('ext').checked, rol: val('role'), url: typed || found.url, sid: val('sid'),
+          client: val('client'), kullanici: val('user'), sifre: el('pass').value, paketler: val('pkg').split(/[\s,;]+/).filter(Boolean),
+        } });
+        el('pass').value = '';
+        close();
+        if (r.uyari) toast(`Sistem eklendi ama şifre kaydedilemedi: ${r.uyari}. Karttaki "Şifre gir" ile yeniden deneyin.`, 'err');
+        else toast(`${r.id} · ${r.sistem} eklendi.`);
+        await loadCustomers();
+        go(r.id);
+        checkOne(state.customers.find((c) => c.id === r.id));
+      } catch (x) {
+        err(String(x));
+        el('ok').disabled = false;
+        el('ok').textContent = 'Ekle';
+      }
+    };
+  });
+}
+
 // ---------- Çizim ----------
 
 function render() {
@@ -583,6 +709,16 @@ $('#main').addEventListener('click', async (e) => {
   }
   if (t.dataset.pw && c) return passwordDialog(c, c.systems.find((s) => s.name === t.dataset.pw));
 
+  if (t.dataset.addr && c) {
+    t.disabled = true;
+    t.textContent = 'Aranıyor…';
+    try {
+      toast(`${c.id} · ${t.dataset.addr}: ${await call('adres_yenile', { id: c.id, sistem: t.dataset.addr })}`);
+      await loadCustomers();
+      await checkOne(state.customers.find((x) => x.id === c.id));
+    } catch {}
+    return render();
+  }
   if (t.dataset.pwDel && c) return deletePassword(c, c.systems.find((s) => s.name === t.dataset.pwDel));
   if (t.dataset.backup && c) return restoreBackup(c, state.backups[c.id].find((b) => b.ad === t.dataset.backup));
 
@@ -670,10 +806,12 @@ $('#main').addEventListener('change', async (e) => {
 
 $('#q').addEventListener('input', (e) => { state.query = e.target.value; renderNav(); });
 $('#btn-refresh').addEventListener('click', refresh);
+$('#btn-add').addEventListener('click', addSystemDialog);
 $('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); refresh(); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); if (!$('#modal-root').children.length) addSystemDialog(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); }
 });
 document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .md')) e.preventDefault(); });

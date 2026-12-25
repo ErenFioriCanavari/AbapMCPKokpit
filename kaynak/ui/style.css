@@ -375,6 +375,24 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .diff .add { background: var(--ok-bg); color: var(--ok); }
 .diff .del { background: var(--bad-bg); color: var(--bad); }
 
+/* ---------- Sistem ekleme ---------- */
+.add-system { margin: 0 4px 6px; justify-content: center; }
+.sys-list { height: 44vh; overflow-y: auto; margin: 10px -8px 0; }
+.sys-group { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 10px 10px 4px; }
+.sys-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; cursor: default; }
+.sys-item:hover:not(:disabled), .sys-item:focus-visible { background: var(--subtle-2); }
+.sys-item:disabled { opacity: .5; }
+.sys-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-item .mono { font: 12px var(--mono); color: var(--text-3); }
+.form-2 { display: grid; grid-template-columns: 1fr 110px; gap: 0 12px; }
+.input select { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; padding: 0 6px; font: inherit; color: inherit; }
+.input select option { color: #1b1b1b; background: #fff; }
+.dialog details { border-top: 1px solid var(--stroke); padding-top: 10px; }
+.dialog summary { font-size: 13px; color: var(--text-2); margin-bottom: 12px; cursor: default; }
+.dialog .addr { font-size: 13px; color: var(--text-2); margin: 0 0 14px; }
+.dialog .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 14px; }
+.dialog-body.scroll { max-height: 72vh; overflow-y: auto; }
+
 /* ---------- Bildirimler ---------- */
 #toasts { position: fixed; right: 20px; bottom: 20px; z-index: 20; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
 .toast {
