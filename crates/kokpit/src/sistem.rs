@@ -65,7 +65,7 @@ pub fn folder_name(name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn upper_tr(s: &str) -> String {
+pub fn upper_tr(s: &str) -> String {
     s.trim().replace('i', "İ").replace('ı', "I").to_uppercase()
 }
 
@@ -81,7 +81,7 @@ fn check_host(host: &str) -> Result<(), String> {
 }
 
 /// `https://sunucu:port` biçimine indirger (yol varsa atılır).
-fn normalize_url(url: &str) -> Result<String, String> {
+pub fn normalize_url(url: &str) -> Result<String, String> {
     let bad = || "Adres geçersiz. Örnek: https://10.0.0.5:44300".to_string();
     let (scheme, rest) = url.trim().split_once("://").ok_or_else(bad)?;
     let scheme = scheme.to_lowercase();
@@ -98,7 +98,7 @@ fn normalize_url(url: &str) -> Result<String, String> {
 }
 
 /// Klasörlerdeki vsp.exe'lerden en yenisi.
-fn find_vsp(mcp_dir: &Path) -> Option<PathBuf> {
+pub fn find_vsp(mcp_dir: &Path) -> Option<PathBuf> {
     fs::read_dir(mcp_dir)
         .ok()?
         .flatten()
@@ -163,9 +163,17 @@ fn pick_address(v: &Value, host: &str, ports: &[u16]) -> Option<String> {
     normalize_url(hit["url"].as_str()?).ok()
 }
 
-fn check_client(client: &str) -> Result<(), String> {
+pub fn check_client(client: &str) -> Result<(), String> {
     if client.len() != 3 || !client.bytes().all(|b| b.is_ascii_digit()) {
         return Err("Client üç haneli olmalı (ör. 100).".into());
+    }
+    Ok(())
+}
+
+/// SID boş olabilir.
+pub fn check_sid(sid: &str) -> Result<(), String> {
+    if !sid.is_empty() && (sid.len() != 3 || !sid.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        return Err("SID üç karakter olmalı (ör. DS4).".into());
     }
     Ok(())
 }
@@ -180,9 +188,7 @@ fn validate(r: &NewSystem) -> Result<NewSystem, String> {
     if r.kullanici.is_empty() || r.kullanici.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'#=".contains(c)) {
         return Err("Kullanıcı adı boş olamaz; boşluk veya tırnak içeremez.".into());
     }
-    if !r.sid.is_empty() && (r.sid.len() != 3 || !r.sid.bytes().all(|b| b.is_ascii_alphanumeric())) {
-        return Err("SID üç karakter olmalı (ör. DS4).".into());
-    }
+    check_sid(&r.sid)?;
     if !["Dev", "Test", "Prod"].contains(&r.rol.as_str()) {
         return Err("Sistem türü geçersiz.".into());
     }
@@ -212,15 +218,15 @@ fn env_values(r: &NewSystem) -> [(&'static str, String); 3] {
     [("SAP_URL", r.url.clone()), ("SAP_CLIENT", r.client.clone()), ("SAP_USER", r.kullanici.clone())]
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
     dosya::write_safe(path, text).map_err(|e| format!("{} yazılamadı: {e}", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
-fn pretty(v: &Value) -> String {
+pub fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default() + "\n"
 }
 
-fn copy_vsp(from: &Path, dir: &Path) -> Result<(), String> {
+pub fn copy_vsp(from: &Path, dir: &Path) -> Result<(), String> {
     let to = dir.join("tools").join("vsp");
     fs::create_dir_all(&to).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
     fs::copy(from, to.join("vsp.exe")).map_err(|e| format!("vsp.exe kopyalanamadı: {e}"))?;
@@ -562,7 +568,7 @@ pub fn set_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: &str) -> Re
     write(&path, &pretty(&ws))
 }
 
-fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
+pub fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
     let path = mcp_dir.join(id).join(".mcp.json");
     let mut mcp: Value = dosya::read_text(&path).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı")?;
     let args = mcp["mcpServers"][system]["args"].as_array_mut().ok_or("Sunucunun args listesi yok")?;

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dosya;
+mod duzenle;
 mod guncelle;
 mod islem;
 mod kullanim;
@@ -204,6 +205,33 @@ fn client_degistir(p: State<'_, Paths>, id: String, sistem: String, client: Stri
 }
 
 #[tauri::command]
+fn sistem_duzenle(p: State<'_, Paths>, id: String, sistem: String, bilgi: duzenle::EditSystem) -> Result<duzenle::Done, String> {
+    duzenle::update_system(&p.mcp, &p.kokpit, &id, &sistem, &bilgi, kasa::rename)
+}
+
+#[tauri::command]
+fn sistem_sil(p: State<'_, Paths>, id: String, sistem: String) -> Result<duzenle::Done, String> {
+    duzenle::delete_system(&p.mcp, &p.kokpit, &id, &sistem, kasa::delete)
+}
+
+/// Kokpit'in kasadaki kayıtlarının adları (şifreler okunmaz).
+fn kasa_kayitlari() -> Vec<String> {
+    kasa::list(&format!("{}*", kasa::PREFIX)).into_iter().map(|(t, _)| t).collect()
+}
+
+#[tauri::command]
+async fn musteri_duzenle(p: State<'_, Paths>, id: String, bilgi: duzenle::EditCustomer) -> Result<duzenle::Done, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || duzenle::update_customer(&mcp, &kokpit, &id, &bilgi, &kasa_kayitlari(), kasa::rename)).await
+}
+
+#[tauri::command]
+async fn musteri_sil(p: State<'_, Paths>, id: String) -> Result<duzenle::Done, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || duzenle::delete_customer(&mcp, &kokpit, &id, &kasa_kayitlari(), duzenle::recycle, kasa::delete)).await
+}
+
+#[tauri::command]
 fn renk_degistir(p: State<'_, Paths>, id: String, renk: String) -> Result<(), String> {
     sistem::set_color(&p.mcp, &p.kokpit, &id, &renk)
 }
@@ -278,6 +306,10 @@ fn main() {
             adres_yenile,
             sistem_ekle,
             client_degistir,
+            sistem_duzenle,
+            sistem_sil,
+            musteri_duzenle,
+            musteri_sil,
             renk_degistir,
             yedekler,
             yedek_fark,

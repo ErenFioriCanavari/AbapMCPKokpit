@@ -96,6 +96,18 @@ pub fn delete(target: &str) -> Result<(), String> {
     }
 }
 
+/// Kaydı yeni ada taşır. Yenisi yazılamazsa eskisi yerinde kalır.
+pub fn rename(old: &str, new: &str) -> Result<(), String> {
+    let c = read(old).ok_or("Kayıt Windows kasasında bulunamadı.")?;
+    // Kasa büyük/küçük harf ayırmaz: yalnızca harf büyüklüğü değişiyorsa önce eskisi silinmeli.
+    if old.eq_ignore_ascii_case(new) {
+        delete(old)?;
+        return write(new, &c.user, &c.password).or_else(|e| write(old, &c.user, &c.password).and(Err(e)));
+    }
+    write(new, &c.user, &c.password)?;
+    delete(old)
+}
+
 /// Filtreye uyan kayıtların adı ve kullanıcısı (şifre okunmaz). Ör. filtre: `SAP-Kokpit:*`.
 pub fn list(filter: &str) -> Vec<(String, String)> {
     let f = wide(filter);
@@ -128,6 +140,20 @@ mod tests {
         delete(&t).unwrap();
         assert!(read(&t).is_none());
         assert!(delete(&t).is_err());
+    }
+
+    #[test]
+    fn kayit_tasinir() {
+        let (a, b) = (target(&format!("_Tasi{}", std::process::id()), "X-Dev"), target(&format!("_Tasi{}", std::process::id()), "Y"));
+        write(&a, "k", "ş1").unwrap();
+        rename(&a, &b).unwrap();
+        assert!(read(&a).is_none());
+        let kucuk = b.replace(":Y", ":y");
+        rename(&b, &kucuk).unwrap();
+        assert!(list(&format!("{PREFIX}_Tasi{}:*", std::process::id())).iter().any(|(t, _)| *t == kucuk));
+        assert_eq!(read(&kucuk).unwrap().password, "ş1");
+        delete(&kucuk).unwrap();
+        assert!(rename(&a, &b).is_err());
     }
 
     #[test]

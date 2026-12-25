@@ -33,6 +33,8 @@ const ICON = {
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
+  edit: '<svg viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5-7.8 7.8-3 .5.5-3z"/></svg>',
+  trash: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5"/></svg>',
   folder: '<svg viewBox="0 0 16 16"><path d="M1.5 4.5v8h13v-6.5h-6.5l-1.5-1.5z"/></svg>',
   key: '<svg viewBox="0 0 20 20"><circle cx="7" cy="12" r="3.5"/><path d="m9.5 9.5 6-6M13.5 5.5l2 2M12 7l1.5 1.5"/></svg>',
   pkg: '<svg viewBox="0 0 20 20"><path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/></svg>',
@@ -438,7 +440,7 @@ function systemCard(c, s) {
         <div class="row-label">Windows kasası</div>
         <div class="row-desc">${s.credSaved ? `Kayıtlı · ${esc(s.credUser)} · <code>${esc(s.credTarget)}</code>` : `<span style="color:var(--bad)">Şifre girilmemiş; bağlantı açılmaz.</span>`}</div>
       </div>
-      ${s.credSaved ? `<button class="btn small" data-pw-del="${esc(s.name)}">Sil</button>` : ''}
+      ${s.credSaved ? `<button class="btn small" data-pw-del="${esc(s.name)}">Şifreyi sil</button>` : ''}
       <button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button></div>`;
   }
 
@@ -453,9 +455,11 @@ function systemCard(c, s) {
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
           <input type="checkbox" data-ro="${esc(s.name)}" ${s.readOnly ? 'checked' : ''} ${locked ? 'disabled' : ''}>
         </label>
+        <button class="btn small" data-sys-edit="${esc(s.name)}" title="Ad, adres, client ve SID">${ICON.edit} Düzenle</button>
+        <button class="btn small danger" data-sys-del="${esc(s.name)}" title="Bu bağlantıyı sil">${ICON.trash} Sil</button>
       </div>
       <div class="facts">
-        <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value" title="${esc(s.url)}">${esc(hostOf(s.url))}</div></div>
+        <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value with-link" title="${esc(s.url)}"><span>${esc(hostOf(s.url))}</span><button class="link" data-server="${esc(s.name)}">Değiştir</button></div></div>
         <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button></div></div>
         <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
         <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
@@ -469,7 +473,7 @@ function systemCard(c, s) {
           </div>
           ${editing
             ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
-            : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
+            : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Paketleri düzenle</button>`}
         </div>
         ${st && !st.systems[s.name]?.ok ? `<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
           <div class="row-label">Porta ulaşılamıyor</div>
@@ -606,6 +610,8 @@ function renderDetail(c) {
           <button class="btn" data-act="claude">${ICON.term} Claude terminali</button>
           ${c.workspace ? '<button class="btn" data-color title="VS Code penceresinin ve bu müşterinin rengi"><span class="color-dot"></span>Renk</button>' : ''}
           <button class="btn" data-act="klasor" title="Klasörü Gezgin'de aç">${ICON.folder}</button>
+          <button class="btn" data-cust-edit title="Müşterinin adını ve türünü değiştir">${ICON.edit} Düzenle</button>
+          <button class="btn danger" data-cust-del title="Müşteriyi sil">${ICON.trash} Sil</button>
         </div>
       </div>
       ${tabs}
@@ -763,6 +769,115 @@ function clientDialog(c, s) {
       } catch (x) { d.querySelector('#cl-err').textContent = String(x); }
     };
   });
+}
+
+// ---------- Bağlantı ve müşteri: düzenleme, silme ----------
+
+/** Değişiklikten sonra listeyi yeniler, müşterinin sayfasını açar ve erişimi yeniden kontrol eder. */
+async function afterChange(r, message) {
+  if (r.uyari) toast(`${message} Ancak: ${r.uyari}`, 'err');
+  else toast(message);
+  state.editing = null;
+  state.rules = {};
+  delete state.statuses[r.id];
+  await loadCustomers();
+  const c = state.customers.find((x) => x.id === r.id);
+  go(c ? c.id : 'home');
+  if (c) checkOne(c);
+}
+
+/** Form penceresi: `save` hata verirse pencere açık kalır ve hata gösterilir. */
+function formDialog(html, save, focus = 'input') {
+  openDialog(`
+    <form>
+      <div class="dialog-body scroll">${html}<div class="error"></div></div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+    </form>`,
+  (d, close) => {
+    const ok = d.querySelector('[type=submit]');
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector(focus).focus();
+    d.querySelector(focus).select();
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      ok.textContent = 'Kaydediliyor…';
+      d.querySelector('.error').textContent = '';
+      try {
+        const done = await save((id) => d.querySelector('#' + id));
+        close();
+        await done();
+      } catch (x) {
+        d.querySelector('.error').textContent = String(x);
+        ok.disabled = false;
+        ok.textContent = 'Kaydet';
+      }
+    };
+  });
+}
+
+const formField = (label, id, value) => `<label class="field"><span>${label}</span><div class="input"><input id="${id}" value="${esc(value)}" autocomplete="off" spellcheck="false"></div></label>`;
+
+/** Adresteki porttan SAP örnek numarası (44310 -> 10); bilinmiyorsa 00. */
+const instanceOf = (url) => hostOf(url).match(/:(?:443|80)(\d\d)$/)?.[1] ?? '00';
+
+function editSystemDialog(c, s, server = false) {
+  formDialog(`
+    <h2>Bağlantıyı düzenle</h2>
+    <p>${esc(c.id)} · ${esc(s.name)}</p>
+    ${formField('Bağlantı adı', 'es-name', s.name)}
+    ${formField('Sunucu (yalnızca IP veya ad yazarsanız port aranır)', 'es-url', s.url)}
+    <div class="form-2">${formField('SID (boş olabilir)', 'es-sid', s.sid)}<label class="field"><span>Client</span><div class="input">${clientInput('es-client', s.client)}</div></label></div>
+    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</b> butonuyla değişir. SID doluysa Claude yalnızca o sisteme bağlanır.</p>
+    ${s.readOnly ? '' : `<div class="note warn">${ICON.err}<div>Bu bağlantıda yazma izni açık. Adresi veya client'ı değiştirirseniz izin yeni sistemde de geçerli olur.</div></div>`}`,
+  async (el) => {
+    const ad = el('es-name').value.trim();
+    let url = el('es-url').value.trim();
+    let note = '';
+    if (!url.includes('://')) {
+      const a = await invoke('adres_bul', { sunucu: url, instance: instanceOf(s.url) });
+      url = a.url;
+      note = a.bulundu ? ` Adres bulundu: ${url}.` : ` Sunucuya şu an ulaşılamadı (VPN kapalı olabilir); tahmini adres yazıldı: ${url}.`;
+    }
+    const r = await invoke('sistem_duzenle', { id: c.id, sistem: s.name, bilgi: { ad, url, client: el('es-client').value.trim(), sid: el('es-sid').value.trim() } });
+    return () => afterChange(r, `${c.id} · ${ad} kaydedildi.${note} Açık Claude oturumlarını yeniden başlatın.`);
+  }, server ? '#es-url' : 'input');
+}
+
+async function deleteSystem(c, s) {
+  const ok = await confirmDialog({
+    title: 'Bağlantı silinsin mi?',
+    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> (${esc(hostOf(s.url))}, client ${esc(s.client || '—')}) Kokpit'ten kaldırılacak${s.credSaved ? ' ve kasadaki şifresi silinecek' : ''}. SAP sistemine dokunulmaz. Ayarlar <b>Yedekler</b> sekmesinden geri yüklenebilir${s.credSaved ? ', şifreyi yeniden girmeniz gerekir' : ''}.`,
+    ok: 'Bağlantıyı sil', danger: true,
+  });
+  if (!ok) return;
+  try { await afterChange(await call('sistem_sil', { id: c.id, sistem: s.name }), `${c.id} · ${s.name} silindi.`); } catch {}
+}
+
+function editCustomerDialog(c) {
+  formDialog(`
+    <h2>Müşteriyi düzenle</h2>
+    ${formField('Müşteri adı', 'ec-name', c.id)}
+    <label class="check"><input type="checkbox" id="ec-ext" ${c.isCustomer ? 'checked' : ''}> Müşteri sistemi (şirket içi değil)</label>
+    <p>Ad değişirse klasörün adı da değişir; ayarlar, yedekler ve şifreler yeni ada taşınır. Önce bu müşterinin VS Code penceresini ve Claude oturumlarını kapatın. Eski Claude sohbetleri yeni klasörde listelenmez.</p>
+    ${c.cloud ? `<div class="note warn">${ICON.err}<div>Bu bir Public Cloud müşterisi. Adını değiştirirseniz <b>claude mcp add</b> komutunu yeni klasörde yeniden çalıştırmanız gerekir.</div></div>` : ''}`,
+  async (el) => {
+    const r = await invoke('musteri_duzenle', { id: c.id, bilgi: { ad: el('ec-name').value.trim(), dis: el('ec-ext').checked } });
+    return () => afterChange(r, `${r.id} kaydedildi.`);
+  });
+}
+
+async function deleteCustomer(c) {
+  const saved = c.systems.filter((s) => s.credSaved).length;
+  const ok = await confirmDialog({
+    title: `${c.id} silinsin mi?`,
+    text: `<b>${esc(c.id)}</b> klasörü, içindeki <b>tüm dosyalarla</b> (${c.systems.length + (c.cloud ? 1 : 0)} bağlantı, kurallar ve klasöre koyduğunuz her şey) Geri Dönüşüm Kutusu'na taşınacak; oradan geri alabilirsiniz.${saved ? ` Kasadaki <b>${saved} şifre</b> kalıcı olarak silinir.` : ''} SAP sistemine dokunulmaz.`,
+    extra: '<p>Önce bu müşterinin VS Code penceresini ve Claude oturumlarını kapatın.</p>',
+    ok: 'Müşteriyi sil', danger: true,
+  });
+  if (!ok) return;
+  try { await afterChange(await call('musteri_sil', { id: c.id }), `${c.id} silindi. Klasör Geri Dönüşüm Kutusu'nda.`); } catch {}
 }
 
 /** VS Code penceresinin (başlık ve durum çubuğu) rengi. Kokpitteki müşteri rengi de budur. */
@@ -1003,7 +1118,12 @@ $('#main').addEventListener('click', async (e) => {
     } catch {}
     return render();
   }
+  if (t.dataset.server && c) return editSystemDialog(c, c.systems.find((s) => s.name === t.dataset.server), true);
   if (t.dataset.client && c) return clientDialog(c, c.systems.find((s) => s.name === t.dataset.client));
+  if (t.dataset.sysEdit && c) return editSystemDialog(c, c.systems.find((s) => s.name === t.dataset.sysEdit));
+  if (t.dataset.sysDel && c) return deleteSystem(c, c.systems.find((s) => s.name === t.dataset.sysDel));
+  if (t.dataset.custEdit !== undefined && c) return editCustomerDialog(c);
+  if (t.dataset.custDel !== undefined && c) return deleteCustomer(c);
   if (t.dataset.color !== undefined && c) return colorDialog(c);
   if (t.dataset.pwDel && c) return deletePassword(c, c.systems.find((s) => s.name === t.dataset.pwDel));
   if (t.dataset.backup && c) return restoreBackup(c, state.backups[c.id].find((b) => b.ad === t.dataset.backup));

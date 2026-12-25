@@ -1,6 +1,6 @@
 # SAP Kokpit
 
-SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek pencereden yöneten Windows uygulaması: sistem ekleme, client, izin verilen paketler, salt okunur ayarı, pencere rengi, yedekler ve Windows kasasındaki şifreler.
+SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek pencereden yöneten Windows uygulaması: sistem ekleme, müşteri ve bağlantı düzenleme / silme, client, izin verilen paketler, salt okunur ayarı, pencere rengi, yedekler ve Windows kasasındaki şifreler.
 
 ## Kurulum
 1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) yalnızca **`Kokpit.exe`** dosyasını indirip açın.
