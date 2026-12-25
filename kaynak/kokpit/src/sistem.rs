@@ -10,9 +10,9 @@ use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const START_SCRIPT: &str = include_str!("../sablon/start-claude.ps1");
-/// Müşteri sistemleri turuncu / kırmızı, şirket içi sistemler mavi / yeşil tonlarda.
+/// Müşteri renkleri birbirine zıt sıralanır ki pencereler karışmasın; şirket içi sistemler mavi / yeşil tonlarda.
 pub const CUSTOMER_COLORS: [&str; 10] =
-    ["#c2410c", "#9a3412", "#be123c", "#b45309", "#7f1d1d", "#e11d48", "#92400e", "#dc2626", "#ea580c", "#78350f"];
+    ["#dc2626", "#facc15", "#7c3aed", "#06b6d4", "#16a34a", "#ea580c", "#ec4899", "#78350f", "#1e3a8a", "#d4d4d8"];
 pub const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
 
 #[derive(Deserialize, Clone)]

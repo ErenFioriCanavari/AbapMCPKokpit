@@ -125,7 +125,7 @@ function renderNav() {
     const a = aggregate(c);
     const sub = c.kind === 'cloud' ? 'Public Cloud' : `${kindLabel(c)} · ${c.systems.length} sistem`;
     return `
-      <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)}">
+      <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
         <span class="nav-swatch">${esc(initials(c.id))}</span>
         <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${c.problems.length ? '<span style="color:var(--bad)">Ayar hatası</span>' : esc(sub)}</div></span>
         <span class="dot ${a.cls}" title="${a.ok}/${a.total} port açık"></span>
@@ -188,7 +188,7 @@ function renderHome() {
         <span class="badge">${r?.ok ? 'Açık' : st ? 'Kapalı' : '…'}</span></div>`);
     }
     return `
-      <button class="tile" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)}">
+      <button class="tile" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
         <div class="tile-head">
           <span class="nav-swatch">${esc(initials(c.id))}</span>
           <div><div class="tile-name">${esc(c.id)}</div><div class="tile-kind">${c.isCustomer ? 'Müşteri' : 'Şirket içi'} · ${kindLabel(c)}</div></div>
@@ -401,7 +401,7 @@ function renderDetail(c) {
   }
 
   return `
-    <div class="page" style="--c:${esc(c.color)}">
+    <div class="page" style="--c:${esc(c.color)};--on-c:${readable(c.color)}">
       <div class="hero">
         <div class="hero-mark">${esc(initials(c.id))}</div>
         <div class="hero-body">
@@ -620,6 +620,7 @@ function colorDialog(c) {
 
 /** Zemin rengine göre okunur yazı rengi (arka uçtaki text_color ile aynı). */
 function readable(hex) {
+  if (!/^#[0-9a-f]{6}/i.test(hex)) return '#ffffff';
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#1b1b1b' : '#ffffff';
 }
