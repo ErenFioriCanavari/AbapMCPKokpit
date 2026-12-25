@@ -85,9 +85,20 @@ fn is_secret_key(k: &str) -> bool {
     ["PASS", "SECRET", "TOKEN", "KEY"].iter().any(|s| u.contains(s))
 }
 
+/// Ekranda gösterilecek satırda şifre benzeri anahtarın değerini gizler (`ANAHTAR=değer` veya `"anahtar": değer`).
+pub fn mask_secret(line: &str) -> String {
+    match line.find(['=', ':']) {
+        Some(i) if is_secret_key(&line[..i]) && !line[i + 1..].trim().is_empty() => format!("{}***", &line[..=i]),
+        _ => line.to_string(),
+    }
+}
+
 pub fn read_env(path: &Path) -> EnvFile {
+    parse_env(&read_text(path).unwrap_or_default())
+}
+
+pub fn parse_env(text: &str) -> EnvFile {
     let mut e = EnvFile { values: vec![], has_plain_password: false };
-    let Some(text) = read_text(path) else { return e };
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -167,13 +178,55 @@ pub fn timestamp() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
+/// Her dosya için tutulan yedek sayısı.
+const KEEP_BACKUPS: usize = 20;
+
+pub struct BackupFile {
+    pub name: String,
+    pub time: String,
+    /// Aynı saniyede alınan yedeklerde sıra numarası (ilki 1).
+    seq: u32,
+    pub file: String,
+}
+
+/// `<zaman>-<dosya>` veya `<zaman>-<sıra>-<dosya>` biçimindeki adı çözer; başka dosyalar yedek sayılmaz.
+fn parse_backup_name(name: &str) -> Option<BackupFile> {
+    let (time, rest) = (name.get(..15)?, name.get(15..)?.strip_prefix('-')?);
+    if !time.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'-' } else { b.is_ascii_digit() }) {
+        return None;
+    }
+    let (seq, file) = match rest.split_once('-') {
+        Some((n, f)) => (n.parse().ok()?, f),
+        None => (1, rest),
+    };
+    [".env", ".mcp.json"].contains(&file).then(|| BackupFile { name: name.into(), time: time.into(), seq, file: file.into() })
+}
+
+/// Klasördeki yedekler, en yeni önce.
+pub fn backups(dir: &Path) -> Vec<BackupFile> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut list: Vec<_> = entries.flatten().filter_map(|e| parse_backup_name(e.file_name().to_str()?)).collect();
+    list.sort_by(|a, b| (&b.time, b.seq, &b.file).cmp(&(&a.time, a.seq, &a.file)));
+    list
+}
+
 /// Dosyayı değiştirmeden önce `_kokpit\yedek\<müşteri>\<zaman>-<dosya>` olarak kopyalar.
 pub fn backup(kokpit_dir: &Path, customer: &str, file: &Path) -> Result<PathBuf, String> {
     let dir = kokpit_dir.join("yedek").join(customer);
     fs::create_dir_all(&dir).map_err(|e| format!("Yedek klasörü oluşturulamadı: {e}"))?;
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("dosya");
-    let dest = dir.join(format!("{}-{}", timestamp(), name));
+    let time = timestamp();
+    let mut dest = dir.join(format!("{time}-{name}"));
+    let mut seq = 2;
+    while dest.exists() {
+        dest = dir.join(format!("{time}-{seq}-{name}"));
+        seq += 1;
+    }
     fs::copy(file, &dest).map_err(|e| format!("Yedek alınamadı: {e}"))?;
+    // Eskileri temizle. Silinemezse sorun değil, sonraki yedekte yeniden denenir.
+    for old in backups(&dir).iter().filter(|b| b.file == name).skip(KEEP_BACKUPS) {
+        let _ = fs::remove_file(dir.join(&old.name));
+    }
     Ok(dest)
 }
 
@@ -247,6 +300,27 @@ pub(crate) mod tests {
         assert_eq!(v["url"], "https://x//y");
         assert_eq!(v["l"].as_array().unwrap().len(), 2);
         assert!(parse_jsonc("{ bozuk").is_none());
+    }
+
+    #[test]
+    fn son_yirmi_yedek_kalir_digerlerine_dokunulmaz() {
+        let d = Gecici::new("temizlik");
+        let y = d.0.join("yedek").join("M");
+        fs::create_dir_all(&y).unwrap();
+        for i in 10..35 {
+            fs::write(y.join(format!("20200101-0000{i}-.env")), i.to_string()).unwrap();
+        }
+        for ad in ["20200101-000001-.mcp.json", ".mcp.json", "20200101-000001-not.txt", "elle-.env"] {
+            fs::write(y.join(ad), "x").unwrap();
+        }
+        let f = d.0.join(".env");
+        fs::write(&f, "yeni").unwrap();
+        let (a, b) = (backup(&d.0, "M", &f).unwrap(), backup(&d.0, "M", &f).unwrap());
+        assert!(a != b && a.exists() && b.exists());
+        let env: Vec<_> = backups(&y).into_iter().filter(|b| b.file == ".env").collect();
+        assert_eq!(env.len(), 20);
+        assert_eq!(env[19].time, "20200101-000017");
+        assert_eq!(fs::read_dir(&y).unwrap().count(), 24);
     }
 
     #[test]

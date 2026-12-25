@@ -7,10 +7,11 @@ const state = {
   customers: [],
   statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
   view: 'home',        // 'home' | müşteri id
-  tab: 'sistemler',    // 'sistemler' | 'kurallar'
+  tab: 'sistemler',    // 'sistemler' | 'kurallar' | 'yedekler'
   query: '',
   editing: null,       // { key: 'id|sistem', draft: [...] }
   rules: {},           // id -> CLAUDE.md metni
+  backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
 };
 
@@ -87,6 +88,7 @@ async function call(cmd, args) {
 
 async function loadCustomers() {
   state.customers = await call('musteriler');
+  state.backups = {};
   render();
 }
 
@@ -247,6 +249,7 @@ function systemCard(c, s) {
         <div class="row-label">Windows kasası</div>
         <div class="row-desc">${s.credSaved ? `Kayıtlı · ${esc(s.credUser)} · <code>${esc(s.credTarget)}</code>` : `<span style="color:var(--bad)">Şifre girilmemiş; bağlantı açılmaz.</span>`}</div>
       </div>
+      ${s.credSaved ? `<button class="btn small" data-pw-del="${esc(s.name)}">Sil</button>` : ''}
       <button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button></div>`;
   }
 
@@ -314,12 +317,66 @@ function cloudCard(c) {
     </div>`;
 }
 
+function backupTime(z) {
+  const m = z.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/);
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}:${m[6]}` : z;
+}
+
+function backupList(c) {
+  const list = state.backups[c.id];
+  if (list === undefined) {
+    call('yedekler', { id: c.id }).catch(() => []).then((l) => { state.backups[c.id] = l; render(); });
+    return '<div class="empty">Yükleniyor…</div>';
+  }
+  if (!list.length) return '<div class="empty">Bu müşteri için yedek yok.</div>';
+  return `<div class="card"><div class="rows">${list.map((b) => `
+      <div class="row"><span class="row-icon">${ICON.folder}</span><div class="row-main">
+        <div class="row-label">${esc(b.dosya)}</div><div class="row-desc">${esc(backupTime(b.zaman))}</div></div>
+        <button class="btn small" data-backup="${esc(b.ad)}">Farkı gör</button></div>`).join('')}</div></div>
+    <div class="note" style="margin-top:16px">${ICON.info}<div>Kokpitten yapılan her değişiklikten önce yedek alınır. Her dosyanın son 20 yedeği tutulur.</div></div>`;
+}
+
+/** Farkı gösterir, onaylanırsa yedeği geri yükler. */
+async function restoreBackup(c, b) {
+  try {
+    const f = await call('yedek_fark', { id: c.id, yedek: b.ad });
+    if (f.ayni) return toast(`${b.dosya}: yedek, mevcut dosyayla aynı.`);
+    const extra = f.uyarilar.map((u) => `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div>${esc(u)}</div></div>`).join('')
+      + `<pre class="diff">${f.satirlar.map((l) => `<span class="${l.tur === '+' ? 'add' : l.tur === '-' ? 'del' : ''}">${esc(l.tur + ' ' + l.metin)}</span>`).join('')}</pre>`;
+    const ok = await confirmDialog({
+      title: 'Yedek geri yüklensin mi?',
+      text: `<b>${esc(c.id)} · ${esc(b.dosya)}</b>, ${esc(backupTime(b.zaman))} tarihli hâline dönecek. Kırmızı satırlar gidecek, yeşil satırlar gelecek. Mevcut dosya önce yedeklenir.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`,
+      extra, wide: true, ok: 'Geri yükle', danger: f.uyarilar.length > 0,
+    });
+    if (!ok) return;
+    await call('yedek_geri_yukle', { id: c.id, yedek: b.ad });
+    toast(`${c.id}: ${b.dosya} geri yüklendi. Açık Claude oturumlarını yeniden başlatın.`);
+    await loadCustomers();
+  } catch {}
+}
+
+async function deletePassword(c, s) {
+  const shared = state.customers.flatMap((x) => x.systems.filter((y) => y.credTarget === s.credTarget).map((y) => `${x.id} · ${y.name}`));
+  const ok = await confirmDialog({
+    title: 'Şifre kasadan silinsin mi?',
+    text: `<code>${esc(s.credTarget)}</code> kaydı silinecek. Yeniden şifre girilene kadar <b>${shared.map(esc).join(', ')}</b> bağlantısı açılmaz. Bu işlem geri alınamaz.`,
+    ok: 'Sil', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await call('sifre_sil', { id: c.id, sistem: s.name });
+    toast(`${c.id} · ${s.name}: şifre Windows kasasından silindi.`);
+    await loadCustomers();
+  } catch {}
+}
+
 function renderDetail(c) {
   const a = aggregate(c);
   const tabs = `
     <div class="tabs">
       <button class="tab ${state.tab === 'sistemler' ? 'active' : ''}" data-tab="sistemler">Bağlantılar</button>
       ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar">Kurallar (CLAUDE.md)</button>` : ''}
+      <button class="tab ${state.tab === 'yedekler' ? 'active' : ''}" data-tab="yedekler">Yedekler</button>
     </div>`;
   let body;
   if (state.tab === 'kurallar' && c.hasRules) {
@@ -329,6 +386,8 @@ function renderDetail(c) {
     if (state.rules[c.id] === undefined) {
       invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = `Okunamadı: ${e}`; render(); });
     }
+  } else if (state.tab === 'yedekler') {
+    body = backupList(c);
   } else {
     body = c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
@@ -423,12 +482,13 @@ function openDialog(html, onMount) {
   return close;
 }
 
-function confirmDialog({ title, text, ok = 'Onayla', danger = false }) {
+function confirmDialog({ title, text, extra = '', wide = false, ok = 'Onayla', danger = false }) {
   return new Promise((resolve) => {
     openDialog(`
-      <div class="dialog-body"><h2>${esc(title)}</h2><p>${text}</p></div>
+      <div class="dialog-body"><h2>${esc(title)}</h2><p>${text}</p>${extra}</div>
       <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent ${danger ? 'danger' : ''}" data-yes>${esc(ok)}</button></div>`,
     (d, close) => {
+      d.classList.toggle('wide', wide);
       d.querySelector('[data-yes]').onclick = () => { close(); resolve(true); };
       d.querySelector('[data-no]').onclick = () => { close(); resolve(false); };
       d.querySelector('[data-no]').focus();
@@ -522,6 +582,9 @@ $('#main').addEventListener('click', async (e) => {
     return;
   }
   if (t.dataset.pw && c) return passwordDialog(c, c.systems.find((s) => s.name === t.dataset.pw));
+
+  if (t.dataset.pwDel && c) return deletePassword(c, c.systems.find((s) => s.name === t.dataset.pwDel));
+  if (t.dataset.backup && c) return restoreBackup(c, state.backups[c.id].find((b) => b.ad === t.dataset.backup));
 
   if (t.dataset.pkgEdit && c) {
     const s = c.systems.find((x) => x.name === t.dataset.pkgEdit);

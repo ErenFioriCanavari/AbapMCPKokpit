@@ -5,7 +5,7 @@
 
 use std::ptr;
 use windows_sys::Win32::Security::Credentials::{
-    CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
     CRED_TYPE_GENERIC,
 };
 
@@ -83,6 +83,19 @@ pub fn write(target: &str, user: &str, password: &str) -> Result<(), String> {
     }
 }
 
+/// Kaydı siler. Yalnızca kokpitin kendi kayıtları silinebilir.
+pub fn delete(target: &str) -> Result<(), String> {
+    if !target.starts_with(PREFIX) {
+        return Err(format!("Bu kayıt SAP Kokpit'e ait değil: {target}"));
+    }
+    let name = wide(target);
+    if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+        Ok(())
+    } else {
+        Err(format!("Windows kasasından silinemedi ({})", std::io::Error::last_os_error()))
+    }
+}
+
 /// Filtreye uyan kayıtların adı ve kullanıcısı (şifre okunmaz). Ör. filtre: `SAP-Kokpit:*`.
 pub fn list(filter: &str) -> Vec<(String, String)> {
     let f = wide(filter);
@@ -100,4 +113,25 @@ pub fn list(filter: &str) -> Vec<(String, String)> {
         CredFree(arr as *const _);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaz_oku_sil() {
+        let t = target(&format!("_Test{}", std::process::id()), "X");
+        write(&t, "kullanıcı", "şifre").unwrap();
+        let c = read(&t).unwrap();
+        assert_eq!((c.user.as_str(), c.password.as_str()), ("kullanıcı", "şifre"));
+        delete(&t).unwrap();
+        assert!(read(&t).is_none());
+        assert!(delete(&t).is_err());
+    }
+
+    #[test]
+    fn baska_uygulamanin_kaydi_silinmez() {
+        assert!(delete("SAP-Kokpit-Eski:X").unwrap_err().contains("ait değil"));
+    }
 }

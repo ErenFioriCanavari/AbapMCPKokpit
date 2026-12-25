@@ -4,6 +4,7 @@
 mod dosya;
 mod islem;
 mod musteri;
+mod yedek;
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,28 @@ fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: Stri
 }
 
 #[tauri::command]
+fn sifre_sil(p: State<'_, Paths>, id: String, sistem: String) -> Result<(), String> {
+    let s = musteri::find_system(&musteri::find(&p.mcp, &id)?, &sistem)?;
+    kasa::delete(&s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?)
+}
+
+#[tauri::command]
+fn yedekler(p: State<'_, Paths>, id: String) -> Result<Vec<yedek::Backup>, String> {
+    musteri::find(&p.mcp, &id)?;
+    Ok(yedek::list(&p.kokpit, &id))
+}
+
+#[tauri::command]
+fn yedek_fark(p: State<'_, Paths>, id: String, yedek: String) -> Result<yedek::Diff, String> {
+    yedek::diff(&p.mcp, &p.kokpit, &id, &yedek)
+}
+
+#[tauri::command]
+fn yedek_geri_yukle(p: State<'_, Paths>, id: String, yedek: String) -> Result<String, String> {
+    yedek::restore(&p.mcp, &p.kokpit, &id, &yedek)
+}
+
+#[tauri::command]
 fn paketleri_kaydet(p: State<'_, Paths>, id: String, sistem: String, paketler: Vec<String>) -> Result<Vec<String>, String> {
     musteri::set_packages(&p.mcp, &p.kokpit, &id, &sistem, &paketler)
 }
@@ -126,6 +149,10 @@ fn main() {
             mcp_klasoru_ac,
             kurallar,
             sifre_kaydet,
+            sifre_sil,
+            yedekler,
+            yedek_fark,
+            yedek_geri_yukle,
             paketleri_kaydet,
             salt_okunur
         ])
