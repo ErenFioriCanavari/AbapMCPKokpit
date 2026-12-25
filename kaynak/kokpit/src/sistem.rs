@@ -11,9 +11,9 @@ use std::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const START_SCRIPT: &str = include_str!("../sablon/start-claude.ps1");
 /// Müşteri sistemleri turuncu / kırmızı, şirket içi sistemler mavi / yeşil tonlarda.
-const CUSTOMER_COLORS: [&str; 10] =
+pub const CUSTOMER_COLORS: [&str; 10] =
     ["#c2410c", "#9a3412", "#be123c", "#b45309", "#7f1d1d", "#e11d48", "#92400e", "#dc2626", "#ea580c", "#78350f"];
-const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
+pub const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
 
 #[derive(Deserialize, Clone)]
 pub struct NewSystem {
@@ -163,15 +163,20 @@ fn pick_address(v: &Value, host: &str, ports: &[u16]) -> Option<String> {
     normalize_url(hit["url"].as_str()?).ok()
 }
 
+fn check_client(client: &str) -> Result<(), String> {
+    if client.len() != 3 || !client.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Client üç haneli olmalı (ör. 100).".into());
+    }
+    Ok(())
+}
+
 fn validate(r: &NewSystem) -> Result<NewSystem, String> {
     let mut r = r.clone();
     r.url = normalize_url(&r.url)?;
     r.client = r.client.trim().to_string();
     r.kullanici = r.kullanici.trim().to_string();
     r.sid = r.sid.trim().to_uppercase();
-    if r.client.len() != 3 || !r.client.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Client üç haneli olmalı (ör. 100).".into());
-    }
+    check_client(&r.client)?;
     if r.kullanici.is_empty() || r.kullanici.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'#=".contains(c)) {
         return Err("Kullanıcı adı boş olamaz; boşluk veya tırnak içeremez.".into());
     }
@@ -338,6 +343,7 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
 
     let palette: &[&str] = if r.dis { &CUSTOMER_COLORS } else { &OWN_COLORS };
     let color = palette.iter().find(|c| !used.iter().any(|u| u == *c)).unwrap_or(&palette[used.len() % palette.len()]);
+    let colors: serde_json::Map<String, Value> = color_settings(color).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
     let title = if r.dis { format!("[{} - MÜŞTERİ]", upper_tr(&r.musteri).replace(['[', ']'], "")) } else { format!("[{id}]") };
     write(
         &tmp.join(format!("{id}.code-workspace")),
@@ -345,13 +351,7 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
             "folders": [{ "path": "." }],
             "settings": {
                 "window.title": format!("{title} ${{activeEditorShort}}"),
-                "workbench.colorCustomizations": {
-                    "titleBar.activeBackground": color,
-                    "titleBar.activeForeground": "#ffffff",
-                    "titleBar.inactiveBackground": format!("{color}aa"),
-                    "statusBar.background": color,
-                    "statusBar.foreground": "#ffffff"
-                }
+                "workbench.colorCustomizations": colors
             }
         })),
     )?;
@@ -362,8 +362,8 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     if c.cloud.is_some() {
         return Err(format!("{} bir Public Cloud müşterisi; on-premise sistem için başka bir müşteri adı yazın.", c.id));
     }
-    let same = |s: &&musteri::System| normalize_url(&s.url).is_ok_and(|u| u.eq_ignore_ascii_case(&r.url)) && s.client == r.client;
-    if let Some(s) = c.systems.iter().find(same) {
+    let same_host = |s: &&musteri::System| normalize_url(&s.url).is_ok_and(|u| u.eq_ignore_ascii_case(&r.url));
+    if let Some(s) = c.systems.iter().filter(same_host).find(|s| s.client == r.client) {
         return Err(format!("Bu sistem zaten ekli: {} · {}", c.id, s.name));
     }
     let dir = mcp_dir.join(&c.id);
@@ -375,8 +375,13 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     let servers = mcp["mcpServers"].as_object_mut().ok_or("mcpServers yok")?;
 
     let mut server = format!("SAP-{}", r.rol);
-    if servers.contains_key(&server) && !r.sid.is_empty() {
-        server = format!("{server}-{}", r.sid);
+    if servers.contains_key(&server) {
+        // Aynı sistemin başka client'ı client ile, başka bir sistem SID ile ayrılır.
+        if c.systems.iter().any(|s| same_host(&s)) {
+            server = format!("{server}-{}", r.client);
+        } else if !r.sid.is_empty() {
+            server = format!("{server}-{}", r.sid);
+        }
     }
     let base = server.clone();
     let mut n = 2;
@@ -446,6 +451,115 @@ pub fn refresh_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str
     }
     set_address(mcp_dir, kokpit_dir, id, system, &found.url)?;
     Ok(format!("Adres güncellendi: {}", found.url))
+}
+
+/// --expect değerindeki client'ı değiştirir: SID[.CLIENT][/KULLANICI].
+fn expect_with_client(expect: &str, client: &str) -> String {
+    let (system, user) = expect.split_once('/').map_or((expect, None), |(s, u)| (s, Some(u)));
+    let Some((sid, _)) = system.split_once('.') else { return expect.to_string() };
+    format!("{sid}.{client}{}", user.map(|u| format!("/{u}")).unwrap_or_default())
+}
+
+/// Sistemin client'ını değiştirir (.env veya --client; varsa --expect ve CLAUDE.md ile birlikte).
+pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, client: &str) -> Result<(), String> {
+    let client = client.trim();
+    check_client(client)?;
+    let c = musteri::find(mcp_dir, id)?;
+    let s = musteri::find_system(&c, system)?;
+    if s.client == client {
+        return Ok(());
+    }
+    if let Some(o) = c.systems.iter().find(|o| o.name != s.name && o.url == s.url && o.client == client) {
+        return Err(format!("Client {client} zaten ekli: {} · {}", c.id, o.name));
+    }
+    let dir = mcp_dir.join(id);
+    let path = dir.join(".mcp.json");
+    let mut mcp: Value = dosya::read_text(&path).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı")?;
+    let args = mcp["mcpServers"][system]["args"].as_array_mut().ok_or("Sunucunun args listesi yok")?;
+    let value_at = |args: &[Value], flag: &str| args.iter().position(|a| a == flag).map(|i| i + 1).filter(|i| *i < args.len());
+
+    let flag = value_at(args, "--client");
+    let env = dir.join(".env");
+    if let Some(i) = flag {
+        args[i] = json!(client);
+    } else if args.iter().any(|a| a == "--url") {
+        // Adresi bayrakla verilen sunucunun client'ı da bayrakta durur; .env başka bir sistemi tanımlar.
+        args.extend([json!("--client"), json!(client)]);
+    } else if dosya::read_env(&env).has_plain_password {
+        return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
+    }
+    let in_env = flag.is_none() && !args.iter().any(|a| a == "--url");
+    let expect = value_at(args, "--expect");
+    if let Some(i) = expect {
+        args[i] = json!(expect_with_client(args[i].as_str().unwrap_or(""), client));
+    }
+    if in_env {
+        dosya::backup(kokpit_dir, id, &env)?;
+        dosya::set_env_value(&env, "SAP_CLIENT", client)?;
+    }
+    if !in_env || expect.is_some() {
+        dosya::backup(kokpit_dir, id, &path)?;
+        write(&path, &pretty(&mcp))?;
+    }
+    // Claude'un okuduğu açıklama da doğru kalsın.
+    let rules = dir.join("CLAUDE.md");
+    if let Some(md) = dosya::read_text(&rules) {
+        let (old, new, name) = (format!("client {}", s.client), format!("client {client}"), format!("`{system}`"));
+        let text: String = md.split_inclusive('\n').map(|l| if l.contains(&name) { l.replace(&old, &new) } else { l.to_string() }).collect();
+        if text != md {
+            let _ = write(&rules, &text);
+        }
+    }
+    Ok(())
+}
+
+/// Zemin rengine göre okunur yazı rengi (WCAG göreli parlaklık).
+fn text_color(hex: &str) -> &'static str {
+    let ch = |i: usize| {
+        let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+    if l > 0.179 { "#1b1b1b" } else { "#ffffff" }
+}
+
+/// Başlık ve durum çubuğu renkleri; workspace'teki diğer renk ayarlarına dokunulmaz.
+fn color_settings(color: &str) -> [(&'static str, String); 5] {
+    let fg = text_color(color).to_string();
+    [
+        ("titleBar.activeBackground", color.to_string()),
+        ("titleBar.activeForeground", fg.clone()),
+        ("titleBar.inactiveBackground", format!("{color}aa")),
+        ("statusBar.background", color.to_string()),
+        ("statusBar.foreground", fg),
+    ]
+}
+
+/// Müşterinin VS Code penceresinin rengini değiştirir. Kokpit de aynı rengi kullanır.
+pub fn set_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: &str) -> Result<(), String> {
+    let color = color.trim().to_lowercase();
+    if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Renk #rrggbb biçiminde olmalı.".into());
+    }
+    musteri::find(mcp_dir, id)?;
+    let path = musteri::workspace_file(&mcp_dir.join(id)).ok_or("Workspace dosyası yok.")?;
+    let text = dosya::read_text(&path).ok_or("Workspace dosyası okunamadı.")?;
+    let mut ws: Value = serde_json::from_str(&text)
+        .map_err(|_| "Workspace dosyası yorum veya hata içeriyor; renk buradan değiştirilemez.")?;
+    if !ws.is_object() {
+        return Err("Workspace dosyası geçerli değil.".into());
+    }
+    for key in ["settings", "workbench.colorCustomizations"] {
+        let at = if key == "settings" { &mut ws } else { &mut ws["settings"] };
+        if !at[key].is_object() {
+            at[key] = json!({});
+        }
+    }
+    for (k, v) in color_settings(&color) {
+        ws["settings"]["workbench.colorCustomizations"][k] = json!(v);
+    }
+    dosya::backup(kokpit_dir, id, &path)?;
+    write(&path, &pretty(&ws))
 }
 
 fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
@@ -548,6 +662,62 @@ mod tests {
         let md = fs::read_to_string(d.0.join("Ornek").join("CLAUDE.md")).unwrap();
         assert!(md.find("Ek bağlantı").unwrap() < md.find("## İsimlendirme").unwrap());
         assert_eq!(dosya::backups(&k.join("yedek").join("Ornek")).len(), 2);
+    }
+
+    #[test]
+    fn client_degisir_ve_ikinci_client_eklenir() {
+        let (d, k) = kur("client");
+        let ok = |_: &str, _: &str, _: &str| Ok(());
+        let u = "https://10.0.0.1:44300";
+        add(&d.0, &k, &req("C", "Dev", u), ok).unwrap();
+        let mut iki = req("C", "Dev", u);
+        iki.client = "200".into();
+        assert_eq!(add(&d.0, &k, &iki, ok).unwrap().sistem, "SAP-Dev-200");
+        let oku = |ad: &str| fs::read_to_string(d.0.join("C").join(ad)).unwrap();
+
+        assert!(set_client(&d.0, &k, "C", "SAP-Dev", "200").unwrap_err().contains("zaten ekli"));
+        assert!(set_client(&d.0, &k, "C", "SAP-Dev", "2x0").is_err());
+        set_client(&d.0, &k, "C", "SAP-Dev", "300").unwrap();
+        set_client(&d.0, &k, "C", "SAP-Dev-200", "400").unwrap();
+        let c = musteri::find(&d.0, "C").unwrap();
+        assert_eq!((c.systems[0].client.as_str(), c.systems[1].client.as_str()), ("300", "400"));
+        assert!(oku(".env").contains("SAP_CLIENT=300\n"));
+        assert!(oku(".mcp.json").contains("ABC.300") && oku(".mcp.json").contains("ABC.400") && !oku(".mcp.json").contains("ABC.200"));
+        assert!(oku("CLAUDE.md").contains("client 300") && oku("CLAUDE.md").contains("client 400") && !oku("CLAUDE.md").contains("client 100"));
+        assert_eq!(expect_with_client("PS4.100/KUL", "200"), "PS4.200/KUL");
+        assert_eq!(expect_with_client("PS4", "200"), "PS4");
+    }
+
+    #[test]
+    fn renk_degisir_diger_ayarlar_kalir() {
+        let (d, k) = kur("renk");
+        add(&d.0, &k, &req("R", "Dev", "https://10.0.0.1:44300"), |_, _, _| Ok(())).unwrap();
+        let ws = d.0.join("R").join("R.code-workspace");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&ws).unwrap()).unwrap();
+        v["settings"]["workbench.colorCustomizations"]["activityBar.background"] = json!("#123456");
+        v["settings"]["editor.fontSize"] = json!(15);
+        fs::write(&ws, v.to_string()).unwrap();
+        set_color(&d.0, &k, "R", "#FACC15").unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&ws).unwrap()).unwrap();
+        let r = &v["settings"]["workbench.colorCustomizations"];
+        assert_eq!((r["titleBar.activeBackground"].as_str(), r["statusBar.foreground"].as_str()), (Some("#facc15"), Some("#1b1b1b")));
+        assert_eq!((r["activityBar.background"].as_str(), v["settings"]["editor.fontSize"].as_i64()), (Some("#123456"), Some(15)));
+        let c = musteri::find(&d.0, "R").unwrap();
+        assert!(c.color == "#facc15" && c.is_customer && c.problems.is_empty());
+        assert_eq!(dosya::backups(&k.join("yedek").join("R")).len(), 1);
+        for renk in ["kirmizi", "#fff", "#12345g", "#şşş"] {
+            assert!(set_color(&d.0, &k, "R", renk).is_err(), "{renk}");
+        }
+        fs::write(&ws, "// not\n{\"folders\":[]}").unwrap();
+        assert!(set_color(&d.0, &k, "R", "#000000").is_err());
+        assert!(fs::read_to_string(&ws).unwrap().starts_with("// not"));
+        for c in CUSTOMER_COLORS.iter().chain(&OWN_COLORS) {
+            assert!(set_color(&d.0, &k, "Yok", c).is_err());
+        }
+        // Ayar bölümü olmayan workspace de renklendirilebilir.
+        fs::write(&ws, r#"{"folders":[]}"#).unwrap();
+        set_color(&d.0, &k, "R", "#1d4ed8").unwrap();
+        assert_eq!(musteri::find(&d.0, "R").unwrap().color, "#1d4ed8");
     }
 
     #[test]

@@ -20,15 +20,20 @@ fn fail(msg: &str) -> ! {
     exit(1);
 }
 
-/// .env metnindeki SAP_READ_ONLY değeri. Anahtar yoksa ya da değer tanınmıyorsa `None`.
-fn env_read_only(text: &str) -> Option<bool> {
+/// .env metnindeki değer (tırnaksız, sondaki açıklama atılmış). Anahtar yoksa ya da boşsa `None`.
+fn env_value<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value = text.lines().find_map(|line| {
         let (key, value) = line.split_once('=')?;
-        (key.trim() == "SAP_READ_ONLY").then_some(value)
+        (key.trim() == name).then_some(value)
     })?;
     let value = value.split(" #").next().unwrap_or("").trim().trim_matches(['"', '\'']);
-    match value.to_ascii_lowercase().as_str() {
+    (!value.is_empty()).then_some(value)
+}
+
+/// SAP_READ_ONLY değeri. Anahtar yoksa ya da değer tanınmıyorsa `None`.
+fn env_read_only(text: &str) -> Option<bool> {
+    match env_value(text, "SAP_READ_ONLY")?.to_ascii_lowercase().as_str() {
         "true" | "1" => Some(true),
         "false" | "0" => Some(false),
         _ => None,
@@ -75,10 +80,16 @@ fn main() {
     // Ortam değişkenleri .env dosyasından önceliklidir; komut satırındaki --user ise her ikisinden de.
     let mut cmd = Command::new(&vsp);
     cmd.args(args).env("SAP_USER", &cred.user).env("SAP_PASSWORD", &cred.password);
-    // start-claude.ps1 .env'i terminalin ortamına yükler; Kokpit'te sonradan değiştirilen salt okunur
-    // ayarı o terminalde eski kalmasın diye güncel değer her başlatmada dosyadan alınır.
-    if let Some(ro) = std::fs::read_to_string(".env").ok().and_then(|t| env_read_only(&t)) {
+    // start-claude.ps1 .env'i terminalin ortamına yükler; Kokpit'te sonradan değiştirilen ayarlar
+    // o terminalde eski kalmasın diye güncel değerler her başlatmada dosyadan alınır.
+    let env = std::fs::read_to_string(".env").unwrap_or_default();
+    if let Some(ro) = env_read_only(&env) {
         cmd.env("SAP_READ_ONLY", if ro { "true" } else { "false" });
+    }
+    for key in ["SAP_URL", "SAP_CLIENT"] {
+        if let Some(v) = env_value(&env, key) {
+            cmd.env(key, v);
+        }
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -95,7 +106,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::env_read_only;
+    use super::{env_read_only, env_value};
+
+    #[test]
+    fn adres_ve_client_okunur() {
+        let t = "\u{feff}SAP_URL=https://a:44300\r\nSAP_CLIENT = \"200\" # not\r\nSAP_BOS=\r\n";
+        assert_eq!(env_value(t, "SAP_URL"), Some("https://a:44300"));
+        assert_eq!(env_value(t, "SAP_CLIENT"), Some("200"));
+        assert_eq!(env_value(t, "SAP_BOS"), None);
+        assert_eq!(env_value(t, "YOK"), None);
+    }
 
     #[test]
     fn salt_okunur_degeri_okunur() {

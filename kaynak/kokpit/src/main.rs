@@ -24,6 +24,9 @@ struct Ortam {
     version: String,
     /// Komut satırında verilen müşteri (ör. `Kokpit.exe Alpet`): açılışta o sayfa gösterilir.
     baslangic: Option<String>,
+    /// Önerilen pencere renkleri.
+    renk_musteri: Vec<&'static str>,
+    renk_sirket: Vec<&'static str>,
 }
 
 fn arg_customer(args: &[String]) -> Option<String> {
@@ -48,6 +51,8 @@ fn ortam(p: State<'_, Paths>) -> Ortam {
         mcp_dir: p.mcp.to_string_lossy().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
         baslangic: arg_customer(&std::env::args().collect::<Vec<_>>()),
+        renk_musteri: sistem::CUSTOMER_COLORS.to_vec(),
+        renk_sirket: sistem::OWN_COLORS.to_vec(),
     }
 }
 
@@ -124,6 +129,16 @@ async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String) -> Result
 }
 
 #[tauri::command]
+fn client_degistir(p: State<'_, Paths>, id: String, sistem: String, client: String) -> Result<(), String> {
+    sistem::set_client(&p.mcp, &p.kokpit, &id, &sistem, &client)
+}
+
+#[tauri::command]
+fn renk_degistir(p: State<'_, Paths>, id: String, renk: String) -> Result<(), String> {
+    sistem::set_color(&p.mcp, &p.kokpit, &id, &renk)
+}
+
+#[tauri::command]
 async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || sistem::add(&mcp, &kokpit, &bilgi, kasa::write)).await
@@ -185,6 +200,8 @@ fn main() {
             adres_bul,
             adres_yenile,
             sistem_ekle,
+            client_degistir,
+            renk_degistir,
             yedekler,
             yedek_fark,
             yedek_geri_yukle,

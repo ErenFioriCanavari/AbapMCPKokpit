@@ -196,10 +196,11 @@ fn parse_backup_name(name: &str) -> Option<BackupFile> {
         return None;
     }
     let (seq, file) = match rest.split_once('-') {
-        Some((n, f)) => (n.parse().ok()?, f),
-        None => (1, rest),
+        Some((n, f)) if n.bytes().all(|b| b.is_ascii_digit()) => (n.parse().ok()?, f),
+        _ => (1, rest),
     };
-    [".env", ".mcp.json"].contains(&file).then(|| BackupFile { name: name.into(), time: time.into(), seq, file: file.into() })
+    let known = [".env", ".mcp.json"].contains(&file) || file.ends_with(".code-workspace");
+    known.then(|| BackupFile { name: name.into(), time: time.into(), seq, file: file.into() })
 }
 
 /// Klasördeki yedekler, en yeni önce.
@@ -321,6 +322,15 @@ pub(crate) mod tests {
         assert_eq!(env.len(), 20);
         assert_eq!(env[19].time, "20200101-000017");
         assert_eq!(fs::read_dir(&y).unwrap().count(), 24);
+    }
+
+    #[test]
+    fn workspace_yedegi_taninir() {
+        let f = |ad: &str| parse_backup_name(ad).map(|b| (b.seq, b.file));
+        assert_eq!(f("20260101-100000-A-B.code-workspace"), Some((1, "A-B.code-workspace".into())));
+        assert_eq!(f("20260101-100000-3-A-B.code-workspace"), Some((3, "A-B.code-workspace".into())));
+        assert_eq!(f("20260101-100000-2-.env"), Some((2, ".env".into())));
+        assert_eq!(f("20260101-100000-CLAUDE.md"), None);
     }
 
     #[test]

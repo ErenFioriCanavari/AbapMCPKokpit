@@ -11,7 +11,7 @@ pub struct Backup {
     pub ad: String,
     /// 20261224-153012
     pub zaman: String,
-    /// `.env` veya `.mcp.json`
+    /// `.env`, `.mcp.json` veya workspace dosyası
     pub dosya: String,
 }
 
@@ -48,6 +48,7 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
     let dir = kokpit_dir.join("yedek").join(id);
     // Ad listeden gelmeli: başka bir yolun okunmasını engeller.
     let b = dosya::backups(&dir).into_iter().find(|b| b.name == name).ok_or("Yedek bulunamadı.")?;
+    let target = mcp_dir.join(id).join(&b.file);
     let path = dir.join(&b.name);
     let text = dosya::read_text(&path).ok_or("Yedek okunamadı.")?;
     if b.file == ".mcp.json" {
@@ -55,10 +56,16 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
         if !ok {
             return Err("Yedek geçerli bir .mcp.json değil; geri yüklenemez.".into());
         }
+    } else if b.file.ends_with(".code-workspace") {
+        if !target.exists() {
+            return Err(format!("{} artık yok; bu yedek geri yüklenemez.", b.file));
+        }
+        if !dosya::parse_jsonc(&text).is_some_and(|v| v["folders"].is_array()) {
+            return Err("Yedek geçerli bir workspace dosyası değil; geri yüklenemez.".into());
+        }
     } else if dosya::read_env(&path).has_plain_password {
         return Err("Yedekte açık şifre var; geri yüklenemez.".into());
     }
-    let target = mcp_dir.join(id).join(&b.file);
     Ok(Source { text, file: b.file, target })
 }
 
@@ -116,7 +123,7 @@ pub fn diff(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<D
         for p in missing_files(&s.text) {
             uyarilar.push(format!("Bu dosya artık yok, bağlantı açılmaz: {p}"));
         }
-    } else {
+    } else if s.file == ".env" {
         let ro = |t: &str| dosya::parse_env(t).get("SAP_READ_ONLY").is_some_and(dosya::is_true);
         if ro(&current) && !ro(&s.text) {
             uyarilar.push("Salt okunur kapanır: Claude bu sistemde yazabilir hale gelir.".into());
@@ -171,6 +178,20 @@ mod tests {
         let l = list(&k, "A");
         assert_eq!(l.len(), 2);
         assert!(fs::read_to_string(y.join(&l[0].ad)).unwrap().contains("SAP_READ_ONLY=true"));
+    }
+
+    #[test]
+    fn workspace_geri_yuklenir() {
+        let (d, m, y) = kur("ws");
+        let k = d.0.join("_kokpit");
+        for ad in ["A.code-workspace", "B.code-workspace"] {
+            fs::write(y.join(format!("20260101-100000-{ad}")), r#"{"folders":[]}"#).unwrap();
+        }
+        fs::write(m.join("A.code-workspace"), r#"{"folders":[1]}"#).unwrap();
+        restore(&d.0, &k, "A", "20260101-100000-A.code-workspace").unwrap();
+        assert_eq!(fs::read_to_string(m.join("A.code-workspace")).unwrap(), r#"{"folders":[]}"#);
+        assert!(restore(&d.0, &k, "A", "20260101-100000-B.code-workspace").is_err());
+        assert!(!m.join("B.code-workspace").exists());
     }
 
     #[test]

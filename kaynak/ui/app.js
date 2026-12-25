@@ -13,6 +13,7 @@ const state = {
   rules: {},           // id -> CLAUDE.md metni
   backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
+  palette: { musteri: [], sirket: [] },
 };
 
 // ---------- Yardımcılar ----------
@@ -267,7 +268,7 @@ function systemCard(c, s) {
       </div>
       <div class="facts">
         <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value" title="${esc(s.url)}">${esc(hostOf(s.url))}</div></div>
-        <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')}</div></div>
+        <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button></div></div>
         <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
         <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
       </div>
@@ -415,6 +416,7 @@ function renderDetail(c) {
         <div class="actions">
           <button class="btn primary" data-act="vscode">${ICON.code} VS Code</button>
           <button class="btn" data-act="claude">${ICON.term} Claude terminali</button>
+          ${c.workspace ? '<button class="btn" data-color title="VS Code penceresinin ve bu müşterinin rengi"><span class="color-dot"></span>Renk</button>' : ''}
           <button class="btn" data-act="klasor" title="Klasörü Gezgin'de aç">${ICON.folder}</button>
         </div>
       </div>
@@ -539,11 +541,99 @@ function passwordDialog(c, s) {
 
 const ROLES = { Dev: 'Geliştirme', Test: 'Test', Prod: 'Canlı' };
 
+/** Client kutusunda önerilenler; başka bir değer de yazılabilir. */
+const CLIENTS = ['100', '200', '300', '400', '500', '600', '700', '800'];
+const clientInput = (id, value) => `<input id="${id}" value="${esc(value)}" list="${id}-list" maxlength="3" inputmode="numeric" autocomplete="off" spellcheck="false">
+  <datalist id="${id}-list">${CLIENTS.map((x) => `<option value="${x}">`).join('')}</datalist>`;
+
+function clientDialog(c, s) {
+  openDialog(`
+    <form id="cl-form">
+      <div class="dialog-body">
+        <h2>Client değiştir</h2>
+        <p>${esc(c.id)} · ${esc(s.name)} (${esc(hostOf(s.url))}). Şu anki client: <b>${esc(s.client || '—')}</b></p>
+        <div class="client-grid">${CLIENTS.map((x) => `<button type="button" class="btn small" data-pick="${x}">${x}</button>`).join('')}</div>
+        <label class="field"><span>Client</span><div class="input"><input id="cl-val" value="${esc(s.client)}" maxlength="3" inputmode="numeric" autocomplete="off" spellcheck="false"></div></label>
+        <p>Kasadaki kullanıcı ve şifre aynı kalır. Yeni client'ta farklıysa sonra <b>Şifreyi değiştir</b>'i kullanın.</p>
+        <div class="error" id="cl-err"></div>
+      </div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+    </form>`,
+  (d, close) => {
+    const inp = d.querySelector('#cl-val');
+    d.querySelector('.client-grid').onclick = (e) => { if (e.target.dataset.pick) { inp.value = e.target.dataset.pick; inp.focus(); } };
+    d.querySelector('[data-no]').onclick = close;
+    inp.focus();
+    inp.select();
+    d.querySelector('#cl-form').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await invoke('client_degistir', { id: c.id, sistem: s.name, client: inp.value.trim() });
+        close();
+        toast(`${c.id} · ${s.name}: client ${inp.value.trim()}. Açık Claude oturumlarını yeniden başlatın.`);
+        await loadCustomers();
+      } catch (x) { d.querySelector('#cl-err').textContent = String(x); }
+    };
+  });
+}
+
+/** VS Code penceresinin (başlık ve durum çubuğu) rengi. Kokpitteki müşteri rengi de budur. */
+function colorDialog(c) {
+  const valid = (x) => /^#[0-9a-f]{6}$/i.test(x);
+  const colors = c.isCustomer ? state.palette.musteri : state.palette.sirket;
+  const owner = (x) => state.customers.filter((o) => o.id !== c.id && o.color.toLowerCase() === x.toLowerCase()).map((o) => o.id).join(', ');
+  let color = valid(c.color) ? c.color.toLowerCase() : '#64748b';
+  openDialog(`
+    <div class="dialog-body">
+      <h2>Pencere rengi</h2>
+      <p>${esc(c.id)} klasörünün VS Code penceresinde başlık ve durum çubuğu bu renk olur. Noktalı renkleri başka bir müşteri kullanıyor.</p>
+      <div class="swatches">${colors.map((x) => { const o = owner(x); return `<button type="button" class="swatch ${o ? 'used' : ''}" data-hex="${x}" style="background:${x}" title="${o ? `Kullanan: ${esc(o)}` : x}"></button>`; }).join('')}
+        <label class="swatch custom" title="Başka bir renk seç"><input type="color" id="co-custom" value="${esc(color)}"></label></div>
+      <div class="win-preview"><div class="win-bar">${esc(c.label)}</div><div class="mid"></div><div class="win-bar status">Önizleme</div></div>
+      <div class="error" id="co-err"></div>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent" data-yes>Kaydet</button></div>`,
+  (d, close) => {
+    const custom = d.querySelector('#co-custom');
+    const draw = () => {
+      d.querySelectorAll('[data-hex]').forEach((b) => b.classList.toggle('sel', b.dataset.hex === color));
+      custom.parentElement.classList.toggle('sel', !colors.includes(color));
+      custom.value = color;
+      d.querySelectorAll('.win-preview .win-bar').forEach((b) => { b.style.background = color; b.style.color = readable(color); });
+      const o = owner(color);
+      d.querySelector('#co-err').textContent = o ? `Bu rengi ${o} de kullanıyor; pencereler karışabilir.` : '';
+    };
+    d.querySelector('.swatches').addEventListener('click', (e) => { if (e.target.dataset.hex) { color = e.target.dataset.hex; draw(); } });
+    custom.addEventListener('input', () => { color = custom.value.toLowerCase(); draw(); });
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector('[data-yes]').onclick = async () => {
+      try {
+        await invoke('renk_degistir', { id: c.id, renk: color });
+        close();
+        toast(`${c.id}: pencere rengi kaydedildi (yedek alındı).`);
+        await loadCustomers();
+      } catch (x) { d.querySelector('#co-err').textContent = String(x); }
+    };
+    draw();
+  });
+}
+
+/** Zemin rengine göre okunur yazı rengi (arka uçtaki text_color ile aynı). */
+function readable(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#1b1b1b' : '#ffffff';
+}
+
 /** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
 async function addSystemDialog() {
   const list = await call('sap_listesi').catch(() => []);
   if (!list.length) return newSystemForm(null);
-  const added = new Set(state.customers.flatMap((c) => c.systems.map((s) => { try { return new URL(s.url).hostname; } catch { return ''; } })));
+  // Sunucu -> ekli client'lar. Aynı sistem başka bir client ile yeniden eklenebilir.
+  const added = new Map();
+  for (const s of state.customers.flatMap((c) => c.systems)) {
+    const h = hostOf(s.url).replace(/:\d+$/, '');
+    added.set(h, [...(added.get(h) || []), s.client]);
+  }
   openDialog(`
     <div class="dialog-body">
       <h2>Hangi sistemi ekleyelim?</h2>
@@ -563,20 +653,20 @@ async function addSystemDialog() {
       });
       d.querySelector('#sys-list').innerHTML = [...groups].sort((a, b) => a[0].localeCompare(b[0], 'tr')).map(([g, items]) =>
         `<div class="sys-group">${esc(g)}</div>${items.map(([s, i]) => {
-          const has = added.has(s.host);
-          const badge = has ? 'Ekli' : s.router ? 'SAProuter' : '';
-          return `<button class="sys-item" data-sys="${i}" ${has ? 'disabled' : ''}><span class="grow">${esc(s.ad)}</span>${badge ? `<span class="badge">${badge}</span>` : ''}<span class="mono">${esc(s.sid)}</span></button>`;
+          const has = added.get(s.host);
+          const badge = has ? `Ekli: ${has.join(', ')}` : s.router ? 'SAProuter' : '';
+          return `<button class="sys-item" data-sys="${i}"><span class="grow">${esc(s.ad)}</span>${badge ? `<span class="badge">${esc(badge)}</span>` : ''}<span class="mono">${esc(s.sid)}</span></button>`;
         }).join('')}`).join('') || '<div class="empty">Sonuç yok. "Listede yok, elle gir" ile ekleyebilirsiniz.</div>';
     };
     draw();
     q.addEventListener('input', draw);
     q.addEventListener('keydown', (e) => {
-      const hits = d.querySelectorAll('.sys-item:not(:disabled)');
+      const hits = d.querySelectorAll('.sys-item');
       if (e.key === 'Enter' && hits.length === 1) hits[0].click();
     });
     d.querySelector('#sys-list').addEventListener('click', (e) => {
       const b = e.target.closest('[data-sys]');
-      if (b) newSystemForm(list[Number(b.dataset.sys)]);
+      if (b) { const s = list[Number(b.dataset.sys)]; newSystemForm(s, added.get(s.host)); }
     });
     d.querySelector('[data-manual]').onclick = () => newSystemForm(null);
     d.querySelector('[data-no]').onclick = close;
@@ -585,7 +675,7 @@ async function addSystemDialog() {
 }
 
 /** 2. adım: kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
-function newSystemForm(s) {
+function newSystemForm(s, used = []) {
   const field = (label, inner) => `<label class="field"><span>${label}</span><div class="input">${inner}</div></label>`;
   const text = (id, value, ph = '') => `<input id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
   const name = field('Müşteri adı', text('ns-name', s?.musteri ?? '', 'Örn. Örnek Holding'));
@@ -594,7 +684,8 @@ function newSystemForm(s) {
       <div class="dialog-body scroll">
         <h2>${s ? esc(s.ad) : 'Yeni sistem'}</h2>
         ${s ? '' : name + field('Sunucu', text('ns-host', '', '10.0.0.5 veya https://sunucu:44300'))}
-        <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', text('ns-client', '100'))}</div>
+        <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', clientInput('ns-client', CLIENTS.find((x) => !used.includes(x)) ?? ''))}</div>
+        ${used.length ? `<div class="addr">Bu sistem client ${esc(used.join(', '))} ile zaten ekli. İkinci bağlantı salt okunur ve kilitli eklenir.</div>` : ''}
         ${field('Şifre', '<input id="ns-pass" type="password" autocomplete="new-password" placeholder="Windows kasasına kaydedilir">')}
         ${s ? '<div class="addr" id="ns-addr">Adres aranıyor…</div>' : ''}
         <details><summary>Ayrıntılar (genelde değiştirmek gerekmez)</summary>
@@ -719,6 +810,8 @@ $('#main').addEventListener('click', async (e) => {
     } catch {}
     return render();
   }
+  if (t.dataset.client && c) return clientDialog(c, c.systems.find((s) => s.name === t.dataset.client));
+  if (t.dataset.color !== undefined && c) return colorDialog(c);
   if (t.dataset.pwDel && c) return deletePassword(c, c.systems.find((s) => s.name === t.dataset.pwDel));
   if (t.dataset.backup && c) return restoreBackup(c, state.backups[c.id].find((b) => b.ad === t.dataset.backup));
 
@@ -833,6 +926,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     $('#version').textContent = `Sürüm ${o.version}`;
     $('#btn-mcp').title = o.mcpDir;
     start = o.baslangic;
+    state.palette = { musteri: o.renkMusteri, sirket: o.renkSirket };
   } catch {}
   renderFooter();
   await loadCustomers();
