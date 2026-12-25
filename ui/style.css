@@ -282,6 +282,8 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .fact + .fact { border-left: 1px solid var(--stroke); }
 .fact-label { font-size: 12px; color: var(--text-3); }
 .fact-value { font-family: var(--mono); font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fact-value.with-link { display: flex; gap: 6px; }
+.fact-value.with-link span { overflow: hidden; text-overflow: ellipsis; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip {

@@ -32,6 +32,8 @@ pub struct System {
     pub name: String,
     pub url: String,
     pub client: String,
+    /// --expect ile denetlenen SID; yoksa boş.
+    pub sid: String,
     /// vsp'nin gerçekten kullanacağı kullanıcı (bkz. `effective_user`).
     pub user: String,
     /// Kullanıcı .mcp.json'da --user ile sabit; kasadaki kullanıcı adı kullanılmaz.
@@ -250,6 +252,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     name: sname.clone(),
                     url: own_url.clone().unwrap_or_else(|| env.get("SAP_URL").unwrap_or("").to_string()),
                     client: arg_value(&args, "--client").unwrap_or_else(|| from_env("SAP_CLIENT")),
+                    sid: arg_value(&args, "--expect").and_then(|e| e.split(['.', '/']).next().map(String::from)).unwrap_or_default(),
                     user,
                     user_locked: user_flag.is_some(),
                     read_only: flag_ro || env_on("SAP_READ_ONLY"),
@@ -356,6 +359,7 @@ mod tests {
             name: "SAP-Prod".into(),
             url: String::new(),
             client: String::new(),
+            sid: String::new(),
             user: user.into(),
             user_locked,
             read_only: true,
