@@ -14,6 +14,7 @@ const state = {
   backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
   palette: { musteri: [], sirket: [] },
+  update: null,        // { surum, notlar } ; yeni sürüm varsa
 };
 
 // ---------- Yardımcılar ----------
@@ -111,9 +112,66 @@ async function checkAll(clear = false) {
 }
 
 async function refresh() {
+  checkUpdate();
   state.rules = {}; // CLAUDE.md de yeniden okunsun
   await loadCustomers();
   await checkAll(true);
+}
+
+// ---------- Güncelleme ve ilk kurulum ----------
+
+/** Yeni sürüm varsa butonu gösterir. İnternet yoksa sessiz kalır; neden, sürüm yazısının ipucunda durur. */
+async function checkUpdate() {
+  try {
+    state.update = await invoke('guncelleme_bak');
+    $('#version').title = state.update ? '' : 'Yeni sürüm yok';
+  } catch (e) {
+    $('#version').title = `Güncelleme denetlenemedi: ${e}`;
+  }
+  $('#btn-update').hidden = !state.update;
+  if (state.update) $('#btn-update').textContent = `Güncelle (${state.update.surum})`;
+}
+
+async function installUpdate() {
+  const u = state.update;
+  const ok = await confirmDialog({
+    title: `Sürüm ${u.surum} kurulsun mu?`,
+    text: 'Kokpit kapanıp yeni sürümle yeniden açılır. Müşterileriniz, ayarlarınız ve şifreleriniz değişmez.',
+    extra: u.notlar ? `<div class="md">${markdown(u.notlar)}</div>` : '',
+    ok: 'Güncelle',
+  });
+  if (!ok) return;
+  const b = $('#btn-update');
+  b.disabled = true;
+  b.textContent = 'İndiriliyor…';
+  try { await call('guncelle_kur'); } catch { b.disabled = false; checkUpdate(); }
+}
+
+/** MCP klasörü yokken (yeni bilgisayar) gösterilen ekran. */
+function renderSetup(dir) {
+  document.body.classList.add('setup');
+  $('#main').innerHTML = `
+    <form id="setup-form" class="setup-box">
+      <h1>SAP Kokpit'i kuralım</h1>
+      <p>Bu klasör oluşturulur, gerekli dosyalar indirilir (yaklaşık 30 MB) ve masaüstüne kısayol konur. Sonra SAP sistemlerinizi ekleyebilirsiniz.</p>
+      <label class="field"><span>Klasör</span><div class="input"><input id="setup-dir" value="${esc(dir)}" autocomplete="off" spellcheck="false"></div></label>
+      <div class="error" id="setup-err"></div>
+      <button type="submit" class="btn accent">Kur</button>
+    </form>`;
+  $('#setup-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const b = $('#setup-form button');
+    b.disabled = true;
+    b.textContent = 'İndiriliyor, birkaç dakika sürebilir…';
+    $('#setup-err').textContent = '';
+    try {
+      await invoke('kur', { klasor: $('#setup-dir').value });
+    } catch (err) {
+      $('#setup-err').textContent = String(err);
+      b.disabled = false;
+      b.textContent = 'Kur';
+    }
+  };
 }
 
 // ---------- Kenar çubuğu ----------
@@ -901,9 +959,11 @@ $('#main').addEventListener('change', async (e) => {
 $('#q').addEventListener('input', (e) => { state.query = e.target.value; renderNav(); });
 $('#btn-refresh').addEventListener('click', refresh);
 $('#btn-add').addEventListener('click', addSystemDialog);
+$('#btn-update').addEventListener('click', installUpdate);
 $('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
 
 document.addEventListener('keydown', (e) => {
+  if (document.body.classList.contains('setup')) { if (e.key === 'F5') e.preventDefault(); return; }
   if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); refresh(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); if (!$('#modal-root').children.length) addSystemDialog(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); }
@@ -926,14 +986,17 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     const o = await invoke('ortam');
     $('#version').textContent = `Sürüm ${o.version}`;
     $('#btn-mcp').title = o.mcpDir;
+    if (!o.kurulu) return renderSetup(o.kurulumYeri);
     start = o.baslangic;
     state.palette = { musteri: o.renkMusteri, sirket: o.renkSirket };
   } catch {}
   renderFooter();
+  checkUpdate();
   await loadCustomers();
   if (start) showCustomer(start);
   await checkAll(true);
   setInterval(() => {
     if (!document.hidden && !state.editing && !$('#modal-root').children.length) checkAll();
   }, 60000);
+  setInterval(checkUpdate, 6 * 3600 * 1000);
 })();

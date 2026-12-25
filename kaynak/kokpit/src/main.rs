@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dosya;
+mod guncelle;
 mod islem;
 mod musteri;
 mod sapgui;
@@ -12,7 +13,10 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager, State};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 struct Paths {
+    /// Boşsa Kokpit henüz kurulmamıştır.
     mcp: PathBuf,
     kokpit: PathBuf,
 }
@@ -22,7 +26,10 @@ struct Paths {
 struct Ortam {
     mcp_dir: String,
     version: String,
-    /// Komut satırında verilen müşteri (ör. `Kokpit.exe Alpet`): açılışta o sayfa gösterilir.
+    /// MCP klasörü bulundu mu? false ise arayüz ilk kurulumu gösterir.
+    kurulu: bool,
+    kurulum_yeri: String,
+    /// Komut satırında verilen müşteri (ör. `Kokpit.exe Ornek`): açılışta o sayfa gösterilir.
     baslangic: Option<String>,
     /// Önerilen pencere renkleri.
     renk_musteri: Vec<&'static str>,
@@ -33,7 +40,7 @@ fn arg_customer(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
-/// MCP ana klasörü: GENEL_KURALLAR.md içeren ilk üst klasör (exe'nin yanından, sonra kaynak koddan aranır).
+/// MCP ana klasörü: GENEL_KURALLAR.md içeren ilk üst klasör (exe'nin yanından aranır; geliştirme derlemesinde kaynak koddan da).
 fn find_mcp_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("SAP_KOKPIT_MCP") {
         return Some(PathBuf::from(p));
@@ -42,14 +49,21 @@ fn find_mcp_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|e| from(&e))
-        .or_else(|| from(Path::new(env!("CARGO_MANIFEST_DIR"))))
+        .or_else(|| {
+            #[cfg(debug_assertions)]
+            return from(Path::new(env!("CARGO_MANIFEST_DIR")));
+            #[cfg(not(debug_assertions))]
+            None
+        })
 }
 
 #[tauri::command]
 fn ortam(p: State<'_, Paths>) -> Ortam {
     Ortam {
         mcp_dir: p.mcp.to_string_lossy().to_string(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: VERSION.into(),
+        kurulu: !p.mcp.as_os_str().is_empty(),
+        kurulum_yeri: guncelle::default_dir(),
         baslangic: arg_customer(&std::env::args().collect::<Vec<_>>()),
         renk_musteri: sistem::CUSTOMER_COLORS.to_vec(),
         renk_sirket: sistem::OWN_COLORS.to_vec(),
@@ -116,6 +130,44 @@ async fn arka_planda<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + 
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+/// GitHub'da daha yeni bir sürüm varsa bilgisi.
+#[tauri::command]
+async fn guncelleme_bak() -> Result<Option<guncelle::Update>, String> {
+    arka_planda(|| guncelle::check(VERSION)).await
+}
+
+/// Son sürümü kurar ve Kokpit'i yeniden açar.
+#[tauri::command]
+async fn guncelle_kur(app: tauri::AppHandle, p: State<'_, Paths>) -> Result<(), String> {
+    let bin = p.kokpit.join("bin");
+    // Başka yerden çalışan bir kopya (ör. deneme derlemesi) kurulu olanın yerine geçmez.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if exe.parent().and_then(|d| d.canonicalize().ok()) != bin.canonicalize().ok() {
+        return Err("Kokpit kurulu olduğu klasörden çalışmıyor; masaüstündeki kısayoldan açıp yeniden deneyin.".into());
+    }
+    arka_planda(move || {
+        guncelle::apply(&bin, VERSION)?;
+        guncelle::start_after_exit(&bin.join("Kokpit.exe"))
+    })
+    .await?;
+    app.exit(0);
+    Ok(())
+}
+
+/// İlk kurulum: klasörü hazırlar, kısayolu koyar ve kurulan Kokpit'i açar.
+#[tauri::command]
+async fn kur(app: tauri::AppHandle, klasor: String) -> Result<(), String> {
+    arka_planda(move || {
+        let exe = guncelle::setup(Path::new(klasor.trim()), VERSION)?;
+        // Kısayol olmasa da kurulum geçerlidir.
+        let _ = guncelle::desktop_shortcut(&exe);
+        guncelle::start_after_exit(&exe)
+    })
+    .await?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn adres_bul(p: State<'_, Paths>, sunucu: String, instance: String) -> Result<sistem::Address, String> {
     let mcp = p.mcp.clone();
@@ -171,7 +223,8 @@ fn salt_okunur(p: State<'_, Paths>, id: String, sistem: String, deger: bool) -> 
 }
 
 fn main() {
-    let mcp = find_mcp_dir().unwrap_or_else(|| PathBuf::from("."));
+    guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
+    let mcp = find_mcp_dir().unwrap_or_default();
     let kokpit = mcp.join("_kokpit");
     tauri::Builder::default()
         // İkinci kez açılırsa yeni pencere yerine mevcut pencere öne gelsin.
@@ -189,6 +242,9 @@ fn main() {
         .manage(Paths { mcp, kokpit })
         .invoke_handler(tauri::generate_handler![
             ortam,
+            guncelleme_bak,
+            guncelle_kur,
+            kur,
             musteriler,
             durum,
             calistir,

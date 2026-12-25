@@ -1,6 +1,6 @@
 //! Windows Credential Manager (Windows kasası) üzerinden SAP kullanıcı/şifre saklama.
 //!
-//! Kayıt adı biçimi: `SAP-Kokpit:<Müşteri>:<MCP sunucusu>` (ör. `SAP-Kokpit:Alpet:SAP-Dev`).
+//! Kayıt adı biçimi: `SAP-Kokpit:<Müşteri>:<MCP sunucusu>` (ör. `SAP-Kokpit:Ornek:SAP-Dev`).
 //! Şifreler Windows oturumuna bağlı olarak şifreli saklanır, dosyaya yazılmaz.
 
 use std::ptr;

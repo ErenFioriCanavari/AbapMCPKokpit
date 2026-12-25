@@ -6,6 +6,9 @@ target/
 # Müşteri ayarlarının yedekleri: bağlantı bilgisi içerir
 /yedek/
 
+# İlk kurulumun indirdiği vsp.exe
+/tools/
+
 # Şifre / yerel ayar
 .env
 .env.*

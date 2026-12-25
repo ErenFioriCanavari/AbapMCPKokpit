@@ -1,0 +1,90 @@
+﻿# Yeni sürümü yayına hazırlar: derler, imzalar ve GitHub'a yüklenecek dosyaları tek klasöre koyar.
+# Kullanım:  powershell -ExecutionPolicy Bypass -File yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
+# Hiçbir şeyi kendisi yayınlamaz; sonda GitHub sayfasını ve dosya klasörünü açar.
+# -YalnizAnahtar: derlemeden, yalnızca imza anahtarını oluşturur (ilk kurulum).
+param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma)
+
+$ErrorActionPreference = 'Stop'
+$kaynak = $PSScriptRoot
+$depo = 'https://github.com/ErenFioriCanavari/AbapMCPKokpit'
+$utf8 = New-Object Text.UTF8Encoding $false
+
+# --- İmza anahtarı ---
+# Özel anahtar yalnızca bu Windows kullanıcısının anahtar deposundadır ve dışa aktarılamaz; dosyaya yazılmaz.
+# Uygulamanın içine yalnızca açık anahtar (kokpit\imza.pub) girer.
+$ad = 'SAP-Kokpit-Imza'
+$pub = Join-Path $kaynak 'kokpit\imza.pub'
+if (-not [Security.Cryptography.CngKey]::Exists($ad)) {
+    if (Test-Path $pub) {
+        throw "Bu bilgisayarda imza anahtarı yok, ama kokpit\imza.pub var. Yayın, anahtarın olduğu bilgisayardan yapılmalı. Anahtar kaybolduysa imza.pub silinip yenisi oluşturulur; o zaman herkes yeni sürümü bir kez elle indirir."
+    }
+    [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $ad).Dispose()
+    Write-Host 'İmza anahtarı oluşturuldu.' -ForegroundColor Green
+}
+$anahtar = [Security.Cryptography.CngKey]::Open($ad)
+$acik = -join ($anahtar.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob) | ForEach-Object { $_.ToString('x2') })
+if (-not (Test-Path $pub)) { [IO.File]::WriteAllText($pub, $acik, $utf8) }
+elseif ([IO.File]::ReadAllText($pub).Trim() -ne $acik) { throw 'kokpit\imza.pub bu bilgisayardaki imza anahtarıyla uyuşmuyor.' }
+if ($YalnizAnahtar) { return }
+
+# --- Sürüm numarası ---
+if ($Surum -notmatch '^\d+\.\d+\.\d+$') { throw 'Sürüm 1.2.0 biçiminde olmalı.' }
+$cargo = Join-Path $kaynak 'Cargo.toml'
+$metin = [IO.File]::ReadAllText($cargo)
+$eski = [regex]::Match($metin, '(?m)^version = "([^"]+)"').Groups[1].Value
+if ([version]$Surum -lt [version]$eski) { throw "Sürüm $eski sürümünden küçük olamaz." }
+if ($Surum -ne $eski) {
+    [IO.File]::WriteAllText($cargo, $metin.Replace("version = `"$eski`"", "version = `"$Surum`""), $utf8)
+    $kilit = Join-Path $kaynak 'Cargo.lock'
+    $k = [IO.File]::ReadAllText($kilit)
+    foreach ($p in 'kasa', 'kokpit', 'vsp-baslat') {
+        $k = [regex]::Replace($k, "(name = `"$p`"\r?\nversion = `")[^`"]+", "`${1}$Surum")
+    }
+    [IO.File]::WriteAllText($kilit, $k, $utf8)
+}
+
+# --- Test ve derleme --- (aynı dosyalar bu bilgisayardaki bin klasörüne de kurulur)
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+& (Join-Path $kaynak 'derle.ps1')
+Push-Location $kaynak
+try {
+    cargo test --release --locked
+    if ($LASTEXITCODE -ne 0) { throw 'Testler başarısız, sürüm hazırlanmadı.' }
+} finally { Pop-Location }
+
+# --- Paket ---
+$cikti = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\surum\v$Surum"
+New-Item -ItemType Directory -Force $cikti | Out-Null
+$dosyalar = [ordered]@{}
+foreach ($d in 'Kokpit.exe', 'vsp-baslat.exe') {
+    $hedef = Join-Path $cikti $d
+    Copy-Item (Join-Path $env:LOCALAPPDATA "SAP-Kokpit\target\release\$d") $hedef -Force
+    # Kişisel klasör yolu herkese açık dosyaya girmesin.
+    $icerik = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($hedef))
+    if ($icerik.Contains($env:USERPROFILE) -or $icerik.Contains($env:USERPROFILE.Replace('\', '/'))) { throw "$d içinde kişisel klasör yolu var, yayınlanmamalı." }
+    $dosyalar[$d] = (Get-FileHash $hedef -Algorithm SHA256).Hash.ToLower()
+}
+$json = [ordered]@{ surum = $Surum; notlar = $Not; dosyalar = $dosyalar } | ConvertTo-Json
+$bayt = $utf8.GetBytes($json)
+$imzaci = New-Object Security.Cryptography.ECDsaCng $anahtar
+$imzaci.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+$imza = $imzaci.SignData($bayt)
+if (-not $imzaci.VerifyData($bayt, $imza)) { throw 'İmza doğrulanamadı.' }
+[IO.File]::WriteAllBytes((Join-Path $cikti 'surum.json'), $bayt)
+[IO.File]::WriteAllText((Join-Path $cikti 'surum.json.imza'), (-join ($imza | ForEach-Object { $_.ToString('x2') })), $utf8)
+
+# Paketi, kullanıcıların Kokpit'inin yapacağı biçimde doğrula.
+$env:KOKPIT_PAKET = $cikti
+Push-Location $kaynak
+try {
+    cargo test --release --locked -p kokpit paket_dogrulanir -- --ignored
+    if ($LASTEXITCODE -ne 0) { throw 'Paket doğrulanamadı, yayınlamayın.' }
+} finally { Pop-Location; Remove-Item Env:KOKPIT_PAKET }
+
+Write-Host "`nHazır: $cikti" -ForegroundColor Green
+Write-Host "1. Değişiklikleri commit'leyip GitHub'a gönderin."
+Write-Host "2. Açılan sayfaya klasördeki 4 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
+if (-not $SayfaAcma) {
+    Start-Process "$depo/releases/new?tag=v$Surum&title=$Surum&body=$([Uri]::EscapeDataString($Not))"
+    Start-Process explorer.exe $cikti
+}

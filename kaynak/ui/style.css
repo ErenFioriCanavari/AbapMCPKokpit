@@ -367,7 +367,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .input button { border: 0; background: transparent; width: 32px; height: 28px; display: grid; place-items: center; border-radius: 3px; color: var(--text-2); cursor: default; }
 .input button:hover { background: var(--subtle-2); }
 .input button svg { width: 16px; height: 16px; }
-.dialog .error { color: var(--bad); font-size: 13px; min-height: 18px; }
+.dialog .error, .setup-box .error { color: var(--bad); font-size: 13px; min-height: 18px; }
 
 .dialog.wide { width: min(860px, 92vw); max-width: none; }
 .diff { max-height: 46vh; overflow: auto; margin: 0; padding: 8px 0; font: 12.5px/19px var(--mono); background: var(--subtle); border: 1px solid var(--stroke); border-radius: var(--r-sm); }
@@ -425,3 +425,9 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .toast.err svg { color: var(--bad); }
 .toast.out { opacity: 0; transform: translateY(6px); transition: .2s; }
 @keyframes slide { from { opacity: 0; transform: translateY(10px); } }
+
+/* ---------- Güncelleme ve ilk kurulum ---------- */
+[hidden] { display: none !important; }
+body.setup #sidebar { display: none; }
+.setup-box { max-width: 520px; margin: 14vh auto 0; display: grid; gap: 14px; }
+.setup-box .btn { justify-self: start; }

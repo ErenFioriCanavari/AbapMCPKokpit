@@ -11,9 +11,10 @@ $target = Join-Path $env:LOCALAPPDATA 'SAP-Kokpit\target'
 
 # Derleme çıktısı birkaç GB tutar, OneDrive'a senkronize olmasın. Yol bilgisayara özel olduğu için
 # .cargo\config.toml burada üretilir (git'e girmez); böylece cargo elle çalıştırılınca da aynı yer kullanılır.
+# crt-static: exe, Visual C++ paketi olmayan bilgisayarda da açılsın. remap: kişisel klasör yolu exe'ye girmesin.
 $ayar = Join-Path $kaynak '.cargo\config.toml'
 New-Item -ItemType Directory -Force (Split-Path $ayar) | Out-Null
-[IO.File]::WriteAllText($ayar, "# derle.ps1 tarafından üretilir.`n[build]`ntarget-dir = `"$($target.Replace('\', '/'))`"`n")
+[IO.File]::WriteAllText($ayar, "# derle.ps1 tarafından üretilir.`n[build]`ntarget-dir = `"$($target.Replace('\', '/'))`"`n[target.x86_64-pc-windows-msvc]`nrustflags = ['-Ctarget-feature=+crt-static', '--remap-path-prefix=$env:USERPROFILE=~', '--remap-path-prefix=$kaynak=kaynak']`n")
 
 Push-Location $kaynak
 try {
