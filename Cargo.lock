@@ -3614,6 +3614,7 @@ name = "vsp-baslat"
 version = "1.2.0"
 dependencies = [
  "kasa",
+ "serde_json",
  "windows-sys 0.59.0",
 ]
 

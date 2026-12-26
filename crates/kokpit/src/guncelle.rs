@@ -1,7 +1,7 @@
 //! Güncelleme ve ilk kurulum. Sürümler GitHub Releases'tan indirilir ve yalnızca yayıncının
 //! imzası doğrulanırsa kurulur. İmzalama tarafı: `yayinla.ps1`.
 
-use crate::dosya;
+use crate::{adt::SERVER_FILE, dosya};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -178,16 +178,39 @@ fn fetch_file(get: &dyn Fn(&str, &Path) -> Result<bool, String>, name: &str, to:
     Ok(())
 }
 
+/// Bu sürümde kurulacak dosyalar. sap-adt sunucusu 1.2.0 ve öncesinin paketinde yoktur.
+fn files(r: &Release) -> Vec<&'static str> {
+    FILES.into_iter().chain([SERVER_FILE]).filter(|f| r.dosyalar.contains_key(*f)).collect()
+}
+
+/// sap-adt sunucusu yoksa bu sürümün imzalı paketinden kurar: önceki sürümün güncelleyicisi bu dosyayı bilmez.
+pub fn ensure_server(bin: &Path, current: &str) -> Result<(), String> {
+    if bin.join(SERVER_FILE).is_file() {
+        return Ok(());
+    }
+    let base = format!("{RELEASES}/download/v{current}");
+    let r = fetch_release(&base)?.filter(|r| r.surum == current)
+        .ok_or_else(|| format!("{SERVER_FILE} kurulu değil ve sürüm {current} GitHub'da bulunamadı."))?;
+    install_server(bin, &r, &|name, to| download(&format!("{base}/{name}"), to, 600))
+}
+
+fn install_server(bin: &Path, r: &Release, get: &dyn Fn(&str, &Path) -> Result<bool, String>) -> Result<(), String> {
+    let hash = r.dosyalar.get(SERVER_FILE).ok_or_else(|| format!("{SERVER_FILE} bu sürümün paketinde yok."))?;
+    let new = bin.join(format!("{SERVER_FILE}.yeni"));
+    fetch_file(get, SERVER_FILE, &new, hash)?;
+    fs::rename(&new, bin.join(SERVER_FILE)).map_err(|e| format!("{SERVER_FILE} yerine konamadı: {e}"))
+}
+
 /// Değişen dosyaları önce `.yeni` olarak hazırlar, hepsi tamamsa yerlerine koyar.
 fn install(bin: &Path, r: &Release, get: &dyn Fn(&str, &Path) -> Result<bool, String>) -> Result<(), String> {
     fs::create_dir_all(bin).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
     let mut ready = vec![];
-    let result = FILES.iter().try_for_each(|name| {
-        let hash = &r.dosyalar[*name];
+    let result = files(r).into_iter().try_for_each(|name| {
+        let hash = &r.dosyalar[name];
         if file_hash(&bin.join(name)).is_ok_and(|h| h == *hash) {
             return Ok(());
         }
-        ready.push(*name);
+        ready.push(name);
         fetch_file(get, name, &bin.join(format!("{name}.yeni")), hash)
     });
     let result = result.and_then(|_| swap(bin, &ready));
@@ -389,6 +412,21 @@ mod tests {
     }
 
     #[test]
+    fn sunucu_paketi_imzali_ozetle_kurulur() {
+        let d = Gecici::new("sunucu");
+        let mut s = surum("k1", "b1");
+        assert!(install_server(&d.0, &s, &|_, _| Ok(true)).is_err());
+        s.dosyalar.insert(SERVER_FILE.into(), hex(&sha256(b"s1").unwrap()));
+        assert_eq!(files(&s).len(), 3);
+        let get = |m: &'static str| move |_: &str, to: &Path| fs::write(to, m).map(|_| true).map_err(|e| e.to_string());
+        assert!(install_server(&d.0, &s, &get("virus")).is_err());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
+        install_server(&d.0, &s, &get("s1")).unwrap();
+        assert_eq!(fs::read_to_string(d.0.join(SERVER_FILE)).unwrap(), "s1");
+        ensure_server(&d.0, "0.0.0").unwrap(); // kuruluysa indirme denenmez
+    }
+
+    #[test]
     fn bozuk_veya_eksik_dosya_kurulmaz() {
         let d = Gecici::new("bozuk");
         fs::write(d.0.join("Kokpit.exe"), "k1").unwrap();
@@ -479,7 +517,7 @@ mod tests {
         assert_eq!(r.surum, env!("CARGO_PKG_VERSION"));
         let d = Gecici::new("paket");
         install(&d.0, &r, &|ad, to| fs::copy(paket.join(ad), to).map(|_| true).map_err(|e| e.to_string())).unwrap();
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), FILES.len());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), FILES.len() + 1, "Kokpit.exe, vsp-baslat.exe ve {SERVER_FILE}");
     }
 
     /// İnternet gerektirir: `cargo test -- --ignored internet`

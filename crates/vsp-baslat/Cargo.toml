@@ -6,4 +6,5 @@ edition.workspace = true
 
 [dependencies]
 kasa = { path = "../kasa" }
+serde_json = "1"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

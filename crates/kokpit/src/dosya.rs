@@ -199,7 +199,7 @@ fn parse_backup_name(name: &str) -> Option<BackupFile> {
         Some((n, f)) if n.bytes().all(|b| b.is_ascii_digit()) => (n.parse().ok()?, f),
         _ => (1, rest),
     };
-    let known = [".env", ".mcp.json"].contains(&file) || file.ends_with(".code-workspace");
+    let known = [".env", ".mcp.json", "config.json"].contains(&file) || file.ends_with(".code-workspace");
     known.then(|| BackupFile { name: name.into(), time: time.into(), seq, file: file.into() })
 }
 

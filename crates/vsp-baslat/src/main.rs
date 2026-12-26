@@ -60,8 +60,87 @@ fn kill_with_parent(child: &std::process::Child) {
     }
 }
 
+/// config.json'daki her sistemin şifresi: `"password": "env:AD"` için (AD, şifre).
+/// Kasada kaydı olmayan ya da kullanıcısı uyuşmayan sistem atlanır; sunucu onu kapalı gösterir, diğerleri çalışır.
+/// Kullanıcı uyuşmazlığında şifre verilmez: yanlış kullanıcıyla deneme SAP hesabını kilitleyebilir.
+fn adt_secrets(
+    config: &serde_json::Value,
+    customer: &str,
+    read: impl Fn(&str) -> Option<kasa::Credential>,
+) -> (Vec<(String, Option<String>)>, Vec<String>) {
+    let (mut env, mut notes) = (vec![], vec![]);
+    for (name, s) in config["systems"].as_object().into_iter().flatten() {
+        let var = s["password"].as_str().and_then(|p| p.strip_prefix("env:")).unwrap_or("");
+        // Yalnızca SAP_ ile başlayan ad: config.json PATH gibi bir değişkeni değiştiremesin.
+        if !var.starts_with("SAP_") || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            notes.push(format!("{name}: password \"env:SAP_...\" biçiminde olmalı."));
+            continue;
+        }
+        let target = kasa::target(customer, name);
+        let secret = match read(&target) {
+            None => Err(format!("{name}: Windows kasasında kayıt yok ({target}). SAP Kokpit'te \"Şifre gir\" ile girin.")),
+            Some(c) if c.password.is_empty() => Err(format!("{name}: kasadaki şifre boş ({target}).")),
+            Some(c) if !c.user.eq_ignore_ascii_case(s["user"].as_str().unwrap_or("")) => {
+                Err(format!("{name}: kasadaki kullanıcı config.json'dakiyle aynı değil. SAP Kokpit'te şifreyi yeniden girin."))
+            }
+            Some(c) => Ok(c.password),
+        };
+        match secret {
+            Ok(p) => env.push((var.to_string(), Some(p))),
+            Err(e) => {
+                notes.push(e);
+                env.push((var.to_string(), None)); // terminalde kalmış eski bir değer kullanılmasın
+            }
+        }
+    }
+    (env, notes)
+}
+
+/// sap-adt sunucusu: `--sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json>`
+fn adt_command(mut args: impl Iterator<Item = String>) -> Command {
+    let (Some(customer), Some(server), Some(config)) = (args.next(), args.next(), args.next()) else {
+        fail("Kullanım: vsp-baslat.exe --sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json>");
+    };
+    let text = std::fs::read_to_string(&config).unwrap_or_else(|e| fail(&format!("{config} okunamadı: {e}")));
+    let json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .unwrap_or_else(|e| fail(&format!("{config} geçerli JSON değil: {e}")));
+    let (env, notes) = adt_secrets(&json, &customer, kasa::read);
+    for n in notes {
+        eprintln!("sap-adt: {n}");
+    }
+    let mut cmd = Command::new("node");
+    cmd.arg(server).args(args).env("SAP_ADT_MCP_CONFIG", &config).env("SAP_ADT_MCP_CUSTOMER", &customer);
+    // Başlatıcı _kokpit\bin içindedir; kural ayarları bir üstte durur.
+    if let Some(kokpit) = std::env::current_exe().ok().as_deref().and_then(|e| e.parent()?.parent()) {
+        cmd.env("SAP_ADT_MCP_SETTINGS", kokpit.join("ayarlar.json"));
+    }
+    for (k, v) in env {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    cmd
+}
+
+fn run(mut cmd: Command, name: &str) -> ! {
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => fail(&format!("{name} başlatılamadı: {e}")),
+    };
+    drop(cmd);
+    kill_with_parent(&child);
+    match child.wait() {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(e) => fail(&format!("{name} beklenirken hata: {e}")),
+    }
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if_eq("--sap-adt").is_some() {
+        run(adt_command(args), "Node.js (22.19 veya üstü gerekli)");
+    }
     let (Some(target), Some(vsp)) = (args.next(), args.next()) else {
         fail("Kullanım: vsp-baslat.exe SAP-Kokpit:<Müşteri>:<Sunucu> <vsp.exe> [vsp argümanları]");
     };
@@ -91,22 +170,13 @@ fn main() {
             cmd.env(key, v);
         }
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => fail(&format!("vsp başlatılamadı ({vsp}): {e}")),
-    };
     drop(cred);
-    kill_with_parent(&child);
-
-    match child.wait() {
-        Ok(status) => exit(status.code().unwrap_or(1)),
-        Err(e) => fail(&format!("vsp beklenirken hata: {e}")),
-    }
+    run(cmd, &format!("vsp ({vsp})"));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{env_read_only, env_value};
+    use super::{adt_secrets, env_read_only, env_value};
 
     #[test]
     fn adres_ve_client_okunur() {
@@ -130,5 +200,23 @@ mod tests {
         assert_eq!(env_read_only("#SAP_READ_ONLY=false"), None);
         assert_eq!(env_read_only("SAP_READ_ONLY="), None);
         assert_eq!(env_read_only("SAP_READ_ONLY=belki"), None);
+    }
+
+    #[test]
+    fn adt_sifreleri_yalniz_dogru_kullaniciya_verilir() {
+        let sys = |user: &str, var: &str| serde_json::json!({ "user": user, "password": var });
+        let config = serde_json::json!({ "systems": {
+            "SAP-Dev": sys("ALI", "env:SAP_DEV_PASSWORD"), "SAP-Test": sys("VELI", "env:SAP_TEST_PASSWORD"),
+            "Yok": sys("ALI", "env:SAP_YOK_PASSWORD"), "Yol": sys("ALI", "env:PATH"), "Acik": sys("ALI", "gizli")
+        }});
+        let (env, notes) = adt_secrets(&config, "A", |t| {
+            (t != "SAP-Kokpit:A:Yok").then(|| kasa::Credential { user: "ali".into(), password: "p".into() })
+        });
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_deref());
+        assert_eq!(get("SAP_DEV_PASSWORD"), Some(Some("p")));
+        assert_eq!(get("SAP_TEST_PASSWORD"), Some(None));
+        assert_eq!(get("SAP_YOK_PASSWORD"), Some(None));
+        assert_eq!((get("PATH"), env.len(), notes.len()), (None, 3, 4));
+        assert!(notes.iter().all(|n| !n.contains("gizli")));
     }
 }

@@ -1,6 +1,6 @@
 //! Yedekleri listeleme, mevcut dosyayla farkını gösterme ve geri yükleme.
 
-use crate::{dosya, musteri};
+use crate::{adt, dosya, musteri};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ pub struct Backup {
     pub ad: String,
     /// 20261224-153012
     pub zaman: String,
-    /// `.env`, `.mcp.json` veya workspace dosyası
+    /// `.env`, `.mcp.json`, `config.json` (sap-adt) veya workspace dosyası
     pub dosya: String,
 }
 
@@ -48,13 +48,19 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
     let dir = kokpit_dir.join("yedek").join(id);
     // Ad listeden gelmeli: başka bir yolun okunmasını engeller.
     let b = dosya::backups(&dir).into_iter().find(|b| b.name == name).ok_or("Yedek bulunamadı.")?;
-    let target = mcp_dir.join(id).join(&b.file);
+    let dir_target = mcp_dir.join(id);
+    let target = if b.file == "config.json" { adt::config_path(&dir_target) } else { dir_target.join(&b.file) };
     let path = dir.join(&b.name);
     let text = dosya::read_text(&path).ok_or("Yedek okunamadı.")?;
     if b.file == ".mcp.json" {
         let ok = serde_json::from_str::<Value>(&text).is_ok_and(|v| v["mcpServers"].is_object());
         if !ok {
             return Err("Yedek geçerli bir .mcp.json değil; geri yüklenemez.".into());
+        }
+    } else if b.file == "config.json" {
+        adt::parse(&text)?;
+        if !target.exists() {
+            return Err("Bu müşteri artık sap-adt sunucusunu kullanmıyor; bu yedek geri yüklenemez.".into());
         }
     } else if b.file.ends_with(".code-workspace") {
         if !target.exists() {
@@ -127,6 +133,16 @@ pub fn diff(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<D
         let ro = |t: &str| dosya::parse_env(t).get("SAP_READ_ONLY").is_some_and(dosya::is_true);
         if ro(&current) && !ro(&s.text) {
             uyarilar.push("Salt okunur kapanır: Claude bu sistemde yazabilir hale gelir.".into());
+        }
+    } else if s.file == "config.json" {
+        let writable = |t: &str| -> Vec<String> {
+            let v: Value = serde_json::from_str(t).unwrap_or(Value::Null);
+            let list = v["systems"].as_object().into_iter().flatten();
+            list.filter(|(_, s)| v["readOnly"] != true && s["readOnly"] == false).map(|(n, _)| n.clone()).collect()
+        };
+        let before = writable(&current);
+        for n in writable(&s.text).iter().filter(|n| !before.contains(n)) {
+            uyarilar.push(format!("Salt okunur kapanır: Claude {n} sisteminde yazabilir hale gelir."));
         }
     }
     Ok(Diff { satirlar, ayni, uyarilar })

@@ -1,0 +1,360 @@
+{
+  "version": 1,
+  "categories": [
+    "Bağlantı",
+    "Yazma",
+    "Transport",
+    "Kod",
+    "İsimlendirme ve belge",
+    "Veri okuma",
+    "Test",
+    "Debug",
+    "Kayıt"
+  ],
+  "rules": [
+    {
+      "id": "SINGLE_CONNECTION",
+      "category": "Bağlantı",
+      "title": "Tek bağlantı",
+      "description": "Oturum yalnızca workspace’in kendi sistemlerine bağlanır",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "SYSTEM_MATCH",
+      "category": "Bağlantı",
+      "title": "Sistem AGENTS.md ile aynı olmalı",
+      "description": "SID, client ve release AGENTS.md ile aynı değilse yazılmaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "PROTECTED_SYSTEM",
+      "category": "Bağlantı",
+      "title": "Test ve canlı sisteme yazılmaz",
+      "description": "Adı test veya canlı sistem desenine uyan sisteme yazılmaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "PROD_CLIENT",
+      "category": "Bağlantı",
+      "title": "Canlı client'a yazılmaz",
+      "description": "T000’da rolü P olan client’a yazılmaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "READ_ONLY_DEFAULT",
+      "category": "Bağlantı",
+      "title": "Belirsiz sistem salt okunurdur",
+      "description": "readOnly yazılmamış sistem salt okunur sayılır",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "TLS_VERIFY",
+      "category": "Bağlantı",
+      "title": "Sertifika doğrulanır",
+      "description": "Sunucu sertifikası caFile ile doğrulanır",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "WORK_PLAN",
+      "category": "Yazma",
+      "title": "Yalnızca onaylı iş planı",
+      "description": "Yalnızca onaylı iş planındaki nesneler oluşturulur, yazılır ve aktive edilir",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "PACKAGE_ALLOW",
+      "category": "Yazma",
+      "title": "Yalnızca izinli paketler",
+      "description": "Yalnızca izinli paketlere yazılır",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "PACKAGE_REQUIRED",
+      "category": "Yazma",
+      "title": "Paket zorunlu",
+      "description": "Yeni nesnede paket belirtilmesi zorunludur",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "TMP_IN_PLAN",
+      "category": "Yazma",
+      "title": "$TMP planda olmalı",
+      "description": "$TMP yalnızca planda varsa kullanılır",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "NAMESPACE",
+      "category": "Yazma",
+      "title": "Yalnızca Z ve Y nesneleri",
+      "description": "Yalnızca Z ve Y nesneleri değiştirilir",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "GENERATED_CLASS",
+      "category": "Yazma",
+      "title": "Üretilen sınıflara yazılmaz",
+      "description": "SEGW’nin ürettiği _MPC ve _DPC sınıflarına yazılmaz",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "DESCRIPTION_LEN",
+      "category": "Yazma",
+      "title": "Açıklama en çok 60 karakter",
+      "description": "Nesne açıklaması en çok 60 karakterdir",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "TR_NEW",
+      "category": "Transport",
+      "title": "Yeni request açılmaz",
+      "description": "Claude yeni request açmaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "TR_RELEASE",
+      "category": "Transport",
+      "title": "Request release edilmez",
+      "description": "Claude request release etmez; release geri alınamaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "TR_OWNER",
+      "category": "Transport",
+      "title": "Request sizin adınıza olmalı",
+      "description": "Request açıklamasında :<geliştirici adı>: bulunur",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "TR_MATCH",
+      "category": "Transport",
+      "title": "Request plandakiyle aynı olmalı",
+      "description": "Aktif request onaylı plandakiyle aynıdır",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "LINE_LENGTH",
+      "category": "Kod",
+      "title": "Satır en çok 72 karakter",
+      "description": "Yeni satır 72 karakteri geçmez (platform gui)",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "OCCURS",
+      "category": "Kod",
+      "title": "OCCURS yok",
+      "description": "OCCURS ile iç tablo tanımlanmaz",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "MOVE_TO",
+      "category": "Kod",
+      "title": "MOVE ... TO yok",
+      "description": "MOVE ... TO yerine = kullanılır",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "COMPUTE",
+      "category": "Kod",
+      "title": "COMPUTE yok",
+      "description": "COMPUTE yazılmaz",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "DESCRIBE_LINES",
+      "category": "Kod",
+      "title": "DESCRIBE TABLE ... LINES yok",
+      "description": "DESCRIBE TABLE ... LINES yerine lines( ) kullanılır",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "BREAK",
+      "category": "Kod",
+      "title": "BREAK-POINT yok",
+      "description": "Kodda BREAK-POINT veya BREAK <kullanıcı> bırakılmaz",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "CLIENT",
+      "category": "Kod",
+      "title": "CLIENT SPECIFIED yok",
+      "description": "CLIENT SPECIFIED ve USING CLIENT kullanılmaz",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "ODATA_MESSAGE",
+      "category": "Kod",
+      "title": "OData'da ekran mesajı yok",
+      "description": "OData sınıflarında ekrana E, A, X tipi mesaj verilmez",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "SELECT_STAR",
+      "category": "Kod",
+      "title": "SELECT * yok",
+      "description": "SELECT * yerine gereken alanlar yazılır",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "SELECT_IN_LOOP",
+      "category": "Kod",
+      "title": "LOOP içinde SELECT yok",
+      "description": "LOOP içinde SELECT yapılmaz",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "FAE_CHECK",
+      "category": "Kod",
+      "title": "FOR ALL ENTRIES boşluk kontrolü",
+      "description": "FOR ALL ENTRIES öncesinde tablonun boş olmadığı kontrol edilir",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "FM_EXCEPTIONS",
+      "category": "Kod",
+      "title": "EXCEPTIONS OTHERS bulunmalı",
+      "description": "FM çağrısında EXCEPTIONS OTHERS bulunur",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "EMPTY_CATCH",
+      "category": "Kod",
+      "title": "Boş CATCH yok",
+      "description": "CATCH bloğu boş bırakılmaz",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "VAR_PREFIX",
+      "category": "Kod",
+      "title": "Değişken önekleri",
+      "description": "Değişken adları kitteki öneklere uyar",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "OBJECT_NAMING",
+      "category": "İsimlendirme ve belge",
+      "title": "Nesne adları",
+      "description": "Nesne adları modül kodu ve tip desenine uyar",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "REVISION_NOTE",
+      "category": "İsimlendirme ve belge",
+      "title": "Revizyon notu",
+      "description": "Değişen nesneye tarih, geliştirici adı ve açıklama notu eklenir",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "MAX_ROWS",
+      "category": "Veri okuma",
+      "title": "En çok 100 satır",
+      "description": "Bir sorgu en çok 100 satır döner",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "PERSONAL_DATA",
+      "category": "Veri okuma",
+      "title": "Kişisel veri okunmaz",
+      "description": "Vergi no, telefon, e-posta, banka gibi alanlar okunmaz",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "DUMP_OWNER",
+      "category": "Veri okuma",
+      "title": "Yalnızca kendi dump'larınız",
+      "description": "Başka kullanıcıların dump’ları listelenmez",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "SYNTAX_FIRST",
+      "category": "Test",
+      "title": "Hatalı nesne aktive edilmez",
+      "description": "Syntax hatası olan nesne aktive edilmez",
+      "effect": "block",
+      "critical": false
+    },
+    {
+      "id": "UNIT_AFTER_CHANGE",
+      "category": "Test",
+      "title": "Değişiklikten sonra unit test",
+      "description": "Test sınıfı olan nesne değişince unit test çalıştırılır",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "ATC_AFTER_CHANGE",
+      "category": "Test",
+      "title": "Değişiklikten sonra ATC",
+      "description": "İş bitmeden değişen nesnelerde ATC çalıştırılır",
+      "effect": "warn",
+      "critical": false
+    },
+    {
+      "id": "DEBUG_OFF",
+      "category": "Debug",
+      "title": "Debug araçları kapalı",
+      "description": "Debug araçları kapalıdır; ortak kullanıcıda breakpoint başkasının oturumunu durdurabilir",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "DEBUG_READ_ONLY",
+      "category": "Debug",
+      "title": "Debug'da değer değiştirilmez",
+      "description": "Debug açıkken değişken değeri ve çalışma sırası değiştirilmez",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "DEBUG_OWN_USER",
+      "category": "Debug",
+      "title": "Yalnızca kendi oturumunuz",
+      "description": "Yalnızca bağlantıdaki SAP kullanıcısının oturumu debug edilir",
+      "effect": "block",
+      "critical": true
+    },
+    {
+      "id": "AUDIT_LOG",
+      "category": "Kayıt",
+      "title": "Log yazılamıyorsa yazma durur",
+      "description": "Audit log yazılamıyorsa SAP’ye yazılmaz",
+      "effect": "block",
+      "critical": true
+    }
+  ]
+}

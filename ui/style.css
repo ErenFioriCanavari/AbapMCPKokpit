@@ -452,3 +452,14 @@ table.usage {
 .usage .share .bar { flex: 1; height: 8px; margin: 0; background: none; }
 .usage .share .bar > i { background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
 .usage .share span { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Ayarlar ve Kurallar */
+.dev-form { display: flex; align-items: flex-end; gap: 12px; padding: 18px; }
+.dev-form .field { margin: 0; width: 280px; }
+.rule-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rule-bar .input { min-width: 180px; }
+.rule-bar .grow { flex: 1; }
+.rule-count { font-size: 13px; color: var(--text-2); }
+.card > .rows:first-child { border-top: 0; }
+.rule .switch { width: 104px; justify-content: flex-end; flex: none; }
+.rule.off .row-label, .rule.off .row-desc { opacity: .6; }

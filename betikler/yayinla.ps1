@@ -2,7 +2,9 @@
 # Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
 # Hiçbir şeyi kendisi yayınlamaz; sonda GitHub sayfasını ve dosya klasörünü açar.
 # -YalnizAnahtar: derlemeden, yalnızca imza anahtarını oluşturur (ilk kurulum).
-param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma)
+# -Sunucu: sap-adt-mcp-tp deposu; tek dosyalık sunucu paketi oradan üretilip sürüme eklenir.
+param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma,
+    [string]$Sunucu = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'sap-adt-mcp-tp'))
 
 $ErrorActionPreference = 'Stop'
 $kok = Split-Path $PSScriptRoot -Parent
@@ -45,7 +47,16 @@ if ($Surum -ne $eski) {
 
 # --- Test ve derleme --- (aynı dosyalar bu bilgisayardaki bin klasörüne de kurulur)
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-& (Join-Path $PSScriptRoot 'derle.ps1')
+if (-not (Test-Path (Join-Path $Sunucu 'package.json'))) { throw "sap-adt sunucu deposu bulunamadı: $Sunucu" }
+Push-Location $Sunucu
+try {
+    if (git status --porcelain) { throw "$Sunucu içinde commit edilmemiş değişiklik var." }
+    npm test
+    if ($LASTEXITCODE -ne 0) { throw 'sap-adt sunucu testleri başarısız, sürüm hazırlanmadı.' }
+    npm run -s bundle
+    if ($LASTEXITCODE -ne 0) { throw 'sap-adt sunucu paketi oluşturulamadı.' }
+} finally { Pop-Location }
+& (Join-Path $PSScriptRoot 'derle.ps1') -Sunucu $Sunucu
 Push-Location $kok
 try {
     cargo test --release --locked
@@ -56,9 +67,10 @@ try {
 $cikti = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\surum\v$Surum"
 New-Item -ItemType Directory -Force $cikti | Out-Null
 $dosyalar = [ordered]@{}
-foreach ($d in 'Kokpit.exe', 'vsp-baslat.exe') {
+foreach ($d in 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs') {
     $hedef = Join-Path $cikti $d
-    Copy-Item (Join-Path $env:LOCALAPPDATA "SAP-Kokpit\target\release\$d") $hedef -Force
+    $kaynak = if ($d -like '*.mjs') { Join-Path $Sunucu "dist\$d" } else { Join-Path $env:LOCALAPPDATA "SAP-Kokpit\target\release\$d" }
+    Copy-Item $kaynak $hedef -Force
     # Kişisel klasör yolu herkese açık dosyaya girmesin.
     $icerik = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($hedef))
     if ($icerik.Contains($env:USERPROFILE) -or $icerik.Contains($env:USERPROFILE.Replace('\', '/'))) { throw "$d içinde kişisel klasör yolu var, yayınlanmamalı." }
@@ -83,7 +95,7 @@ try {
 
 Write-Host "`nHazır: $cikti" -ForegroundColor Green
 Write-Host "1. Değişiklikleri commit'leyip GitHub'a gönderin."
-Write-Host "2. Açılan sayfaya klasördeki 4 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
+Write-Host "2. Açılan sayfaya klasördeki 5 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
 if (-not $SayfaAcma) {
     Start-Process "$depo/releases/new?tag=v$Surum&title=$Surum&body=$([Uri]::EscapeDataString($Not))"
     Start-Process explorer.exe $cikti

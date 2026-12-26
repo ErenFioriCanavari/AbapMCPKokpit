@@ -1,6 +1,8 @@
 // SAP Kokpit: MCP klasöründeki müşteri/SAP sistemlerini tek pencereden yönetir.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adt;
+mod ayar;
 mod dosya;
 mod guncelle;
 mod islem;
@@ -110,6 +112,9 @@ fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: Stri
         return Err("Kullanıcı ve şifre boş olamaz.".into());
     }
     musteri::check_user(&s, kullanici)?;
+    if s.launcher == adt::LAUNCHER {
+        adt::set_user(&p.mcp, &p.kokpit, &id, &sistem, kullanici)?;
+    }
     let target = s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
     kasa::write(&target, kullanici, &sifre)
 }
@@ -240,6 +245,47 @@ fn salt_okunur(p: State<'_, Paths>, id: String, sistem: String, deger: bool) -> 
     musteri::set_read_only(&p.mcp, &p.kokpit, &id, &sistem, deger)
 }
 
+#[tauri::command]
+fn ayarlar(p: State<'_, Paths>) -> ayar::Settings {
+    ayar::read(&p.kokpit)
+}
+
+#[tauri::command]
+fn gelistirici_kaydet(p: State<'_, Paths>, ad: String) -> Result<String, String> {
+    ayar::set_developer(&p.kokpit, &ad)
+}
+
+/// `musteri` boşsa bütün müşteriler için.
+#[tauri::command]
+fn kural_degistir(p: State<'_, Paths>, musteri: Option<String>, kural: String, acik: bool) -> Result<(), String> {
+    if let Some(id) = &musteri {
+        musteri::find(&p.mcp, id)?;
+    }
+    ayar::set_rule(&p.kokpit, musteri.as_deref(), &kural, acik)
+}
+
+#[tauri::command]
+fn kurallari_sifirla(p: State<'_, Paths>, musteri: Option<String>) -> Result<(), String> {
+    ayar::reset_rules(&p.kokpit, musteri.as_deref())
+}
+
+#[tauri::command]
+fn sertifika_kaydet(p: State<'_, Paths>, id: String, sistem: String, dosya: String) -> Result<(), String> {
+    adt::set_ca(&p.mcp, &p.kokpit, &id, &sistem, &dosya)
+}
+
+/// Müşteriyi vsp'den sap-adt sunucusuna geçirir; sunucu dosyası yoksa önce bu sürümünkini indirir.
+#[tauri::command]
+async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Result<Vec<String>, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        adt::check_node()?;
+        guncelle::ensure_server(&kokpit.join("bin"), VERSION)?;
+        adt::migrate(&mcp, &kokpit, &id, &bilgi)
+    })
+    .await
+}
+
 fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
     let mcp = find_mcp_dir().unwrap_or_default();
@@ -283,7 +329,13 @@ fn main() {
             yedek_fark,
             yedek_geri_yukle,
             paketleri_kaydet,
-            salt_okunur
+            salt_okunur,
+            ayarlar,
+            gelistirici_kaydet,
+            kural_degistir,
+            kurallari_sifirla,
+            sertifika_kaydet,
+            adt_gecir
         ])
         .run(tauri::generate_context!())
         .expect("SAP Kokpit başlatılamadı");

@@ -13,6 +13,11 @@ Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude 
 ## Kullanım sayfası
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
+## Kurallar ve Ayarlar sayfaları
+Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sayfasında açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı **Ayarlar** sayfasına girilir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
+
+Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır. Bir müşteri, sayfasındaki **sap-adt'ye geç** butonuyla vsp'den geçirilir. Geçiş için [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
+
 ## Güncelleme
 Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
 
@@ -25,7 +30,7 @@ Rust (rustup) ve Microsoft C++ Build Tools gerekir. Komutlar deponun ana klasör
 | Klasör | İçerik |
 |---|---|
 | `crates/kokpit` | Ana uygulama (Tauri): komutlar, simgeler, müşteri klasörü şablonları |
-| `crates/vsp-baslat` | vsp.exe'yi Windows kasasındaki şifreyle başlatan küçük program |
+| `crates/vsp-baslat` | vsp.exe'yi veya sap-adt sunucusunu Windows kasasındaki şifreyle başlatan küçük program |
 | `crates/kasa` | Windows kasasına erişim; diğer ikisi kullanır |
 | `ui` | Arayüz (HTML, CSS, JavaScript) |
 | `betikler` | Derleme, yayın ve simge üretme betikleri |
@@ -34,6 +39,6 @@ Derleme `bin` klasörünü oluşturur; `bin`, `tools` ve `yedek` git'e girmez.
 
 - Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
 - Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
-  Derler, test eder, imzalar ve GitHub'a yüklenecek 4 dosyayı hazırlar. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
+  Derler, test eder, imzalar ve GitHub'a yüklenecek 5 dosyayı hazırlar. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) sağlar; kurulum sırasında kendi sayfasından indirilir.

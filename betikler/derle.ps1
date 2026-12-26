@@ -2,7 +2,11 @@
 # Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\derle.ps1
 # Gerekenler: Rust (rustup) ve Microsoft C++ Build Tools.
 # -Bin: başka bir klasöre kurmak için (ör. deneme).
-param([string]$Bin = (Join-Path (Split-Path $PSScriptRoot -Parent) 'bin'))
+# -Sunucu: sap-adt-mcp-tp deposu; içindeki dist\sap-adt-mcp.mjs de kurulur (önce orada: npm run bundle).
+param(
+    [string]$Bin = (Join-Path (Split-Path $PSScriptRoot -Parent) 'bin'),
+    [string]$Sunucu = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'sap-adt-mcp-tp')
+)
 
 $ErrorActionPreference = 'Stop'
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
@@ -16,6 +20,12 @@ $ayar = Join-Path $kok '.cargo\config.toml'
 New-Item -ItemType Directory -Force (Split-Path $ayar) | Out-Null
 [IO.File]::WriteAllText($ayar, "# derle.ps1 tarafından üretilir.`n[build]`ntarget-dir = `"$($target.Replace('\', '/'))`"`n[target.x86_64-pc-windows-msvc]`nrustflags = ['-Ctarget-feature=+crt-static', '--remap-path-prefix=$env:USERPROFILE=~', '--remap-path-prefix=$kok=kokpit']`n")
 
+# sap-adt sunucu paketi ayrı bir depoda üretilir. Kokpit'teki kural listesi onunla aynı olmalı.
+$paket = Join-Path $Sunucu 'dist\sap-adt-mcp.mjs'
+if (Test-Path $paket) {
+    Copy-Item (Join-Path $Sunucu 'dist\rules-catalog.json') (Join-Path $kok 'crates\kokpit\sablon\rules-catalog.json') -Force
+} else { Write-Warning "sap-adt sunucu paketi yok, kurulmayacak: $paket" }
+
 Push-Location $kok
 try {
     cargo build --release --locked --target-dir $target
@@ -24,11 +34,13 @@ try {
 
 New-Item -ItemType Directory -Force $Bin | Out-Null
 $zaman = Get-Date -Format 'yyyyMMdd-HHmmss'
-$dosyalar = 'Kokpit.exe', 'vsp-baslat.exe'
+$kaynak = [ordered]@{ 'Kokpit.exe' = "$target\release\Kokpit.exe"; 'vsp-baslat.exe' = "$target\release\vsp-baslat.exe" }
+if (Test-Path $paket) { $kaynak['sap-adt-mcp.mjs'] = $paket }
+$dosyalar = @($kaynak.Keys)
 
 # Önce hepsini yanına kopyala: kopyalama başarısız olursa çalışan sürüme hiç dokunulmamış olur.
 foreach ($ad in $dosyalar) {
-    Copy-Item (Join-Path $target "release\$ad") (Join-Path $Bin "$ad.yeni") -Force
+    Copy-Item $kaynak[$ad] (Join-Path $Bin "$ad.yeni") -Force
 }
 
 foreach ($ad in $dosyalar) {

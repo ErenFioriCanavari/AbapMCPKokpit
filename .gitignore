@@ -18,3 +18,7 @@ target/
 
 # İnceleme raporu: müşteri bilgisi içerir, yalnızca bu bilgisayarda kalır
 /RAPOR.md
+
+# Kurallar ve Ayarlar sayfalarının seçimleri (bu bilgisayara özel)
+/ayarlar.json
+/ayarlar.json.bozuk

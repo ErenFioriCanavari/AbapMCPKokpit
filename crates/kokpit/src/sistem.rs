@@ -1,6 +1,6 @@
 //! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
 
-use crate::{dosya, musteri};
+use crate::{adt, dosya, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -366,6 +366,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     if let Some(s) = c.systems.iter().filter(same_host).find(|s| s.client == r.client) {
         return Err(format!("Bu sistem zaten ekli: {} · {}", c.id, s.name));
     }
+    if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
+        return adt::add_system(mcp_dir, kokpit_dir, &c.id, &r.rol, &r.url, &r.client, &r.kullanici);
+    }
     let dir = mcp_dir.join(&c.id);
     let mcp_path = dir.join(".mcp.json");
     let mut mcp: Value = dosya::read_text(&mcp_path)
@@ -449,7 +452,11 @@ pub fn refresh_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str
     if found.url == url {
         return Ok(format!("Adres doğru: {url}"));
     }
-    set_address(mcp_dir, kokpit_dir, id, system, &found.url)?;
+    if s.launcher == adt::LAUNCHER {
+        adt::set_address(mcp_dir, kokpit_dir, id, system, &found.url)?;
+    } else {
+        set_address(mcp_dir, kokpit_dir, id, system, &found.url)?;
+    }
     Ok(format!("Adres güncellendi: {}", found.url))
 }
 
@@ -471,6 +478,9 @@ pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, cli
     }
     if let Some(o) = c.systems.iter().find(|o| o.name != s.name && o.url == s.url && o.client == client) {
         return Err(format!("Client {client} zaten ekli: {} · {}", c.id, o.name));
+    }
+    if s.launcher == adt::LAUNCHER {
+        return adt::set_client(mcp_dir, kokpit_dir, id, system, client);
     }
     let dir = mcp_dir.join(id);
     let path = dir.join(".mcp.json");

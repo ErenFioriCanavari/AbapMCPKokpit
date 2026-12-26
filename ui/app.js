@@ -17,6 +17,9 @@ const state = {
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
   usageDays: 7,        // Kullanım sayfasındaki dönem: 1 | 7 | 30
   usageBusy: false,
+  settings: null,      // { gelistirici, katalog, rulesOff, customers, hata } ; yoksa okunuyor
+  ruleScope: '',       // Kurallar sayfasında seçili müşteri; boşsa tüm müşteriler
+  ruleQuery: '',
   update: null,        // { surum, notlar } ; yeni sürüm varsa
 };
 
@@ -30,6 +33,8 @@ const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 
 const ICON = {
   gauge: '<svg viewBox="0 0 16 16"><path d="M3 12.5a6 6 0 1 1 10 0"/><line x1="8" y1="9.5" x2="10.8" y2="6"/></svg>',
+  gear: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg>',
+  rules: '<svg viewBox="0 0 16 16"><polyline points="2 4 3.2 5.2 5.5 2.8"/><polyline points="2 11 3.2 12.2 5.5 9.8"/><line x1="8" y1="4" x2="14" y2="4"/><line x1="8" y1="11" x2="14" y2="11"/></svg>',
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
@@ -118,6 +123,7 @@ async function checkAll(clear = false) {
 async function refresh() {
   checkUpdate();
   loadUsage(true);
+  loadSettings();
   state.rules = {}; // CLAUDE.md de yeniden okunsun
   await loadCustomers();
   await checkAll(true);
@@ -202,6 +208,7 @@ function renderNav() {
       <span class="nav-text"><div class="nav-title">Genel bakış</div></span>
     </button>
     ${usageNav()}
+    ${settingsNav()}
     ${own.length ? `<div class="nav-group">Şirket içi</div>${own.map(item).join('')}` : ''}
     ${cust.length ? `<div class="nav-group">Müşteriler</div>${cust.map(item).join('')}` : ''}
     ${!own.length && !cust.length ? '<div class="nav-group">Sonuç yok</div>' : ''}`;
@@ -403,6 +410,210 @@ function renderUsage() {
     </div>`;
 }
 
+// ---------- Ayarlar ve Kurallar (sap-adt sunucusu) ----------
+
+const SETTINGS = '#ayarlar';
+const RULES = '#kurallar';
+const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules };
+
+const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
+
+async function loadSettings() {
+  try { state.settings = await call('ayarlar'); } catch { return; }
+  render();
+}
+
+const rulesOf = (scope) => state.settings.customers[scope] ?? {};
+
+/** Kural seçili kapsamda açık mı? Müşteri ayarı genel ayardan önce gelir. */
+function ruleOn(id, scope) {
+  const own = scope ? rulesOf(scope) : {};
+  if (own.rulesOn?.includes(id)) return true;
+  if (own.rulesOff?.includes(id)) return false;
+  return !state.settings.rulesOff.includes(id);
+}
+
+const closedRules = (scope) => state.settings.katalog.rules.filter((r) => !ruleOn(r.id, scope));
+
+function settingsNav() {
+  const s = state.settings;
+  const off = s ? closedRules('').length : 0;
+  const item = (view, icon, title, sub, warn) => `
+    <button class="nav-item ${state.view === view ? 'active' : ''}" data-view="${view}">
+      <span class="nav-swatch home">${icon}</span>
+      <span class="nav-text"><div class="nav-title">${title}</div><div class="nav-sub">${esc(sub)}</div></span>
+      ${warn ? '<span class="dot part"></span>' : ''}
+    </button>`;
+  return item(RULES, ICON.rules, 'Kurallar', !s ? '…' : off ? `${off} kural kapalı` : 'Hepsi açık', off > 0)
+    + item(SETTINGS, ICON.gear, 'Ayarlar', !s ? '…' : s.gelistirici || 'Geliştirici adı girilmemiş', s && !s.gelistirici);
+}
+
+const settingsError = () => (state.settings.hata ? `<div class="note warn" style="margin-bottom:16px">${ICON.err}<div>${esc(state.settings.hata)}</div></div>` : '');
+
+function renderSettings() {
+  const s = state.settings;
+  if (!s) return '<div class="page"><h1 class="page-title">Ayarlar</h1><div class="empty">Okunuyor…</div></div>';
+  return `
+    <div class="page">
+      <h1 class="page-title">Ayarlar</h1>
+      <p class="page-sub">Bu bilgisayardaki tüm müşteriler için geçerlidir.</p>
+      ${settingsError()}
+      <div class="card"><form id="dev-form" class="dev-form">
+        <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
+        <button type="submit" class="btn accent">Kaydet</button>
+      </form>
+      <div class="rows"><div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+        <div class="row-label">Nerede kullanılır?</div>
+        <div class="row-desc">Request açıklamasında <code>:${esc(s.gelistirici || 'ADINIZ')}:</code> aranır, revizyon notlarına bu ad yazılır. Ad boşken Claude request'e yazamaz; okuma ve $TMP çalışır.</div>
+      </div></div></div></div>
+    </div>`;
+}
+
+function renderRules() {
+  const s = state.settings;
+  if (!s) return '<div class="page"><h1 class="page-title">Kurallar</h1><div class="empty">Okunuyor…</div></div>';
+  // Silinmiş müşteri seçili kalmasın.
+  if (state.ruleScope && !state.customers.some((c) => c.id === state.ruleScope)) state.ruleScope = '';
+  const scope = state.ruleScope;
+  const c = state.customers.find((x) => x.id === scope);
+  const onprem = state.customers.filter((x) => x.kind !== 'cloud');
+  const vsp = onprem.filter((x) => !isAdt(x));
+  const off = closedRules(scope).length;
+  const changed = scope ? Object.keys(rulesOf(scope)).length > 0 : s.rulesOff.length > 0 || Object.keys(s.customers).length > 0;
+  const special = Object.keys(s.customers);
+  const q = fold(state.ruleQuery);
+  const hits = s.katalog.rules.filter((r) => !q || fold(`${r.id} ${r.title} ${r.description} ${r.category}`).includes(q));
+
+  const row = (r) => {
+    const on = ruleOn(r.id, scope);
+    const differs = scope && on !== ruleOn(r.id, '');
+    return `
+      <label class="row rule ${on ? '' : 'off'}"><div class="row-main">
+        <div class="row-label">${esc(r.title)}
+          ${r.critical ? '<span class="badge bad">Kritik</span>' : ''}
+          <span class="badge">${r.effect === 'warn' ? 'Uyarır' : 'Engeller'}</span>
+          ${differs ? '<span class="badge warn">Bu müşteriye özel</span>' : ''}</div>
+        <div class="row-desc">${esc(r.description)}</div></div>
+        <span class="switch">${on ? 'Açık' : 'Kapalı'}<input type="checkbox" data-rule="${esc(r.id)}" ${on ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></span>
+      </label>`;
+  };
+  const groups = s.katalog.categories.map((k) => [k, hits.filter((r) => r.category === k)]).filter(([, l]) => l.length)
+    .map(([k, l]) => `<div class="section-title">${esc(k)}</div><div class="card"><div class="rows">${l.map(row).join('')}</div></div>`).join('');
+
+  let note = '';
+  if (c && !isAdt(c)) note = `${esc(c.id)} hâlâ vsp ile bağlanıyor. Bu kurallar, müşteri sap-adt sunucusuna geçene kadar uygulanmaz.`;
+  else if (!c && vsp.length) note = `Kurallar yalnızca sap-adt sunucusuyla bağlanan müşterilerde uygulanır. Şu müşterilerde etkisi yok: ${vsp.map((x) => esc(x.id)).join(', ')}.`;
+
+  return `
+    <div class="page">
+      <h1 class="page-title">Kurallar</h1>
+      <p class="page-sub">Claude'un SAP'de neyi yapıp yapamayacağı. Değişiklik sonraki işlemde, araç açan kurallar yeni Claude oturumunda geçerli olur.</p>
+      ${settingsError()}
+      ${note ? `<div class="note warn" style="margin-bottom:16px">${ICON.info}<div>${note}</div></div>` : ''}
+      <div class="rule-bar">
+        <div class="input"><select id="rule-scope" aria-label="Geçerli olduğu müşteri"><option value="">Tüm müşteriler</option>${onprem.map((x) => `<option ${x.id === scope ? 'selected' : ''}>${esc(x.id)}</option>`).join('')}</select></div>
+        <div class="input grow"><input id="rule-q" type="search" placeholder="Kural ara" value="${esc(state.ruleQuery)}" autocomplete="off" spellcheck="false"></div>
+        <span class="rule-count">${s.katalog.rules.length} kural, ${off ? `<b>${off} tanesi kapalı</b>` : 'hepsi açık'}</span>
+        <button class="btn" data-rules-reset ${changed || s.hata ? '' : 'disabled'}>Varsayılana dön</button>
+      </div>
+      ${!scope && special.length ? `<p class="usage-note">Farklı ayarı olan müşteriler: ${special.map(esc).join(', ')}.</p>` : ''}
+      ${groups || '<div class="empty">Aramayla eşleşen kural yok.</div>'}
+      <p class="usage-note">Salt okunur bir sisteme, bütün kurallar kapatılsa da yazılmaz.</p>
+    </div>`;
+}
+
+async function toggleRule(cb) {
+  const r = state.settings.katalog.rules.find((x) => x.id === cb.dataset.rule);
+  const on = cb.checked;
+  const scope = state.ruleScope;
+  cb.checked = !on; // kaydedilince yeniden çizilir
+  const where = scope || 'Tüm müşteriler';
+  if (r.critical && !on && !(await confirmDialog({
+    title: 'Kritik kural kapatılsın mı?',
+    text: `<b>${esc(r.title)}</b> (${esc(where)}). Kapatılırsa sunucu şunu artık denetlemez: ${esc(r.description)}.`,
+    ok: 'Kuralı kapat', danger: true,
+  }))) return;
+  try {
+    await call('kural_degistir', { musteri: scope || null, kural: r.id, acik: on });
+    toast(`${where}: "${r.title}" ${on ? 'açıldı' : 'kapatıldı'}.`);
+  } catch {}
+  await loadSettings();
+}
+
+async function resetRules() {
+  const scope = state.ruleScope;
+  if (!(await confirmDialog({
+    title: 'Varsayılana dönülsün mü?',
+    text: scope ? `<b>${esc(scope)}</b> için yapılan kural değişiklikleri silinir; genel ayar geçerli olur.` : 'Bütün kurallar açılır. Müşterilere özel kural değişiklikleri de silinir.',
+    ok: 'Varsayılana dön',
+  }))) return;
+  try { await call('kurallari_sifirla', { musteri: scope || null }); toast('Kurallar varsayılana döndü.'); } catch {}
+  await loadSettings();
+}
+
+function certDialog(c, s) {
+  openDialog(`
+    <form id="ca-form">
+      <div class="dialog-body">
+        <h2>Sertifika dosyası</h2>
+        <p>${esc(c.id)} · ${esc(s.name)} (${esc(hostOf(s.url))}). Sunucunun veya onu imzalayan kurumun sertifikası (PEM). Boş bırakılırsa yalnızca genel olarak tanınan sertifikalar kabul edilir.</p>
+        <label class="field"><span>Dosyanın tam yolu</span><div class="input"><input id="ca-file" value="${esc(s.caFile)}" placeholder="C:\\Sertifika\\sap.pem" autocomplete="off" spellcheck="false"></div></label>
+        <div class="error" id="ca-err"></div>
+      </div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+    </form>`,
+  (d, close) => {
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector('#ca-file').focus();
+    d.querySelector('#ca-form').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await invoke('sertifika_kaydet', { id: c.id, sistem: s.name, dosya: d.querySelector('#ca-file').value });
+        close();
+        toast(`${c.id} · ${s.name}: sertifika ayarı kaydedildi. Açık Claude oturumlarını yeniden başlatın.`);
+        await loadCustomers();
+      } catch (err) { d.querySelector('#ca-err').textContent = String(err); }
+    };
+  });
+}
+
+function migrateDialog(c) {
+  openDialog(`
+    <form id="mg-form">
+      <div class="dialog-body scroll">
+        <h2>${esc(c.id)}: sap-adt sunucusuna geç</h2>
+        <p>Claude bu müşteriye vsp yerine sap-adt ile bağlanır. Kurallar sayfasındaki kurallar uygulanır, onay iş başında bir kez alınır ve sertifika her zaman doğrulanır. Eski SAP sürümleri (ECC) vsp'de kalmalıdır.</p>
+        <label class="field"><span>Geliştirme sisteminin SID'si</span><div class="input"><input id="mg-sid" maxlength="3" placeholder="Örn. S4D" autocomplete="off" spellcheck="false"></div></label>
+        ${c.systems.map((s) => `<label class="field"><span>${esc(s.name)} sertifika dosyası (isteğe bağlı, PEM)</span><div class="input"><input data-ca="${esc(s.name)}" placeholder="C:\\Sertifika\\sap.pem" autocomplete="off" spellcheck="false"></div></label>`).join('')}
+        <p>Geri dönmek için Yedekler sayfasından eski <code>.mcp.json</code> geri yüklenir.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}</p>
+        <div class="error" id="mg-err"></div>
+      </div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Geçir</button></div>
+    </form>`,
+  (d, close) => {
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector('#mg-sid').focus();
+    d.querySelector('#mg-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const b = d.querySelector('[type=submit]');
+      b.disabled = true;
+      b.textContent = 'Geçiriliyor…';
+      const sertifikalar = Object.fromEntries([...d.querySelectorAll('[data-ca]')].map((x) => [x.dataset.ca, x.value]));
+      try {
+        const notes = await invoke('adt_gecir', { id: c.id, bilgi: { sid: d.querySelector('#mg-sid').value, sertifikalar } });
+        close();
+        await loadCustomers();
+        openDialog(`<div class="dialog-body"><h2>${esc(c.id)} sap-adt sunucusuna geçti</h2><p>Açık Claude oturumlarını yeniden başlatın.</p>${notes.map((n) => `<div class="note" style="margin-bottom:8px">${ICON.info}<div>${esc(n)}</div></div>`).join('')}</div>
+          <div class="dialog-foot"><button class="btn accent" data-yes>Tamam</button></div>`, (x, done) => { x.querySelector('[data-yes]').onclick = done; x.querySelector('[data-yes]').focus(); });
+      } catch (err) {
+        d.querySelector('#mg-err').textContent = String(err);
+        b.disabled = false;
+        b.textContent = 'Geçir';
+      }
+    };
+  });
+}
+
 // ---------- Müşteri ayrıntısı ----------
 
 function statusPill(r, checking, okText = 'Port açık', badText = 'Port kapalı') {
@@ -416,12 +627,13 @@ function systemCard(c, s) {
   const st = state.statuses[c.id];
   const key = `${c.id}|${s.name}`;
   const editing = state.editing?.key === key;
-  const locked = s.readOnlySource !== 'env';
-  const launcher = { exe: 'Windows kasası', node: 'Kasa (eski başlatıcı)', dogrudan: 'Doğrudan vsp' }[s.launcher] || s.launcher;
+  const adt = s.launcher === 'sap-adt';
+  const locked = s.readOnlySource === 'flag';
+  const launcher = { exe: 'Windows kasası', node: 'Kasa (eski başlatıcı)', dogrudan: 'Doğrudan vsp', 'sap-adt': 'sap-adt + kasa' }[s.launcher] || s.launcher;
 
   const pkgView = s.packages.length
     ? s.packages.map((p) => `<span class="chip">${esc(p)}</span>`).join('')
-    : '<span class="row-desc">Kısıt yok: tüm paketlere erişim</span>';
+    : `<span class="row-desc">${adt ? 'İzinli paket yok: yazma kapalı' : 'Kısıt yok: tüm paketlere erişim'}</span>`;
   const pkgEdit = `${state.editing?.draft.map((p, i) => `<span class="chip">${esc(p)}<button data-chip-del="${i}" title="Kaldır">${ICON.x}</button></span>`).join('') ?? ''}
     <input class="chip-input" id="chip-input" placeholder="Paket ekle ↵" spellcheck="false">`;
 
@@ -449,7 +661,7 @@ function systemCard(c, s) {
         <span class="card-title">${esc(s.name)}</span>
         ${statusPill(st?.systems[s.name], !st, 'Port açık', 'Porta ulaşılamıyor · VPN?')}
         <span class="spacer"></span>
-        <label class="switch" title="${locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
+        <label class="switch" title="${adt ? (locked ? 'Yalnızca geliştirme sistemi yazılabilir yapılabilir' : 'config.json içindeki readOnly') : locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
           <input type="checkbox" data-ro="${esc(s.name)}" ${s.readOnly ? 'checked' : ''} ${locked ? 'disabled' : ''}>
         </label>
@@ -475,12 +687,15 @@ function systemCard(c, s) {
           <div class="row-label">Porta ulaşılamıyor</div>
           <div class="row-desc">VPN açıkken de sürüyorsa adres yanlış olabilir.</div></div>
           <button class="btn small" data-addr="${esc(s.name)}">Adresi bul</button></div>` : ''}
-        <div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
+        ${adt ? `<div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
+          <div class="row-label">Sertifika</div>
+          <div class="row-desc">Her zaman doğrulanır · ${s.caFile ? `<code>${esc(s.caFile)}</code>` : 'sertifika dosyası seçilmemiş'}</div></div>
+          <button class="btn small" data-ca-edit="${esc(s.name)}">Değiştir</button></div>` : `<div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
           <div class="row-label">Güvenlik ayarları</div>
           <div class="badges">
             <span class="badge" title="--insecure / SAP_INSECURE">Sertifika kontrolü: ${s.insecure ? 'atlanıyor' : 'yapılıyor'}</span>
             <span class="badge" title="--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS">${s.readOnly ? 'Yazma kapalı (salt okunur)' : `Taşınabilir paketlerde düzenleme ${s.transportable ? 'açık' : 'kapalı'}`}</span>
-          </div></div></div>
+          </div></div></div>`}
         ${credRow}
       </div>
     </div>`;
@@ -585,6 +800,12 @@ function renderDetail(c) {
     body = c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
     if (!body) body = '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
+    if (c.systems.length && !c.cloud && !isAdt(c)) {
+      body += `<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
+        <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
+        <div class="row-desc">Kurallar sayfasındaki kurallar burada uygulanmaz. Uygulanması için sap-adt sunucusuna geçirin.</div></div>
+        <button class="btn small" data-migrate>sap-adt'ye geç</button></div></div>`;
+    }
     body += `<div class="note" style="margin-top:16px">${ICON.info}<div>Paket ve salt okunur değişikliklerinden önce dosyanın yedeği <code class="mono">_kokpit\\yedek\\${esc(c.id)}</code> altına alınır. Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</div></div>`;
   }
 
@@ -944,14 +1165,21 @@ function render() {
   const main = $('#main');
   const scroll = main.scrollTop;
   const c = state.customers.find((x) => x.id === state.view);
-  if (state.view !== 'home' && state.view !== USAGE && !c) state.view = 'home';
-  const html = state.view === 'home' ? renderHome() : state.view === USAGE ? renderUsage() : renderDetail(c);
+  if (!PAGES[state.view] && !c) state.view = 'home';
+  const html = PAGES[state.view] ? PAGES[state.view]() : renderDetail(c);
   // Aynı sayfa yeniden çizilirken giriş animasyonu ve kaydırma konumu korunsun.
   const same = main.dataset.view === state.view + state.tab;
   const typed = $('#chip-input')?.value ?? '';
+  // Arka plandaki kontroller sayfayı yeniden çizer; yazılmakta olan metin ve odak kaybolmasın.
+  const active = document.activeElement;
+  const keep = same && ['dev-name', 'rule-q'].includes(active?.id) ? { id: active.id, value: active.value, at: active.selectionStart } : null;
   main.innerHTML = html;
   if (same) { main.firstElementChild?.style.setProperty('animation', 'none'); main.scrollTop = scroll; }
   main.dataset.view = state.view + state.tab;
+  if (keep) {
+    const inp = $('#' + keep.id);
+    if (inp) { inp.value = keep.value; inp.focus(); inp.setSelectionRange(keep.at, keep.at); }
+  }
   if (state.editing) {
     const inp = $('#chip-input');
     if (inp) { inp.value = typed; inp.focus(); }
@@ -965,6 +1193,7 @@ function go(view) {
   $('#main').scrollTop = 0;
   render();
   if (view === USAGE) loadUsage(usageStale());
+  if (view === SETTINGS || view === RULES) loadSettings();
 }
 
 // ---------- Olaylar ----------
@@ -983,6 +1212,9 @@ $('#main').addEventListener('click', async (e) => {
   if (t.dataset.days) { state.usageDays = Number(t.dataset.days); return render(); }
   if (t.dataset.usagePage) return call('kullanim_sayfasi', { arac: t.dataset.usagePage }).catch(() => {});
   if ('usageRefresh' in t.dataset) return loadUsage(true, true);
+  if ('rulesReset' in t.dataset) return resetRules();
+  if ('migrate' in t.dataset && c) return migrateDialog(c);
+  if (t.dataset.caEdit && c) return certDialog(c, c.systems.find((s) => s.name === t.dataset.caEdit));
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; return render(); }
 
   if (t.dataset.act && c) {
@@ -1069,7 +1301,24 @@ $('#main').addEventListener('keydown', (e) => {
   }
 });
 
+$('#main').addEventListener('input', (e) => {
+  if (e.target.id === 'rule-q') { state.ruleQuery = e.target.value; render(); }
+});
+
+$('#main').addEventListener('submit', async (e) => {
+  if (e.target.id !== 'dev-form') return;
+  e.preventDefault();
+  try {
+    const ad = await call('gelistirici_kaydet', { ad: $('#dev-name').value });
+    $('#dev-name').blur();
+    toast(ad ? `Geliştirici adı kaydedildi: ${ad}` : 'Geliştirici adı silindi.');
+    await loadSettings();
+  } catch {}
+});
+
 $('#main').addEventListener('change', async (e) => {
+  if (e.target.id === 'rule-scope') { state.ruleScope = e.target.value; return render(); }
+  if (e.target.dataset.rule) return toggleRule(e.target);
   const cb = e.target.closest('[data-ro]');
   const c = state.customers.find((x) => x.id === state.view);
   if (!cb || !c) return;
@@ -1077,7 +1326,8 @@ $('#main').addEventListener('change', async (e) => {
   cb.checked = !value; // onaydan sonra gerçek durumdan yeniden çizilecek
   const sys = cb.dataset.ro;
   // SAP_READ_ONLY .env'dedir: --read-only ile sabit olmayan tüm sunucuları birlikte etkiler.
-  const names = c.systems.filter((s) => s.readOnlySource === 'env').map((s) => s.name);
+  const source = c.systems.find((s) => s.name === sys).readOnlySource;
+  const names = source === 'env' ? c.systems.filter((s) => s.readOnlySource === 'env').map((s) => s.name) : [sys];
   const target = `<b>${esc(c.id)} · ${names.map(esc).join(', ')}</b> ${names.length > 1 ? 'bağlantılarının hepsinde (ayar ortaktır)' : 'bağlantısında'}`;
   const ok = await confirmDialog(value
     ? { title: 'Salt okunur yapılsın mı?', text: `${target} oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
@@ -1127,6 +1377,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   renderFooter();
   checkUpdate();
   loadUsage();
+  loadSettings();
   await loadCustomers();
   if (start) showCustomer(start);
   await checkAll(true);

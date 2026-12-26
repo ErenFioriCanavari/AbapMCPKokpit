@@ -1,6 +1,6 @@
 //! Müşteri klasörlerini okuma ve yönetilebilir ayarları (paketler, salt okunur) değiştirme.
 
-use crate::dosya;
+use crate::{adt, dosya};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -37,7 +37,7 @@ pub struct System {
     /// Kullanıcı .mcp.json'da --user ile sabit; kasadaki kullanıcı adı kullanılmaz.
     pub user_locked: bool,
     pub read_only: bool,
-    /// Salt okunur ayarının kaynağı: "env" (.env, kokpitten değiştirilebilir) | "flag" (--read-only, kilitli)
+    /// Salt okunur ayarının kaynağı: "env" (.env) ve "config" (sap-adt config.json) kokpitten değiştirilebilir | "flag" kilitli
     pub read_only_source: String,
     /// TLS sertifikası doğrulanmıyor (--insecure / SAP_INSECURE).
     pub insecure: bool,
@@ -48,8 +48,10 @@ pub struct System {
     pub cred_saved: bool,
     pub cred_user: String,
     pub plain_password: bool,
-    /// "exe" (vsp-baslat.exe) | "node" (eski vsp-baslat.js) | "dogrudan" (vsp.exe, kasasız)
+    /// "exe" (vsp-baslat.exe) | "node" (eski vsp-baslat.js) | "dogrudan" (vsp.exe, kasasız) | "sap-adt"
     pub launcher: String,
+    /// sap-adt sistemlerinde sertifika dosyası (config.json `caFile`).
+    pub ca_file: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -229,8 +231,13 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     .as_array()
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                     .unwrap_or_default();
+                if adt::is_launcher(command, &raw_args) {
+                    let list = adt::systems(&dir, name, vault, &mut c.problems);
+                    c.systems.extend(list);
+                    continue;
+                }
                 let Some((cred_target, args, launcher)) = split_launcher(command, &raw_args) else {
-                    c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp ile başlamıyor)."));
+                    c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp veya sap-adt ile başlamıyor)."));
                     continue;
                 };
                 let own_url = arg_value(&args, "--url");
@@ -264,7 +271,13 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     cred_user,
                     plain_password: own_url.is_none() && env.has_plain_password,
                     launcher: launcher.into(),
+                    ca_file: String::new(),
                 });
+            }
+        }
+        if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
+            for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
+                c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Kurallar sayfasındaki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
             }
         }
     }
@@ -310,8 +323,11 @@ pub fn normalize_packages(packages: &[String]) -> Result<Vec<String>, String> {
 /// .mcp.json'da bir sunucunun --allowed-packages değerini değiştirir (önce yedek alır).
 pub fn set_packages(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, packages: &[String]) -> Result<Vec<String>, String> {
     let c = find(mcp_dir, id)?;
-    find_system(&c, system)?;
+    let s = find_system(&c, system)?;
     let pk = normalize_packages(packages)?;
+    if s.launcher == adt::LAUNCHER {
+        return adt::set_packages(mcp_dir, kokpit_dir, id, &pk).map(|_| pk);
+    }
     let file = mcp_dir.join(id).join(".mcp.json");
     let text = dosya::read_text(&file).ok_or(".mcp.json okunamadı")?;
     let mut json: Value = serde_json::from_str(&text).map_err(|e| format!(".mcp.json çözümlenemedi: {e}"))?;
@@ -334,6 +350,9 @@ pub fn set_packages(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, p
 pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, value: bool) -> Result<(), String> {
     let c = find(mcp_dir, id)?;
     let s = find_system(&c, system)?;
+    if s.launcher == adt::LAUNCHER {
+        return adt::set_read_only(mcp_dir, kokpit_dir, id, system, value);
+    }
     if s.read_only_source != "env" {
         return Err(format!("{system} için salt okunur ayarı .mcp.json'da sabit; kokpitten değiştirilemez."));
     }
@@ -368,6 +387,7 @@ mod tests {
             cred_user: String::new(),
             plain_password: false,
             launcher: "exe".into(),
+            ca_file: String::new(),
         }
     }
 
