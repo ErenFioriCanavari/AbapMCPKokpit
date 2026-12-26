@@ -14,6 +14,9 @@ const state = {
   rules: {},           // id -> CLAUDE.md metni
   apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
+  last: {},            // id -> { zaman, uygulama } ; Kokpit'ten son açılış
+  hits: [],            // aramanın sonuçları: [{ id, tab, app, ... }]
+  hitAt: 0,            // Enter'ın açacağı sonuç
   lastCheck: null,
   palette: [],
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
@@ -37,6 +40,8 @@ const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 const ICON = {
   gear: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg>',
   rules: '<svg viewBox="0 0 16 16"><polyline points="2 4 3.2 5.2 5.5 2.8"/><polyline points="2 11 3.2 12.2 5.5 9.8"/><line x1="8" y1="4" x2="14" y2="4"/><line x1="8" y1="11" x2="14" y2="11"/></svg>',
+  plus: '<svg viewBox="0 0 16 16"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
+  warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2 14.5 13.5h-13z"/><line x1="8" y1="6.5" x2="8" y2="9.6"/><line x1="8" y1="11.4" x2="8" y2="11.5"/></svg>',
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
@@ -142,6 +147,19 @@ async function loadCustomers() {
   render();
 }
 
+/** Uygulama listesini bir kez okur; sonuç gelince sayfa yeniden çizilir. */
+const appsBusy = new Set();
+function needApps(c) {
+  if (state.apps[c.id] || appsBusy.has(c.id)) return state.apps[c.id];
+  appsBusy.add(c.id);
+  call('uygulamalar', { id: c.id }).catch(() => []).then((l) => { appsBusy.delete(c.id); state.apps[c.id] = l; render(); });
+}
+
+async function loadLast() {
+  state.last = await invoke('son_calisma').catch(() => ({}));
+  render();
+}
+
 async function checkOne(c) {
   try {
     state.statuses[c.id] = await invoke('durum', { id: c.id });
@@ -163,6 +181,7 @@ async function refresh() {
   checkUpdate();
   loadUsage(true);
   loadSettings();
+  loadLast();
   state.rules = {}; // CLAUDE.md de yeniden okunsun
   await loadCustomers();
   await checkAll(true);
@@ -226,97 +245,181 @@ function renderSetup(dir) {
 
 // ---------- Kenar çubuğu ----------
 
+/** Kısa ad: "SAP-Test-210" ve client 210 -> "Test". */
+function sysLabel(s) {
+  const n = s.name.replace(/^SAP[-_ ]?/i, '').replace(new RegExp(`[-_ ]?${s.client}$`), '') || s.name;
+  return /^(prod|prd|live|canli)$/.test(fold(n)) ? 'Canlı' : n;
+}
+
+/** Sistem etiketi. Kırmızı yalnızca canlıdadır; nokta yalnızca bir eksik varsa görünür. */
+function sysTag(c, s) {
+  const x = systemState(c, s);
+  return `<span class="tag ${s.live ? 'live' : ''}" title="${esc(`${s.name} · ${hostOf(s.url)} · ${x.text}`)}">${['part', 'off', 'bad'].includes(x.cls) ? `<span class="dot ${x.cls}"></span>` : ''}<b>${esc(sysLabel(s))}</b>${esc(s.client)}</span>`;
+}
+
+/** Aramanın sonuçları: önce müşteriler, sonra sistemler, sonra uygulamalar. */
+function search(q) {
+  const has = (...t) => fold(t.filter(Boolean).join(' ')).includes(q);
+  const cs = state.customers;
+  return [
+    ...cs.filter((c) => has(c.id, c.label, c.summary)).map((c) => ({ c, ad: c.id, alt: `${c.systems.length} sistem` })),
+    ...cs.flatMap((c) => c.systems.filter((s) => has(s.name, s.client, !/^\d+$/.test(q) && hostOf(s.url), s.live && 'canlı')).map((s) => ({ c, sys: s.name, ad: `${s.name} ${s.client}`, alt: c.id }))),
+    ...cs.flatMap((c) => (state.apps[c.id] || []).filter((x) => has(x.klasor, x.baslik, x.bsp)).map((x) => ({ c, app: x.klasor, ad: x.klasor, alt: [c.id, x.baslik].filter(Boolean).join(' · ') }))),
+  ].slice(0, 30);
+}
+
 function renderNav() {
   const q = fold(state.query.trim());
-  const match = (c) => !q || fold(`${c.id} ${c.label} ${c.summary} ${c.systems.map((s) => s.name).join(' ')}`).includes(q);
-  const item = (c) => {
-    const a = aggregate(c);
-    const sub = c.kind === 'cloud' ? 'Public Cloud' : `${kindLabel(c)} · ${c.systems.length} sistem`;
-    return `
-      <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
-        <span class="nav-swatch">${esc(initials(c.id))}</span>
-        <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${c.problems.length ? '<span style="color:var(--bad)">Ayar hatası</span>' : esc(sub)}</div></span>
-        <span class="dot ${a.cls}" title="${esc(a.text)}"></span>
-      </button>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="--item-c:${esc(c.color)}">${c.systems.map((s) => {
+  $('#nav-foot').innerHTML = settingsNav();
+  state.hits = q ? search(q) : [];
+  if (q) {
+    state.hitAt = Math.min(state.hitAt, Math.max(0, state.hits.length - 1));
+    $('#nav').innerHTML = `<div class="nav-group"><span>${state.hits.length ? 'Sonuçlar' : 'Sonuç yok'}</span></div>
+      ${state.hits.map((h, i) => `<button class="nav-item cust ${i === state.hitAt ? 'hit' : ''}" data-hit="${i}" style="${tint(h.c)}"><span class="nav-swatch">${h.app ? ICON.folder : esc(initials(h.c.id))}</span>
+        <span class="nav-text"><div class="nav-title">${esc(h.ad)}</div><div class="nav-sub">${esc(h.alt)}</div></span></button>`).join('')}
+      ${state.hits.length ? '<p class="nav-hint">Enter sayfasını açar, Ctrl+Enter Claude\'u başlatır.</p>' : ''}`;
+    $('#nav .hit')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const item = (c) => `
+      <button class="nav-item cust ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="${tint(c)}">
+        <span class="nav-swatch">${esc(initials(c.id))}</span><span class="nav-text nav-title">${esc(c.id)}</span>
+        ${c.problems.length ? '<span class="dot bad" title="Ayar hatası"></span>' : ''}
+      </button>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="${tint(c)}">${c.systems.map((s) => {
         const x = systemState(c, s);
         return `<button class="nav-sys" data-view="${esc(c.id)}" data-sys="${esc(s.name)}" title="${esc(`${x.text} · ${hostOf(s.url)}`)}"><span class="dot ${x.cls}"></span><span>${esc(s.name)}</span><span class="mono">${esc(s.client)}</span></button>`;
       }).join('')}</div>` : ''}`;
-  };
-  const cust = state.customers.filter(match);
-  const first = q ? cust[0] : null; // aramada Enter bunu açar
   $('#nav').innerHTML = `
     <button class="nav-item ${state.view === 'home' ? 'active' : ''}" data-view="home">
-      <span class="nav-swatch home">${ICON.home}</span>
-      <span class="nav-text"><div class="nav-title">Genel bakış</div></span>
+      <span class="nav-icon">${ICON.home}</span><span class="nav-text nav-title">Çalışma</span>
     </button>
-    ${settingsNav()}
-    <div class="nav-group">${cust.length ? 'Müşteriler' : 'Sonuç yok'}</div>${cust.map(item).join('')}`;
-  state.firstHit = first?.id ?? null;
-  if (first) $(`#nav [data-view="${CSS.escape(first.id)}"]`).classList.add('hit');
+    <div class="nav-group"><span>Müşteriler</span><button class="ghost icon" data-add title="Sistem ekle (Ctrl+N)" aria-label="Sistem ekle">${ICON.plus}</button></div>${state.customers.map(item).join('')}`;
+}
+
+function openHit(h) {
+  if (!h) return;
+  const q = $('#q');
+  q.value = '';
+  state.query = '';
+  q.blur();
+  go(h.c.id, h.app ? 'uygulamalar' : 'sistemler');
+  if (h.sys) showCard(h.sys);
+}
+
+const showCard = (name) => $(`#main [data-card="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'start' });
+
+async function launch(c, act, app = null) {
+  try { toast(`${c.id}: ${await call('calistir', { id: c.id, islem: act, uygulama: app })}`); } catch {}
 }
 
 function renderFooter() {
-  $('#last-check').textContent = state.lastCheck
-    ? `Son kontrol ${state.lastCheck.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`
-    : 'Kontrol ediliyor…';
+  $('#btn-refresh').title = `Yenile (F5) · ${state.lastCheck
+    ? `son kontrol ${state.lastCheck.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`
+    : 'kontrol ediliyor…'}`;
 }
 
-// ---------- Genel bakış ----------
+// ---------- Çalışma (açılış) ----------
 
-/** Kullanıcının düzeltmesi gereken eksikler: [{ baslik, aciklama, buton }] */
+/** Kullanıcının düzeltmesi gereken eksikler: [{ tur, baslik, aciklama, buton }] */
 function todos() {
   const list = [];
-  const add = (baslik, aciklama, buton) => list.push({ baslik, aciklama, buton });
+  const add = (tur, baslik, aciklama, buton) => list.push({ tur, baslik, aciklama, buton });
   // Tek hamlede çok şey düzeltenler üstte.
   const down = state.customers.filter((c) => c.systems.some((s) => !s.live && state.statuses[c.id] && !state.statuses[c.id].systems[s.name]?.ok));
-  if (down.length) add('Porta ulaşılamıyor · VPN açık mı?', esc(down.map((c) => c.id).join(', ')), '<button class="btn small" data-retry>Yeniden dene</button>');
+  if (down.length) add(`${down.length} müşteriye ulaşılamıyor`, 'Porta ulaşılamıyor · VPN açık mı?', esc(down.map((c) => c.id).join(', ')), '<button class="btn small" data-retry>Yeniden dene</button>');
   if (state.settings && !state.settings.gelistirici && state.customers.some(isAdt)) {
-    add('Ayarlar', "Geliştirici adı boş; Claude request'e yazamaz", `<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
+    add('geliştirici adı boş', 'Ayarlar', "Geliştirici adı boş; Claude request'e yazamaz", `<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
   }
   for (const c of state.customers) {
-    for (const p of c.problems) add(esc(c.id), esc(p), `<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
+    for (const p of c.problems) add('ayar hatası', esc(c.id), esc(p), `<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
     for (const s of c.systems.filter(pwMissing)) {
       const pw = s.credTarget && !s.credSaved;
-      add(`${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? 'Şifre .env dosyasında açık metin olarak duruyor' : 'Şifre girilmemiş; bağlantı açılmaz',
+      add('şifre eksik', `${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? 'Şifre .env dosyasında açık metin olarak duruyor' : 'Şifre girilmemiş; bağlantı açılmaz',
         pw ? `<button class="btn small" data-cust="${esc(c.id)}" data-pw="${esc(s.name)}">Şifre gir</button>` : `<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
     }
   }
   return list;
 }
 
-const TODO_MAX = 5;
+/** Eksikler tek satırda; istenirse altında açılır. */
+function todoBar() {
+  const list = todos();
+  if (!list.length) return '';
+  const open = state.open.has('#yapilacak');
+  const n = (tur) => list.filter((t) => t.tur === tur).length;
+  const text = [...new Set(list.map((t) => t.tur))].map((t) => (/^(şifre|ayar)/.test(t) ? `${n(t)} ${t}` : t)).join(', ');
+  return `
+    <div class="todo"><span class="todo-icon">${ICON.warn}</span><span class="grow">${esc(text.charAt(0).toLocaleUpperCase('tr') + text.slice(1))}</span>
+      <button class="btn" data-more="#yapilacak" aria-expanded="${open}">${open ? 'Gizle' : 'Göster'}</button></div>
+    ${open ? `<div class="card"><div class="rows">${list.map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}</div></div>` : ''}`;
+}
+
+/** Müşteride son çalışma zamanı: Kokpit'ten açılış veya Claude kullanım kaydı, hangisi yeniyse. Bilinmiyorsa 0. */
+function lastOf(c) {
+  const rows = (state.usage || []).flatMap((t) => t.satirlar || []).filter((r) => r.yer === c.id);
+  return Math.max(state.last[c.id]?.zaman ?? 0, ...rows.map((r) => r.saatMs));
+}
+
+function dayText(ms) {
+  if (!ms) return '';
+  const day = (d) => new Date(d).setHours(0, 0, 0, 0);
+  const n = Math.round((day(Date.now()) - day(ms)) / 86400000);
+  if (n <= 0) return 'bugün';
+  if (n === 1) return 'dün';
+  if (n < 7) return `${n} gün önce`;
+  return n < 30 ? `${Math.floor(n / 7)} hafta önce` : `${Math.floor(n / 30)} ay önce`;
+}
+
+const openBtns = (c, app = '') => {
+  const ad = app || c.id;
+  const d = `data-cust="${esc(c.id)}" ${app ? `data-app="${esc(app)}"` : ''}`;
+  return `<button class="btn icon" ${d} data-act="claude" title="Claude ile aç" aria-label="${esc(ad)}: Claude ile aç">${ICON.term}</button>
+    <button class="btn icon" ${d} data-act="vscode" title="VS Code ile aç" aria-label="${esc(ad)}: VS Code ile aç" ${c.workspace ? '' : 'disabled'}>${ICON.code}</button>`;
+};
+
+const HERO_MAX = 3;
+
+/** En son çalışılan müşteri: rengi, sistemleri, uygulamaları ve başlatma butonları. */
+function resumeCard(c, when) {
+  const lastApp = state.last[c.id]?.uygulama;
+  const apps = needApps(c);
+  const top = (apps || []).toSorted((a, b) => (b.klasor === lastApp) - (a.klasor === lastApp)).slice(0, HERO_MAX);
+  const right = (s) => (s.live ? 'Onay ister' : pwMissing(s) ? 'Şifre eksik' : systemState(c, s).cls === 'off' ? 'Ulaşılamıyor' : s.readOnly ? 'Salt okunur' : 'Yazılabilir');
+  const more = (n, tab, ad) => (n > 0 ? `<button class="link" data-view="${esc(c.id)}" data-totab="${tab}">${n} ${ad} daha</button>` : '');
+  return `
+    <section class="resume" style="${tint(c)}">
+      <div class="resume-field">
+        <div><h1><button data-view="${esc(c.id)}" title="Müşteri sayfasını aç">${esc(c.id)}</button></h1><div>Son çalışma: ${when}</div></div>
+        <div class="resume-sys">${c.systems.slice(0, HERO_MAX + 1).map((s) => `<div>${sysTag(c, s)}<span>${right(s)}</span></div>`).join('')}${c.cloud ? `<div><b>ADT MCP</b><span>${esc(cloudState(c).text)}</span></div>` : ''}${more(c.systems.length - HERO_MAX - 1, 'sistemler', 'sistem')}</div>
+      </div>
+      <div class="resume-body">
+        <div class="resume-go"><button class="btn accent big" data-cust="${esc(c.id)}" data-act="claude">${ICON.term} Claude ile devam et</button>
+          <button class="btn big" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button></div>
+        <div class="list-head"><span>Uygulamalar</span>${more((apps?.length ?? 0) - HERO_MAX, 'uygulamalar', 'uygulama')}</div>
+        ${top.map((x) => `<div class="line"><span class="line-name">${esc(x.klasor)}</span><span class="grow">${esc(x.baslik)}</span>${openBtns(c, x.klasor)}</div>`).join('')}
+        ${apps && !apps.length ? `<div class="line"><span class="grow">Klasörde Fiori uygulaması yok.</span><button class="btn" data-view="${esc(c.id)}" data-totab="uygulamalar">Uygulama ekle</button></div>` : ''}
+      </div>
+    </section>`;
+}
+
+const RECENT_MAX = 5;
 
 function renderHome() {
   const cs = state.customers;
-  const n = cs.reduce((t, c) => t + c.systems.length, 0);
-  const todo = todos();
-  const all = state.open.has('#yapilacak');
-  const sys = (x, name, title, lock = false, client = '') => `<span class="cust-sys" title="${esc(title)}"><span class="dot ${x.cls}"></span>${esc(name)}${client ? ` <span class="mono">${esc(client)}</span>` : ''}${lock ? `<span class="lock" title="Salt okunur">${ICON.lock}</span>` : ''}</span>`;
-  const row = (c) => {
-    const a = aggregate(c);
-    return `
-      <div class="row cust" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
-        <button class="cust-open" data-view="${esc(c.id)}">
-          <span class="nav-swatch">${esc(initials(c.id))}</span>
-          <span class="cust-name"><span class="row-label">${esc(c.id)}</span><span class="row-desc ${a.cls === 'bad' ? 'bad-text' : a.cls === 'part' ? 'warn-text' : ''}">${esc(a.text)}</span></span>
-          <span class="cust-list">${c.systems.map((s) => { const x = systemState(c, s); return sys(x, s.name, `${x.text} · ${hostOf(s.url)}${s.readOnly ? ' · salt okunur' : ''}`, s.readOnly, s.client); }).join('')}${c.cloud ? sys(cloudState(c), 'ADT MCP', `${cloudState(c).text} · port ${c.cloud.port}`) : ''}</span>
-        </button>
-        <button class="btn small" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
-        <button class="btn small" data-cust="${esc(c.id)}" data-act="claude" title="Claude'u bu müşterinin klasöründe açar">${ICON.term} Claude</button>
-      </div>`;
-  };
-  const group = (title, l) => (l.length ? `<div class="section-title">${title}</div><div class="card"><div class="rows">${l.map(row).join('')}</div></div>` : '');
-
+  if (!cs.length) return '<div class="page"><div class="empty"><p>Henüz müşteri yok.</p><button class="btn accent" data-add>Sistem ekle</button></div></div>';
+  const order = cs.map((c) => [c, lastOf(c)]).sort((a, b) => b[1] - a[1] || byName(a[0].id, b[0].id));
+  const first = order[0][1] ? order.shift() : null; // hiç çalışılmamışsa öne çıkan müşteri yok
+  const all = !first || state.open.has('#musteriler');
+  const rows = (all ? order : order.slice(0, RECENT_MAX)).map(([c, t]) => `
+      <div class="line cust" style="${tint(c)}">
+        <button class="cust-open" data-view="${esc(c.id)}"><span class="nav-swatch">${esc(initials(c.id))}</span><span class="cust-name">${esc(c.id)}</span>
+          <span class="tags">${c.systems.map((s) => sysTag(c, s)).join('')}${c.cloud ? '<span class="tag"><b>Public Cloud</b></span>' : ''}</span><span class="when">${dayText(t)}</span></button>
+        ${openBtns(c)}</div>`).join('');
   return `
-    <div class="page">
-      <h1 class="page-title">Genel bakış</h1>
-      <p class="page-sub">${cs.length} müşteri klasörü · ${n} SAP bağlantısı</p>
-      ${todo.length ? `<div class="section-title">Yapılacaklar</div><div class="card"><div class="rows">
-        ${(all ? todo : todo.slice(0, TODO_MAX)).map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}
-        ${todo.length > TODO_MAX ? `<button class="row more" data-more="#yapilacak" aria-expanded="${all}"><span class="row-main row-desc">${all ? 'Daha az göster' : `${todo.length - TODO_MAX} eksik daha`}</span><span class="chev">${ICON.chev}</span></button>` : ''}
-      </div></div>` : ''}
-      ${group('Müşteriler', cs)}
-      ${cs.length ? '' : '<div class="empty">Henüz müşteri yok. <b>Sistem ekle</b> ile başlayın.</div>'}
+    <div class="page home">
+      ${first ? `<h2 class="home-title">Kaldığın yer</h2>${resumeCard(first[0], dayText(first[1]))}` : ''}
+      ${order.length ? `<div class="list-head"><h2 class="home-title">${first ? 'Diğer müşteriler' : 'Nerede çalışacaksın?'}</h2>${first && order.length > RECENT_MAX ? `<button class="link" data-more="#musteriler" aria-expanded="${all}">${all ? 'Daha az göster' : `Hepsini göster (${order.length})`}</button>` : ''}</div>${rows}` : ''}
+      ${todoBar()}
     </div>`;
 }
 
@@ -468,13 +571,13 @@ function settingsNav() {
   const s = state.settings;
   const off = s ? closedRules('').length : 0;
   const use = usageBrief();
-  const [sub, cls] = s && !s.gelistirici ? ['Geliştirici adı girilmemiş', 'part']
+  const [sub, cls] = s && !s.gelistirici ? ['Ad girilmemiş', 'part']
     : use.cls ? [use.text, use.cls]
     : off ? [`${off} kural kapalı`, 'part']
     : [use.text || s?.gelistirici || 'Kurallar ve kullanım', ''];
   return `
     <button class="nav-item ${SETTINGS_TABS.some(([v]) => v === state.view) ? 'active' : ''}" data-view="${SETTINGS}">
-      <span class="nav-swatch home">${ICON.gear}</span>
+      <span class="nav-icon">${ICON.gear}</span>
       <span class="nav-text"><div class="nav-title">Ayarlar</div><div class="nav-sub">${esc(sub)}</div></span>
       ${cls ? `<span class="dot ${cls}" title="${esc(sub)}"></span>` : ''}
     </button>`;
@@ -840,11 +943,8 @@ async function deletePassword(c, s) {
 // ---------- Fiori uygulamaları ----------
 
 function appList(c) {
-  const list = state.apps[c.id];
-  if (list === undefined) {
-    call('uygulamalar', { id: c.id }).catch(() => []).then((l) => { state.apps[c.id] = l; render(); });
-    return '<div class="empty">Yükleniyor…</div>';
-  }
+  const list = needApps(c);
+  if (!list) return '<div class="empty">Yükleniyor…</div>';
   const rows = list.map((a) => `
       <div class="row"><span class="row-icon">${ICON.folder}</span><div class="row-main">
         <div class="row-label">${esc(a.klasor)}</div>
@@ -1073,24 +1173,20 @@ function renderDetail(c) {
   }
 
   return `
-    <div class="page" style="--c:${esc(c.color)};--on-c:${readable(c.color)}">
-      <div class="hero">
-        <div class="hero-mark">${esc(initials(c.id))}</div>
-        <div class="hero-body">
-          <h1 class="page-title">${esc(c.id)}</h1>
-          ${c.summary ? `<div class="hero-summary">${esc(c.summary)}</div>` : ''}
-          <div class="badges">
-            <span class="badge">${kindLabel(c)}</span>
-            <span class="badge ${{ ok: 'ok', part: 'warn', bad: 'bad' }[a.cls] ?? ''}">${esc(a.text)}</span>
+    <div class="page" style="--c:${esc(field(c.color))};${tint(c)}">
+      <section class="resume head">
+        <div class="resume-field"><h1>${esc(c.id)}</h1><div>${esc(c.summary || kindLabel(c))}</div></div>
+        <div class="resume-body">
+          <div class="resume-go">
+            <button class="btn accent big" data-act="claude">${ICON.term} Claude ile aç</button>
+            <button class="btn big" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
+            <span class="grow"></span>
+            ${c.workspace ? '<button class="btn icon" data-color title="VS Code penceresinin ve bu müşterinin rengi" aria-label="Rengi değiştir"><span class="color-dot"></span></button>' : ''}
+            <button class="btn icon" data-act="klasor" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button>
           </div>
+          <div class="head-state"><span class="dot ${a.cls}"></span>${esc([c.summary && kindLabel(c), a.text].filter(Boolean).join(' · '))}</div>
         </div>
-        <div class="actions">
-          <button class="btn primary" data-act="vscode">${ICON.code} VS Code</button>
-          <button class="btn" data-act="claude">${ICON.term} Claude terminali</button>
-          ${c.workspace ? '<button class="btn" data-color title="VS Code penceresinin ve bu müşterinin rengi"><span class="color-dot"></span>Renk</button>' : ''}
-          <button class="btn" data-act="klasor" title="Klasörü Gezgin'de aç">${ICON.folder}</button>
-        </div>
-      </div>
+      </section>
       ${tabs}
       ${body}
     </div>`;
@@ -1290,11 +1386,26 @@ function colorDialog(c) {
 }
 
 /** Zemin rengine göre okunur yazı rengi (arka uçtaki text_color ile aynı). */
-function readable(hex) {
-  if (!/^#[0-9a-f]{6}/i.test(hex)) return '#ffffff';
+function luminance(hex) {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#1b1b1b' : '#ffffff';
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+
+function readable(hex) {
+  return /^#[0-9a-f]{6}/i.test(hex) && luminance(hex) > 0.179 ? '#1b1b1b' : '#ffffff';
+}
+
+/** Müşteri renginin alan olarak kullanılan hali: orta tonlar beyaz yazı okunana kadar koyulur, çok açık renkler (sarı, gri) kalır. */
+function field(hex) {
+  if (!/^#[0-9a-f]{6}/i.test(hex) || luminance(hex) > 0.5) return hex;
+  let k = 1;
+  const at = () => `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('')}`;
+  while (luminance(at()) > 0.179) k -= 0.04;
+  return at();
+}
+
+/** Müşterinin rengi ve üstündeki yazının rengi, `style` için. */
+const tint = (c) => { const f = field(c.color); return `--item-c:${esc(f)};--on-c:${readable(f)}`; };
 
 /** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
 async function addSystemDialog(target = null) {
@@ -1499,23 +1610,26 @@ function render() {
   }
 }
 
-function go(view) {
+function go(view, tab = 'sistemler') {
   state.view = view;
-  state.tab = 'sistemler';
+  state.tab = tab;
   state.editing = null;
   $('#main').scrollTop = 0;
   render();
+  if (view === 'home') loadLast();
   if (view === USAGE) loadUsage(usageStale());
   if (view === SETTINGS || view === RULES) loadSettings();
 }
 
 // ---------- Olaylar ----------
 
-$('#nav').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-view]');
+$('#sidebar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-view], [data-hit], [data-add]');
   if (!b) return;
+  if ('add' in b.dataset) return addSystemDialog();
+  if (b.dataset.hit) return openHit(state.hits[Number(b.dataset.hit)]);
   go(b.dataset.view);
-  if (b.dataset.sys) $(`#main [data-card="${CSS.escape(b.dataset.sys)}"]`)?.scrollIntoView({ block: 'start' });
+  if (b.dataset.sys) showCard(b.dataset.sys);
 });
 
 $('#main').addEventListener('click', async (e) => {
@@ -1523,7 +1637,8 @@ $('#main').addEventListener('click', async (e) => {
   if (!t) return;
   const c = state.customers.find((x) => x.id === (t.dataset.cust ?? state.view));
 
-  if (t.dataset.view) return go(t.dataset.view);
+  if (t.dataset.view) return go(t.dataset.view, t.dataset.totab);
+  if ('add' in t.dataset) return addSystemDialog();
   if ('theme' in t.dataset) {
     await call('tema_kaydet', { tema: t.dataset.theme }).catch(() => {});
     return loadSettings();
@@ -1554,7 +1669,7 @@ $('#main').addEventListener('click', async (e) => {
 
   if (t.dataset.act && c) {
     t.disabled = true;
-    try { toast(`${c.id}: ${await call('calistir', { id: c.id, islem: t.dataset.act, uygulama: t.dataset.app ?? null })}`); } catch {}
+    await launch(c, t.dataset.act, t.dataset.app);
     setTimeout(() => { t.disabled = false; }, 1200);
     return;
   }
@@ -1678,17 +1793,23 @@ $('#main').addEventListener('change', async (e) => {
   } catch {}
 });
 
-$('#q').addEventListener('input', (e) => { state.query = e.target.value; renderNav(); });
+$('#q').addEventListener('focus', () => state.customers.forEach(needApps)); // uygulamalar da aranabilsin
+$('#q').addEventListener('input', (e) => { state.query = e.target.value; state.hitAt = 0; renderNav(); });
 $('#q').addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== 'Escape') return;
-  const hit = e.key === 'Enter' ? state.firstHit : null;
-  if (e.key === 'Enter' && !hit) return;
-  e.target.value = '';
-  state.query = '';
-  if (hit) { go(hit); e.target.blur(); } else renderNav();
+  const n = state.hits.length;
+  if (e.key === 'Escape') { e.target.value = ''; state.query = ''; return renderNav(); }
+  if (!n) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    state.hitAt = (state.hitAt + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    return renderNav();
+  }
+  if (e.key !== 'Enter' || e.repeat) return;
+  const h = state.hits[state.hitAt];
+  openHit(h);
+  if (e.ctrlKey) launch(h.c, 'claude', h.app);
 });
 $('#btn-refresh').addEventListener('click', refresh);
-$('#btn-add').addEventListener('click', () => addSystemDialog());
 $('#btn-update').addEventListener('click', installUpdate);
 $('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
 
@@ -1724,6 +1845,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   checkUpdate();
   loadUsage();
   loadSettings();
+  loadLast();
   await loadCustomers();
   if (start) showCustomer(start);
   await checkAll(true);

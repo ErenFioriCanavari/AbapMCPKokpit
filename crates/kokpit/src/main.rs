@@ -10,6 +10,7 @@ mod kullanim;
 mod musteri;
 mod sapgui;
 mod sistem;
+mod son;
 mod uygulama;
 mod yedek;
 
@@ -93,7 +94,17 @@ fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<Str
             return Err(format!("{a} uygulaması bulunamadı; Yenile'ye basın."));
         }
     }
-    islem::run(&p.mcp, &c, &islem, uygulama.as_deref())
+    let mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref())?;
+    if islem != "klasor" {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let _ = son::record(&p.kokpit, &id, uygulama.as_deref(), ms); // kayıt yazılamasa da müşteri açıldı
+    }
+    Ok(mesaj)
+}
+
+#[tauri::command]
+fn son_calisma(p: State<'_, Paths>) -> std::collections::BTreeMap<String, son::Last> {
+    son::read(&p.kokpit)
 }
 
 #[tauri::command]
@@ -399,6 +410,7 @@ fn main() {
             musteriler,
             durum,
             calistir,
+            son_calisma,
             mcp_klasoru_ac,
             kurallar,
             sifre_kaydet,
