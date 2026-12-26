@@ -17,10 +17,10 @@ const state = {
   lastCheck: null,
   palette: [],
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
-  usageDays: 7,        // Kullanım sayfasındaki dönem: 1 | 7 | 30
+  usageDays: 7,        // Kullanım sekmesindeki dönem: 1 | 7 | 30
   usageBusy: false,
   settings: null,      // { gelistirici, katalog, rulesOff, customers, hata } ; yoksa okunuyor
-  ruleScope: '',       // Kurallar sayfasında seçili müşteri; boşsa tüm müşteriler
+  ruleScope: '',       // Kurallar sekmesinde seçili müşteri; boşsa tüm müşteriler
   ruleQuery: '',
   ruleOpen: new Map(), // kural grubu -> kullanıcının seçtiği açık/kapalı; yoksa kapalı kuralı olan grup açık gelir
   update: null,        // { surum, notlar } ; yeni sürüm varsa
@@ -35,7 +35,6 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 
 const ICON = {
-  gauge: '<svg viewBox="0 0 16 16"><path d="M3 12.5a6 6 0 1 1 10 0"/><line x1="8" y1="9.5" x2="10.8" y2="6"/></svg>',
   gear: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg>',
   rules: '<svg viewBox="0 0 16 16"><polyline points="2 4 3.2 5.2 5.5 2.8"/><polyline points="2 11 3.2 12.2 5.5 9.8"/><line x1="8" y1="4" x2="14" y2="4"/><line x1="8" y1="11" x2="14" y2="11"/></svg>',
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
@@ -250,7 +249,6 @@ function renderNav() {
       <span class="nav-swatch home">${ICON.home}</span>
       <span class="nav-text"><div class="nav-title">Genel bakış</div></span>
     </button>
-    ${usageNav()}
     ${settingsNav()}
     <div class="nav-group">${cust.length ? 'Müşteriler' : 'Sonuç yok'}</div>${cust.map(item).join('')}`;
   state.firstHit = first?.id ?? null;
@@ -356,17 +354,14 @@ const limitState = (l) => (l.yuzde >= 90 ? 'bad' : l.yuzde >= 75 ? 'warn' : 'ok'
 /** Araç için en az kalan sınır; kenar çubuğunda o görünür. */
 const tightest = (t) => t.limitler.filter((l) => !limitOld(l)).sort((a, b) => b.yuzde - a.yuzde)[0];
 
-function usageNav() {
+/** Kalan hakkın kısa özeti ve uyarı düzeyi: '' | 'part' | 'bad' */
+function usageBrief() {
   const known = (state.usage || []).map((t) => [t, tightest(t)]).filter(([, l]) => l);
-  const sub = known.map(([t, l]) => `${t.ad} %${limitLeft(l)} kaldı`).join(' · ') || 'Claude ve Codex';
   const worst = known.map(([, l]) => l).sort((a, b) => b.yuzde - a.yuzde)[0];
-  const cls = worst && { ok: '', warn: 'part', bad: 'bad' }[limitState(worst)];
-  return `
-    <button class="nav-item ${state.view === USAGE ? 'active' : ''}" data-view="${USAGE}">
-      <span class="nav-swatch home">${ICON.gauge}</span>
-      <span class="nav-text"><div class="nav-title">Kullanım</div><div class="nav-sub">${esc(sub)}</div></span>
-      ${cls ? `<span class="dot ${cls}" title="Kullanım hakkı azalıyor"></span>` : ''}
-    </button>`;
+  return {
+    text: known.map(([t, l]) => `${t.ad} %${limitLeft(l)} kaldı`).join(' · '),
+    cls: worst ? { ok: '', warn: 'part', bad: 'bad' }[limitState(worst)] : '',
+  };
 }
 
 function clock(ms) {
@@ -434,22 +429,19 @@ function usageTool(t) {
 
 function renderUsage() {
   const period = (d, label) => `<button class="btn ${state.usageDays === d ? 'accent' : ''}" data-days="${d}" aria-pressed="${state.usageDays === d}">${label}</button>`;
-  return `
-    <div class="page">
-      <h1 class="page-title">Kullanım</h1>
-      <p class="page-sub">Ne kadar hakkınız kaldı ve nerede harcandı.</p>
+  return settingsPage('Ne kadar hakkınız kaldı ve nerede harcandı.', `
       <div class="usage-bar">${period(1, 'Bugün')}${period(7, 'Son 7 gün')}${period(30, 'Son 30 gün')}<span class="grow"></span>
         <button class="btn" data-usage-refresh ${state.usageBusy ? 'disabled' : ''}>${state.usageBusy ? 'Okunuyor…' : 'Tazele'}</button></div>
       ${state.usage ? state.usage.map(usageTool).join('') : '<div class="empty">Kullanım kayıtları okunuyor…</div>'}
       <div class="usage-head"><h2>GitHub Copilot</h2><span class="grow">Kullanım bilgisini bilgisayara kaydetmez; GitHub hesabınızdan görülür.</span><button class="btn" data-usage-page="Copilot">Hesap sayfasını aç</button></div>
-      <p class="usage-note">Pay, token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>
-    </div>`;
+      <p class="usage-note">Pay, token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
 }
 
 // ---------- Ayarlar ve Kurallar (sap-adt sunucusu) ----------
 
 const SETTINGS = '#ayarlar';
 const RULES = '#kurallar';
+const SETTINGS_TABS = [[SETTINGS, 'Genel'], [RULES, 'Kurallar'], [USAGE, 'Kullanım']];
 const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules };
 
 const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
@@ -471,18 +463,31 @@ function ruleOn(id, scope) {
 
 const closedRules = (scope) => state.settings.katalog.rules.filter((r) => !ruleOn(r.id, scope));
 
+/** Kenar çubuğundaki tek madde; alt satırda önce ilgilenilmesi gereken görünür. */
 function settingsNav() {
   const s = state.settings;
   const off = s ? closedRules('').length : 0;
-  const item = (view, icon, title, sub, warn) => `
-    <button class="nav-item ${state.view === view ? 'active' : ''}" data-view="${view}">
-      <span class="nav-swatch home">${icon}</span>
-      <span class="nav-text"><div class="nav-title">${title}</div><div class="nav-sub">${esc(sub)}</div></span>
-      ${warn ? '<span class="dot part"></span>' : ''}
+  const use = usageBrief();
+  const [sub, cls] = s && !s.gelistirici ? ['Geliştirici adı girilmemiş', 'part']
+    : use.cls ? [use.text, use.cls]
+    : off ? [`${off} kural kapalı`, 'part']
+    : [use.text || s?.gelistirici || 'Kurallar ve kullanım', ''];
+  return `
+    <button class="nav-item ${SETTINGS_TABS.some(([v]) => v === state.view) ? 'active' : ''}" data-view="${SETTINGS}">
+      <span class="nav-swatch home">${ICON.gear}</span>
+      <span class="nav-text"><div class="nav-title">Ayarlar</div><div class="nav-sub">${esc(sub)}</div></span>
+      ${cls ? `<span class="dot ${cls}" title="${esc(sub)}"></span>` : ''}
     </button>`;
-  return item(RULES, ICON.rules, 'Kurallar', !s ? '…' : off ? `${off} kural kapalı` : 'Hepsi açık', off > 0)
-    + item(SETTINGS, ICON.gear, 'Ayarlar', !s ? '…' : s.gelistirici || 'Geliştirici adı girilmemiş', s && !s.gelistirici);
 }
+
+/** Ayarlar'ın ortak çerçevesi: başlık, sekmeler, açık sekmenin içeriği. */
+const settingsPage = (sub, body) => `
+    <div class="page" style="--c:var(--accent)">
+      <h1 class="page-title">Ayarlar</h1>
+      <div class="tabs">${SETTINGS_TABS.map(([v, ad]) => `<button class="tab ${state.view === v ? 'active' : ''}" data-view="${v}" ${state.view === v ? 'aria-current="page"' : ''}>${ad}</button>`).join('')}</div>
+      <p class="page-sub">${sub}</p>
+      ${body}
+    </div>`;
 
 const THEMES = [['', 'Windows ile aynı'], ['light', 'Açık'], ['dark', 'Koyu']];
 
@@ -490,11 +495,8 @@ const settingsError = () => (state.settings.hata ? `<div class="note warn" style
 
 function renderSettings() {
   const s = state.settings;
-  if (!s) return '<div class="page"><h1 class="page-title">Ayarlar</h1><div class="empty">Okunuyor…</div></div>';
-  return `
-    <div class="page">
-      <h1 class="page-title">Ayarlar</h1>
-      <p class="page-sub">Bu bilgisayardaki tüm müşteriler için geçerlidir.</p>
+  if (!s) return settingsPage('', '<div class="empty">Okunuyor…</div>');
+  return settingsPage('Bu bilgisayardaki tüm müşteriler için geçerlidir.', `
       ${settingsError()}
       <div class="card"><div class="row"><div class="row-main"><div class="row-label">Tema</div><div class="row-desc">Kokpit penceresinin görünümü.</div></div>
         <div class="actions">${THEMES.map(([v, ad]) => `<button class="btn ${s.tema === v ? 'accent' : ''}" data-theme="${v}" aria-pressed="${s.tema === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div></div>
@@ -505,13 +507,12 @@ function renderSettings() {
       <div class="rows"><div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
         <div class="row-label">Nerede kullanılır?</div>
         <div class="row-desc">Request açıklamasında <code>:${esc(s.gelistirici || 'ADINIZ')}:</code> aranır, revizyon notlarına bu ad yazılır. Ad boşken Claude request'e yazamaz; okuma ve $TMP çalışır.</div>
-      </div></div></div></div>
-    </div>`;
+      </div></div></div></div>`);
 }
 
 function renderRules() {
   const s = state.settings;
-  if (!s) return '<div class="page"><h1 class="page-title">Kurallar</h1><div class="empty">Okunuyor…</div></div>';
+  if (!s) return settingsPage('', '<div class="empty">Okunuyor…</div>');
   // Silinmiş müşteri seçili kalmasın.
   if (state.ruleScope && !state.customers.some((c) => c.id === state.ruleScope)) state.ruleScope = '';
   const scope = state.ruleScope;
@@ -552,10 +553,7 @@ function renderRules() {
   if (c && !isAdt(c)) note = `${esc(c.id)} hâlâ vsp ile bağlanıyor. Bu kurallar, müşteri sap-adt sunucusuna geçene kadar uygulanmaz.`;
   else if (!c && vsp.length) note = `Kurallar yalnızca sap-adt sunucusuyla bağlanan müşterilerde uygulanır. Şu müşterilerde etkisi yok: ${vsp.map((x) => esc(x.id)).join(', ')}.`;
 
-  return `
-    <div class="page">
-      <h1 class="page-title">Kurallar</h1>
-      <p class="page-sub">Claude'un SAP'de neyi yapıp yapamayacağı. Değişiklik sonraki işlemde, araç açan kurallar yeni Claude oturumunda geçerli olur.</p>
+  return settingsPage("Claude'un SAP'de neyi yapıp yapamayacağı. Değişiklik sonraki işlemde, araç açan kurallar yeni Claude oturumunda geçerli olur.", `
       ${settingsError()}
       ${note ? `<div class="note warn" style="margin-bottom:16px">${ICON.info}<div>${note}</div></div>` : ''}
       <div class="rule-bar">
@@ -566,8 +564,7 @@ function renderRules() {
       </div>
       ${!scope && special.length ? `<p class="usage-note">Farklı ayarı olan müşteriler: ${special.map(esc).join(', ')}.</p>` : ''}
       ${groups || '<div class="empty">Aramayla eşleşen kural yok.</div>'}
-      <p class="usage-note">Salt okunur bir sisteme, bütün kurallar kapatılsa da yazılmaz.</p>
-    </div>`;
+      <p class="usage-note">Salt okunur bir sisteme, bütün kurallar kapatılsa da yazılmaz.</p>`);
 }
 
 async function toggleRule(cb) {
@@ -630,7 +627,7 @@ function migrateDialog(c) {
     <form id="mg-form">
       <div class="dialog-body scroll">
         <h2>${esc(c.id)}: sap-adt sunucusuna geç</h2>
-        <p>Claude bu müşteriye vsp yerine sap-adt ile bağlanır. Kurallar sayfasındaki kurallar uygulanır, onay iş başında bir kez alınır ve sertifika her zaman doğrulanır. Eski SAP sürümleri (ECC) vsp'de kalmalıdır.</p>
+        <p>Claude bu müşteriye vsp yerine sap-adt ile bağlanır. Ayarlar'daki kurallar uygulanır, onay iş başında bir kez alınır ve sertifika her zaman doğrulanır. Eski SAP sürümleri (ECC) vsp'de kalmalıdır.</p>
         <label class="field"><span>Geliştirme sisteminin SID'si</span><div class="input"><input id="mg-sid" maxlength="3" placeholder="Örn. S4D" autocomplete="off" spellcheck="false"></div></label>
         ${c.systems.map((s) => `<label class="field"><span>${esc(s.name)} sertifika dosyası (isteğe bağlı, PEM)</span><div class="input"><input data-ca="${esc(s.name)}" placeholder="C:\\Sertifika\\sap.pem" autocomplete="off" spellcheck="false"></div></label>`).join('')}
         <p>Geri dönmek için Yedekler sayfasından eski <code>.mcp.json</code> geri yüklenir.</p>
@@ -1069,7 +1066,7 @@ function renderDetail(c) {
     if (c.systems.length && !c.cloud && !isAdt(c)) {
       body += `<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
         <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
-        <div class="row-desc">Kurallar sayfasındaki kurallar burada uygulanmaz. Uygulanması için sap-adt sunucusuna geçirin.</div></div>
+        <div class="row-desc">Ayarlar'daki kurallar burada uygulanmaz. Uygulanması için sap-adt sunucusuna geçirin.</div></div>
         <button class="btn small" data-migrate>sap-adt'ye geç</button></div></div>`;
     }
     body += `<div class="note" style="margin-top:16px">${ICON.info}<div>Paket ve salt okunur değişikliklerinden önce dosyanın yedeği <code class="mono">_kokpit\\yedek\\${esc(c.id)}</code> altına alınır. Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</div></div>`;

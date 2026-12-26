@@ -285,7 +285,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
         }
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
             for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
-                c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Kurallar sayfasındaki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
+                c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
             }
         }
     }

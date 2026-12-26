@@ -28,11 +28,11 @@ Satırdaki **VS Code** ve **Claude** butonları müşteri klasörünü açar ve 
 
 Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `CLAUDE.md`) içindeki uygulama tablosu yenilenir.
 
-## Kullanım sayfası
+## Ayarlar > Kullanım
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
-## Kurallar ve Ayarlar sayfaları
-Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sayfasında açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Ayarlar** sayfasındadır. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
+## Ayarlar > Genel ve Kurallar
+Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sekmesinde açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Genel** sekmesindedir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
 
 Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır. Bir müşteri, sayfasındaki **sap-adt'ye geç** butonuyla vsp'den geçirilir. Geçiş için [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
 
