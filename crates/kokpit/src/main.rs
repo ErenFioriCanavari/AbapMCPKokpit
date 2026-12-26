@@ -1,12 +1,17 @@
 // SAP Kokpit: MCP klasöründeki müşteri/SAP sistemlerini tek pencereden yönetir.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod baglanti;
+mod bildirim;
+mod cloud;
 mod dosya;
 mod duzenle;
+mod gecmis;
 mod guncelle;
 mod islem;
 mod kullanim;
 mod musteri;
+mod paylas;
 mod sapgui;
 mod sistem;
 mod yedek;
@@ -36,6 +41,14 @@ struct Ortam {
     /// Önerilen pencere renkleri.
     renk_musteri: Vec<&'static str>,
     renk_sirket: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Kullanim {
+    araclar: Vec<kullanim::Tool>,
+    aylar: Vec<gecmis::Month>,
+    /// Geçmiş kaydedilemediyse nedeni.
+    uyari: Option<String>,
 }
 
 fn arg_customer(args: &[String]) -> Option<String> {
@@ -74,6 +87,7 @@ fn ortam(p: State<'_, Paths>) -> Ortam {
 
 #[tauri::command]
 fn musteriler(p: State<'_, Paths>) -> Vec<musteri::Customer> {
+    musteri::expire_writes(&p.mcp, &p.kokpit);
     musteri::scan(&p.mcp)
 }
 
@@ -171,9 +185,50 @@ async fn kur(app: tauri::AppHandle, klasor: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn kullanim_oku(p: State<'_, Paths>) -> Result<Vec<kullanim::Tool>, String> {
+async fn kullanim_oku(p: State<'_, Paths>) -> Result<Kullanim, String> {
     let mcp = p.mcp.clone();
-    arka_planda(move || Ok(kullanim::read(&mcp))).await
+    arka_planda(move || {
+        let dir = gecmis::data_dir();
+        let araclar = kullanim::read(&mcp, &gecmis::load(&dir).map(|s| s.adlar).unwrap_or_default());
+        // Geçmiş yazılamazsa güncel kullanım yine gösterilir.
+        let (aylar, uyari) = match gecmis::update(&dir, &araclar) {
+            Ok(a) => (a, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        Ok(Kullanim { araclar, aylar, uyari })
+    })
+    .await
+}
+
+/// Aylık kullanım raporunu İndirilenler klasörüne yazar ve Gezgin'de gösterir.
+#[tauri::command]
+fn kullanim_raporu(ay: String) -> Result<String, String> {
+    let path = gecmis::report(&gecmis::data_dir(), &ay, &indirilenler())?;
+    goster(&path);
+    Ok(path.file_name().unwrap_or_default().to_string_lossy().to_string())
+}
+
+fn indirilenler() -> PathBuf {
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+    let d = home.join("Downloads");
+    if d.is_dir() { d } else { home }
+}
+
+/// Dosyayı Gezgin'de seçili gösterir.
+fn goster(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+#[tauri::command]
+async fn bildir(baslik: String, metin: String) -> Result<(), String> {
+    arka_planda(move || bildirim::show(&baslik, &metin)).await
+}
+
+/// Süresi dolan yazma izinlerini kapatır; kapatılan müşterileri döner.
+#[tauri::command]
+fn yazma_suresi(p: State<'_, Paths>) -> Vec<String> {
+    musteri::expire_writes(&p.mcp, &p.kokpit)
 }
 
 #[tauri::command]
@@ -222,13 +277,82 @@ fn kasa_kayitlari() -> Vec<String> {
 #[tauri::command]
 async fn musteri_duzenle(p: State<'_, Paths>, id: String, bilgi: duzenle::EditCustomer) -> Result<duzenle::Done, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || duzenle::update_customer(&mcp, &kokpit, &id, &bilgi, &kasa_kayitlari(), kasa::rename)).await
+    arka_planda(move || {
+        let mut done = duzenle::update_customer(&mcp, &kokpit, &id, &bilgi, &kasa_kayitlari(), kasa::rename)?;
+        if done.id != id {
+            if let Err(e) = gecmis::rename(&gecmis::data_dir(), &id, &done.id) {
+                done.uyari = Some([done.uyari.unwrap_or_default(), e].join(" ").trim().to_string());
+            }
+        }
+        Ok(done)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn musteri_sil(p: State<'_, Paths>, id: String) -> Result<duzenle::Done, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || duzenle::delete_customer(&mcp, &kokpit, &id, &kasa_kayitlari(), duzenle::recycle, kasa::delete)).await
+}
+
+#[tauri::command]
+async fn baglanti_dene(p: State<'_, Paths>, id: String, sistem: String) -> Result<baglanti::Outcome, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || baglanti::test(&musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?)).await
+}
+
+#[tauri::command]
+fn cloud_duzenle(p: State<'_, Paths>, id: String, bilgi: cloud::EditCloud) -> Result<(), String> {
+    cloud::update(&p.mcp, &p.kokpit, &id, &bilgi)
+}
+
+#[tauri::command]
+async fn cloud_yeniden_baslat(p: State<'_, Paths>, id: String) -> Result<(), String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || cloud::restart(&mcp, &id, std::time::Duration::from_secs(4))).await
+}
+
+#[tauri::command]
+fn cloud_denetle(p: State<'_, Paths>, id: String) -> Result<Vec<String>, String> {
+    cloud::check(&p.mcp, &id)
+}
+
+#[tauri::command]
+fn kural_kaydet(p: State<'_, Paths>, id: String, eski: String, yeni: String) -> Result<(), String> {
+    musteri::save_rules(&p.mcp, &p.kokpit, &id, &eski, &yeni)
+}
+
+/// Müşterinin ayarlarını (kullanıcı ve şifre olmadan) İndirilenler klasörüne yazar.
+#[tauri::command]
+fn musteri_aktar(p: State<'_, Paths>, id: String) -> Result<String, String> {
+    let text = paylas::export(&p.mcp, &id)?;
+    let path = indirilenler().join(format!("{id}.kokpit.json"));
+    dosya::write_safe(&path, &text).map_err(|e| format!("Dosya yazılamadı: {e}"))?;
+    goster(&path);
+    Ok(path.file_name().unwrap_or_default().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn aktarim_ozeti(metin: String) -> Result<paylas::Preview, String> {
+    paylas::preview(&metin)
+}
+
+#[tauri::command]
+async fn musteri_al(p: State<'_, Paths>, metin: String, kullanici: String) -> Result<String, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || paylas::import(&mcp, &kokpit, &metin, &kullanici)).await
+}
+
+#[tauri::command]
+async fn vsp_durumu(p: State<'_, Paths>) -> Result<guncelle::VspState, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || Ok(guncelle::vsp_state(&mcp))).await
+}
+
+#[tauri::command]
+async fn vsp_guncelle(p: State<'_, Paths>) -> Result<Vec<String>, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || guncelle::update_vsp(&mcp)).await
 }
 
 #[tauri::command]
@@ -264,8 +388,8 @@ fn paketleri_kaydet(p: State<'_, Paths>, id: String, sistem: String, paketler: V
 }
 
 #[tauri::command]
-fn salt_okunur(p: State<'_, Paths>, id: String, sistem: String, deger: bool) -> Result<(), String> {
-    musteri::set_read_only(&p.mcp, &p.kokpit, &id, &sistem, deger)
+fn salt_okunur(p: State<'_, Paths>, id: String, sistem: String, deger: bool, saat: Option<u32>) -> Result<(), String> {
+    musteri::set_read_only(&p.mcp, &p.kokpit, &id, &sistem, deger, saat)
 }
 
 fn main() {
@@ -294,6 +418,9 @@ fn main() {
             kullanim_oku,
             kullanim_tazele,
             kullanim_sayfasi,
+            kullanim_raporu,
+            bildir,
+            yazma_suresi,
             musteriler,
             durum,
             calistir,
@@ -307,6 +434,16 @@ fn main() {
             sistem_ekle,
             client_degistir,
             sistem_duzenle,
+            baglanti_dene,
+            cloud_duzenle,
+            cloud_yeniden_baslat,
+            cloud_denetle,
+            kural_kaydet,
+            musteri_aktar,
+            aktarim_ozeti,
+            musteri_al,
+            vsp_durumu,
+            vsp_guncelle,
             sistem_sil,
             musteri_duzenle,
             musteri_sil,

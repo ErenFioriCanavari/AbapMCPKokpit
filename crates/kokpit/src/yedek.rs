@@ -63,7 +63,7 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
         if !dosya::parse_jsonc(&text).is_some_and(|v| v["folders"].is_array()) {
             return Err("Yedek geçerli bir workspace dosyası değil; geri yüklenemez.".into());
         }
-    } else if dosya::read_env(&path).has_plain_password {
+    } else if b.file == ".env" && dosya::read_env(&path).has_plain_password {
         return Err("Yedekte açık şifre var; geri yüklenemez.".into());
     }
     Ok(Source { text, file: b.file, target })

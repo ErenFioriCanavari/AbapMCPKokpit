@@ -1,6 +1,7 @@
 ﻿# Yeni sürümü yayına hazırlar: derler, imzalar ve GitHub'a yüklenecek dosyaları tek klasöre koyar.
 # Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
-# Hiçbir şeyi kendisi yayınlamaz; sonda GitHub sayfasını ve dosya klasörünü açar.
+# Hiçbir şeyi kendisi yayınlamaz. GitHub CLI (gh) kurulu ve giriş yapılmışsa dosyaları taslak sürüme yükler;
+# değilse GitHub sayfasını ve dosya klasörünü açar.
 # -YalnizAnahtar: derlemeden, yalnızca imza anahtarını oluşturur (ilk kurulum).
 param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma)
 
@@ -83,6 +84,20 @@ try {
 
 Write-Host "`nHazır: $cikti" -ForegroundColor Green
 Write-Host "1. Değişiklikleri commit'leyip GitHub'a gönderin."
+if (-not $SayfaAcma -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+    $notDosya = Join-Path $env:TEMP "kokpit-not-$Surum.txt"
+    [IO.File]::WriteAllText($notDosya, $Not, $utf8)
+    $yuklenecek = 'Kokpit.exe', 'vsp-baslat.exe', 'surum.json', 'surum.json.imza' | ForEach-Object { Join-Path $cikti $_ }
+    gh release create "v$Surum" @yuklenecek --repo ($depo -replace '^https://github.com/', '') --target main --title $Surum --notes-file $notDosya --draft
+    $yuklendi = $LASTEXITCODE -eq 0
+    Remove-Item $notDosya
+    if ($yuklendi) {
+        Write-Host "2. Taslak hazır ve dosyalar yüklendi. Açılan sayfada v$Surum taslağını açıp 'Publish release' deyin."
+        Start-Process "$depo/releases"
+        return
+    }
+    Write-Host 'gh ile yüklenemedi; elle yükleyin.' -ForegroundColor Yellow
+}
 Write-Host "2. Açılan sayfaya klasördeki 4 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
 if (-not $SayfaAcma) {
     Start-Process "$depo/releases/new?tag=v$Surum&title=$Surum&body=$([Uri]::EscapeDataString($Not))"

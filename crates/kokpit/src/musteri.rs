@@ -22,6 +22,8 @@ pub struct Customer {
     pub workspace: String,
     pub systems: Vec<System>,
     pub cloud: Option<Cloud>,
+    /// Süreli yazma izninin bitişi (Unix ms). Dolmuşsa veya süresizse yok.
+    pub yazma_bitis: Option<i64>,
     /// Kullanıcıya gösterilecek ayar hataları (bozuk JSON, eksik dosya...).
     pub problems: Vec<String>,
 }
@@ -193,6 +195,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
         workspace: ws_path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         systems: vec![],
         cloud: None,
+        yazma_bitis: None,
         problems,
     };
 
@@ -224,6 +227,11 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
             c.kind = "onprem".into();
         }
         let env = dosya::read_env(&dir.join(".env"));
+        let until = write_until(&env);
+        let expired = until.is_some_and(|t| t <= now_secs());
+        if !expired && !env.get("SAP_READ_ONLY").is_some_and(dosya::is_true) {
+            c.yazma_bitis = until.map(|t| t * 1000);
+        }
         if let Some(servers) = mcp["mcpServers"].as_object() {
             for (sname, srv) in servers {
                 let command = srv["command"].as_str().unwrap_or("");
@@ -255,7 +263,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     sid: arg_value(&args, "--expect").and_then(|e| e.split(['.', '/']).next().map(String::from)).unwrap_or_default(),
                     user,
                     user_locked: user_flag.is_some(),
-                    read_only: flag_ro || env_on("SAP_READ_ONLY"),
+                    read_only: flag_ro || expired || env_on("SAP_READ_ONLY"),
                     read_only_source: if flag_ro { "flag".into() } else { "env".into() },
                     insecure: has_flag("--insecure") || env_on("SAP_INSECURE"),
                     transportable: has_flag("--allow-transportable-edits") || env_on("SAP_ALLOW_TRANSPORTABLE_EDITS"),
@@ -333,8 +341,42 @@ pub fn set_packages(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, p
     Ok(pk)
 }
 
+/// .env'de süreli yazma izninin bitişi (Unix saniye). vsp-baslat da okur: süre dolunca bağlantıyı kapatır.
+const WRITE_UNTIL: &str = "KOKPIT_YAZMA_BITIS";
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Okunamayan değer süresi dolmuş sayılır: izin yanlışlıkla açık kalmasın.
+fn write_until(env: &dosya::EnvFile) -> Option<i64> {
+    env.get(WRITE_UNTIL).map(str::trim).filter(|v| !v.is_empty()).map(|v| v.parse().unwrap_or(0))
+}
+
+/// Süresi dolan yazma izinlerini kapatır ve kapatılan müşterileri döner.
+pub fn expire_writes(mcp_dir: &Path, kokpit_dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(mcp_dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string());
+    names.filter(|n| is_customer_name(n)).filter(|id| {
+        let file = mcp_dir.join(id).join(".env");
+        let env = dosya::read_env(&file);
+        if !write_until(&env).is_some_and(|t| t <= now_secs()) {
+            return false;
+        }
+        if !env.has_plain_password {
+            let _ = dosya::backup(kokpit_dir, id, &file);
+        }
+        let was_open = !env.get("SAP_READ_ONLY").is_some_and(dosya::is_true);
+        // Önce izin kapanır, sonra süre silinir: arada kalırsa süresi dolmuş kaydı yine kapalı sayılır.
+        dosya::set_env_value(&file, "SAP_READ_ONLY", "true").and_then(|_| dosya::set_env_value(&file, WRITE_UNTIL, "")).is_ok() && was_open
+    }).collect()
+}
+
 /// .env'deki SAP_READ_ONLY değerini değiştirir (önce yedek alır). --read-only bayraklı sunucular kilitlidir.
-pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, value: bool) -> Result<(), String> {
+/// `hours`: yazma izni açılırken süresi; yoksa siz kapatana kadar açık kalır.
+pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, value: bool, hours: Option<u32>) -> Result<(), String> {
+    if hours.is_some_and(|h| h == 0 || h > 24) {
+        return Err("Süre 1 ile 24 saat arasında olmalı.".into());
+    }
     let c = find(mcp_dir, id)?;
     let s = find_system(&c, system)?;
     if s.read_only_source != "env" {
@@ -346,11 +388,42 @@ pub fn set_read_only(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
         return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
     }
     dosya::backup(kokpit_dir, id, &file)?;
-    dosya::set_env_value(&file, "SAP_READ_ONLY", if value { "true" } else { "false" })
+    let until = hours.filter(|_| !value).map(|h| (now_secs() + i64::from(h) * 3600).to_string()).unwrap_or_default();
+    if value {
+        dosya::set_env_value(&file, "SAP_READ_ONLY", "true")?;
+    }
+    // Süre, izinden önce yazılır: izin süresiz açık kalmasın.
+    if !until.is_empty() || dosya::read_env(&file).get(WRITE_UNTIL).is_some() {
+        dosya::set_env_value(&file, WRITE_UNTIL, &until)?;
+    }
+    if !value {
+        dosya::set_env_value(&file, "SAP_READ_ONLY", "false")?;
+    }
+    Ok(())
+}
+
+/// CLAUDE.md'yi kaydeder (önce yedek alır). `old`: düzenlemeye başlanan metin; dosya bu sırada değiştiyse yazılmaz.
+pub fn save_rules(mcp_dir: &Path, kokpit_dir: &Path, id: &str, old: &str, new: &str) -> Result<(), String> {
+    find(mcp_dir, id)?;
+    let path = mcp_dir.join(id).join("CLAUDE.md");
+    let now = dosya::read_text(&path).ok_or("CLAUDE.md okunamadı.")?;
+    let plain = |s: &str| s.replace("\r\n", "\n");
+    if plain(&now) != plain(old) {
+        return Err("CLAUDE.md bu sırada başka bir yerde değişti. Metninizi kopyalayın, vazgeçip yeniden açın.".into());
+    }
+    if new.trim().is_empty() {
+        return Err("Kurallar boş olamaz.".into());
+    }
+    let text = if now.contains("\r\n") { plain(new).replace('\n', "\r\n") } else { plain(new) };
+    if text == now {
+        return Ok(());
+    }
+    dosya::backup(kokpit_dir, id, &path)?;
+    dosya::write_safe(&path, &text).map_err(|e| format!("CLAUDE.md yazılamadı: {e}"))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::dosya::tests::Gecici;
 
@@ -373,6 +446,26 @@ mod tests {
             plain_password: false,
             launcher: "exe".into(),
         }
+    }
+
+    pub(crate) fn baglanti(url: &str, client: &str, target: &str) -> System {
+        System { url: url.into(), client: client.into(), cred_target: Some(target.into()), ..system("", false) }
+    }
+
+    #[test]
+    fn kurallar_kaydedilir() {
+        let d = Gecici::new("kural");
+        kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a"));
+        let (k, f) = (d.0.join("_kokpit"), d.0.join("A").join("CLAUDE.md"));
+        fs::write(&f, "a\r\nb\r\n").unwrap();
+        save_rules(&d.0, &k, "A", "a\nb\n", "a\nc\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "a\r\nc\r\n");
+        assert!(save_rules(&d.0, &k, "A", "a\nb\n", "x").unwrap_err().contains("başka bir yerde"));
+        assert!(save_rules(&d.0, &k, "A", "a\nc\n", " ").is_err());
+        let b = dosya::backups(&k.join("yedek").join("A"));
+        assert_eq!((b.len(), b[0].file.as_str()), (1, "CLAUDE.md"));
+        crate::yedek::restore(&d.0, &k, "A", &b[0].name).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "a\r\nb\r\n");
     }
 
     /// Geçici MCP klasöründe bir müşteri oluşturur; None verilen dosya yazılmaz.
@@ -434,12 +527,39 @@ mod tests {
         kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a\nSAP_READ_ONLY=false\n"));
         let k = d.0.join("_kokpit");
         set_packages(&d.0, &k, "A", "Dev", &["zmm".into()]).unwrap();
-        set_read_only(&d.0, &k, "A", "Dev", true).unwrap();
-        assert!(set_read_only(&d.0, &k, "A", "Prod", false).is_err());
+        set_read_only(&d.0, &k, "A", "Dev", true, None).unwrap();
+        assert!(set_read_only(&d.0, &k, "A", "Prod", false, None).is_err());
         let c = find(&d.0, "A").unwrap();
         assert_eq!(c.systems[0].packages, ["ZMM"]);
         assert!(c.systems.iter().all(|s| s.read_only));
         assert_eq!(fs::read_dir(k.join("yedek").join("A")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn yazma_izni_suresi_dolunca_kapanir() {
+        let d = Gecici::new("sure");
+        kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a\nSAP_READ_ONLY=true\n"));
+        let k = d.0.join("_kokpit");
+        assert!(set_read_only(&d.0, &k, "A", "Dev", false, Some(0)).is_err() && set_read_only(&d.0, &k, "A", "Dev", false, Some(25)).is_err());
+        set_read_only(&d.0, &k, "A", "Dev", false, Some(2)).unwrap();
+        let c = find(&d.0, "A").unwrap();
+        let left = c.yazma_bitis.unwrap() / 1000 - now_secs();
+        assert!((7190..=7200).contains(&left) && !c.systems[0].read_only);
+        assert!(expire_writes(&d.0, &k).is_empty());
+
+        // Süre dolunca Kokpit kapatmadan önce bile salt okunur görünür; bozuk süre de dolmuş sayılır.
+        let env = d.0.join("A").join(".env");
+        for t in ["1000", "bozuk"] {
+            fs::write(&env, format!("SAP_URL=https://a\nSAP_READ_ONLY=false\nKOKPIT_YAZMA_BITIS={t}\n")).unwrap();
+            assert!(find(&d.0, "A").unwrap().systems[0].read_only);
+            assert_eq!(expire_writes(&d.0, &k), ["A"]);
+            let t = fs::read_to_string(&env).unwrap();
+            assert!(t.contains("SAP_READ_ONLY=true\nKOKPIT_YAZMA_BITIS=\n"), "{t}");
+            assert!(expire_writes(&d.0, &k).is_empty());
+        }
+        // Süresiz izin.
+        set_read_only(&d.0, &k, "A", "Dev", false, None).unwrap();
+        assert!(find(&d.0, "A").unwrap().yazma_bitis.is_none() && expire_writes(&d.0, &k).is_empty());
     }
 
     #[test]
@@ -448,7 +568,7 @@ mod tests {
         kur(&d, "A", Some(WS), Some(MCP), Some("SAP_URL=https://a\nSAP_PASSWORD=x\n"));
         let k = d.0.join("_kokpit");
         for s in ["Dev", "Url"] {
-            assert!(set_read_only(&d.0, &k, "A", s, true).is_err());
+            assert!(set_read_only(&d.0, &k, "A", s, true, None).is_err());
         }
         assert!(!k.exists());
     }
