@@ -87,6 +87,7 @@ pub fn systems(dir: &Path, customer: &str, vault: &HashMap<String, String>, prob
             cred_target: Some(target),
             plain_password: false,
             launcher: LAUNCHER.into(),
+            live: false,
             ca_file: ca,
         }
     }).collect()
@@ -226,10 +227,15 @@ pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: 
     let mut name = String::new();
     edit(mcp_dir, kokpit_dir, id, |c| {
         let systems = c["systems"].as_object_mut().ok_or("config.json içinde sistem yok.")?;
+        let taken = |n: &str| systems.keys().any(|k| env_name(k) == env_name(n));
         name = format!("SAP-{role}");
+        if taken(&name) {
+            name = format!("SAP-{role}-{client}");
+        }
+        let base = name.clone();
         let mut n = 2;
-        while systems.keys().any(|k| env_name(k) == env_name(&name)) {
-            name = format!("SAP-{role}-{n}");
+        while taken(&name) {
+            name = format!("{base}-{n}");
             n += 1;
         }
         systems.insert(name.clone(), system_entry(&name, url, client, user, "", true));
@@ -259,12 +265,6 @@ pub struct Migration {
     /// Sistem adı -> sertifika dosyası (boş olabilir).
     #[serde(default)]
     pub sertifikalar: HashMap<String, String>,
-}
-
-/// Adından canlı sistem olduğu anlaşılan bağlantı.
-fn is_prod(name: &str) -> bool {
-    let n = name.to_lowercase();
-    ["prod", "prd", "canli", "canlı"].iter().any(|x| n.contains(x))
 }
 
 fn agents_section(main: &System, sid: &str) -> String {
@@ -399,7 +399,7 @@ fn plan(c: &Customer, req: &Migration) -> Result<Plan, String> {
         return Err("Geliştirme sisteminin SID'si üç karakter olmalı (ör. S4D).".into());
     }
     // Canlı sistemler sunucunun kapsamı dışında. Salt okunuru kilitliyse vsp'de kalabilir, değilse kurallar vsp üzerinden aşılabilirdi.
-    let (prod, moved): (Vec<System>, Vec<System>) = c.systems.iter().cloned().partition(|s| is_prod(&s.name));
+    let (prod, moved): (Vec<System>, Vec<System>) = c.systems.iter().cloned().partition(|s| s.live);
     let mut notes = vec![];
     for s in &prod {
         if s.read_only_source != "flag" {
@@ -555,8 +555,8 @@ mod tests {
         assert!(ag.contains("| Client / dil | 110 / TR |") && ag.contains("| ADT URL | https://d2:44300 |") && !ag.contains("210"));
 
         assert!(add_system(&d.0, &k, "A", "Prod", "https://p", "300", "U").is_err());
-        assert_eq!(add_system(&d.0, &k, "A", "Test", "https://t2:44300", "300", "U").unwrap(), "SAP-Test-2");
-        assert_eq!(oku(config_path(&a))["systems"]["SAP-Test-2"]["readOnly"], true);
+        assert_eq!(add_system(&d.0, &k, "A", "Test", "https://t2:44300", "300", "U").unwrap(), "SAP-Test-300");
+        assert_eq!(oku(config_path(&a))["systems"]["SAP-Test-300"]["readOnly"], true);
     }
 
     #[test]

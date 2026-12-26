@@ -6,6 +6,7 @@
 //!
 //! Şifre yalnızca vsp sürecinin ortam değişkenine (SAP_PASSWORD) verilir, diske yazılmaz.
 //! vsp'nin --credential-cmd seçeneği yalnızca SAML girişinde çalıştığı için bu başlatıcı var.
+//! Canlı sistemde bağlanmadan önce bilgisayar başındaki kişiye bir pencereyle sorulur; onay saklanmaz.
 //! MCP istemcisi bu süreci kapattığında vsp de kapanır (Windows job object).
 
 use std::os::windows::io::AsRawHandle;
@@ -19,6 +20,34 @@ fn fail(msg: &str) -> ! {
     eprintln!("[SAP Kokpit] {msg}");
     exit(1);
 }
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxTimeoutW(owner: *mut core::ffi::c_void, text: *const u16, caption: *const u16, kind: u32, lang: u16, ms: u32) -> i32;
+}
+
+/// MCP istemcileri sunucunun açılmasını yaklaşık 30 saniye bekler; pencere ondan önce kapanır.
+const ASK_MS: u32 = 25_000;
+
+/// Canlı sisteme bağlanma onayı. Yalnızca "Evet" onaydır; yanıt gelmezse veya pencere açılamazsa bağlanılmaz.
+fn ask_live(customer: &str, server: &str) -> bool {
+    const YES_NO: u32 = 0x4;
+    const WARNING: u32 = 0x30;
+    const DEFAULT_NO: u32 = 0x100;
+    const FOREGROUND_TOPMOST: u32 = 0x1_0000 | 0x4_0000;
+    const ID_YES: i32 = 6;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let text = wide(&format!(
+        "{customer} · {server}\n\nBu CANLI bir SAP sistemi. Claude bağlanmak istiyor.\n\nBu oturum için bağlantıya izin veriyor musunuz?\n\n{} saniye içinde yanıt verilmezse bağlanılmaz.",
+        ASK_MS / 1000
+    ));
+    let caption = wide("SAP Kokpit: canlı sistem onayı");
+    unsafe {
+        MessageBoxTimeoutW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), YES_NO | WARNING | DEFAULT_NO | FOREGROUND_TOPMOST, 0, ASK_MS) == ID_YES
+    }
+}
+
+const REFUSED: &str = "canlı sisteme bağlantı onaylanmadı. Kullanıcı istemeden yeniden denemeyin.";
 
 /// .env metnindeki değer (tırnaksız, sondaki açıklama atılmış). Anahtar yoksa ya da boşsa `None`.
 fn env_value<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -67,6 +96,7 @@ fn adt_secrets(
     config: &serde_json::Value,
     customer: &str,
     read: impl Fn(&str) -> Option<kasa::Credential>,
+    approve: impl Fn(&str) -> bool,
 ) -> (Vec<(String, Option<String>)>, Vec<String>) {
     let (mut env, mut notes) = (vec![], vec![]);
     for (name, s) in config["systems"].as_object().into_iter().flatten() {
@@ -83,6 +113,7 @@ fn adt_secrets(
             Some(c) if !c.user.eq_ignore_ascii_case(s["user"].as_str().unwrap_or("")) => {
                 Err(format!("{name}: kasadaki kullanıcı config.json'dakiyle aynı değil. SAP Kokpit'te şifreyi yeniden girin."))
             }
+            Some(_) if kasa::is_live_system(customer, name) && !approve(name) => Err(format!("{name}: {REFUSED}")),
             Some(c) => Ok(c.password),
         };
         match secret {
@@ -105,7 +136,7 @@ fn adt_command(mut args: impl Iterator<Item = String>) -> Command {
     let text = std::fs::read_to_string(&config).unwrap_or_else(|e| fail(&format!("{config} okunamadı: {e}")));
     let json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .unwrap_or_else(|e| fail(&format!("{config} geçerli JSON değil: {e}")));
-    let (env, notes) = adt_secrets(&json, &customer, kasa::read);
+    let (env, notes) = adt_secrets(&json, &customer, kasa::read, |s| ask_live(&customer, s));
     for n in notes {
         eprintln!("sap-adt: {n}");
     }
@@ -157,6 +188,10 @@ fn main() {
     };
     if cred.user.is_empty() || cred.password.is_empty() {
         fail(&format!("Kasadaki kayıtta kullanıcı veya şifre boş: {target}"));
+    }
+    let (customer, server) = target[kasa::PREFIX.len()..].split_once(':').unwrap_or(("", &target));
+    if kasa::is_live_system(customer, server) && !ask_live(customer, server) {
+        fail(&format!("{customer} · {server}: {REFUSED}"));
     }
 
     // Ortam değişkenleri .env dosyasından önceliklidir; komut satırındaki --user ise her ikisinden de.
@@ -214,12 +249,25 @@ mod tests {
         }});
         let (env, notes) = adt_secrets(&config, "A", |t| {
             (t != "SAP-Kokpit:A:Yok").then(|| kasa::Credential { user: "ali".into(), password: "p".into() })
-        });
+        }, |_| panic!("canlı olmayan sistem için sorulmaz"));
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_deref());
         assert_eq!(get("SAP_DEV_PASSWORD"), Some(Some("p")));
         assert_eq!(get("SAP_TEST_PASSWORD"), Some(None));
         assert_eq!(get("SAP_YOK_PASSWORD"), Some(None));
         assert_eq!((get("PATH"), env.len(), notes.len()), (None, 3, 4));
         assert!(notes.iter().all(|n| !n.contains("gizli")));
+    }
+
+    #[test]
+    fn canli_sisteme_onaysiz_sifre_verilmez() {
+        let config = serde_json::json!({ "systems": {
+            "SAP-Dev": { "user": "A", "password": "env:SAP_D" }, "Asıl CANLI": { "user": "A", "password": "env:SAP_C" }
+        }});
+        let cred = |_: &str| Some(kasa::Credential { user: "A".into(), password: "p".into() });
+        for onay in [false, true] {
+            let (env, notes) = adt_secrets(&config, "A", cred, |s| { assert_eq!(s, "Asıl CANLI"); onay });
+            let get = |k: &str| env.iter().find(|(n, _)| n == k).unwrap().1.is_some();
+            assert!(get("SAP_D") && get("SAP_C") == onay && notes.len() == usize::from(!onay));
+        }
     }
 }

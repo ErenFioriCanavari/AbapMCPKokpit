@@ -15,7 +15,7 @@ const state = {
   apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
-  palette: { musteri: [], sirket: [] },
+  palette: [],
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
   usageDays: 7,        // Kullanım sayfasındaki dönem: 1 | 7 | 30
   usageBusy: false,
@@ -67,8 +67,7 @@ function hostOf(url) {
 
 /** Bağlantının ortamı, adından: 0 geliştirme, 1 test, 2 canlı. */
 function envOf(s) {
-  const n = fold(s.name);
-  return /prod|prd|canli|live/.test(n) ? 2 : /test|qa|kalite/.test(n) ? 1 : 0;
+  return s.live ? 2 : /test|qa|kalite/.test(fold(s.name)) ? 1 : 0;
 }
 const ENVS = ['Geliştirme', 'Test', 'Canlı'];
 const byName = (a, b) => a.localeCompare(b, 'tr', { numeric: true, sensitivity: 'base' });
@@ -85,6 +84,7 @@ const pwMissing = (s) => Boolean(s.plainPassword || (s.credTarget && !s.credSave
 function systemState(c, s) {
   const st = state.statuses[c.id];
   if (pwMissing(s)) return { cls: 'part', text: s.plainPassword ? '.env içinde açık şifre' : 'Şifre eksik' };
+  if (s.live) return { cls: 'live', text: 'Canlı · bağlanırken onay istenir' };
   if (!st) return { cls: 'wait', text: 'Kontrol ediliyor' };
   return st.systems[s.name]?.ok ? { cls: 'ok', text: 'Hazır' } : { cls: 'off', text: 'Ulaşılamıyor' };
 }
@@ -104,7 +104,16 @@ function aggregate(c) {
     const hit = all.filter((x) => x.cls === cls);
     if (hit.length) return { cls, text: hit.length < all.length && cls !== 'wait' ? `${hit[0].text} (${hit.length}/${all.length})` : hit[0].text };
   }
-  return all[0];
+  return all.find((x) => x.cls === 'ok') ?? all[0];
+}
+
+/** Canlı sisteme Kokpit'ten bağlanmadan önce onay. Canlı değilse sormaz. */
+async function approveLive(c, s, ne) {
+  return !s.live || confirmDialog({
+    title: 'Canlı sisteme bağlanılsın mı?',
+    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> (${esc(hostOf(s.url))}) canlı bir SAP sistemi. ${ne}`,
+    ok: 'Bağlan', danger: true,
+  });
 }
 
 function toast(msg, kind = 'ok') {
@@ -231,12 +240,11 @@ function renderNav() {
         <span class="dot ${a.cls}" title="${esc(a.text)}"></span>
       </button>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="--item-c:${esc(c.color)}">${c.systems.map((s) => {
         const x = systemState(c, s);
-        return `<button class="nav-sys" data-view="${esc(c.id)}" data-sys="${esc(s.name)}" title="${esc(`${x.text} · ${hostOf(s.url)}`)}"><span class="dot ${x.cls}"></span><span>${esc(s.name)}</span></button>`;
+        return `<button class="nav-sys" data-view="${esc(c.id)}" data-sys="${esc(s.name)}" title="${esc(`${x.text} · ${hostOf(s.url)}`)}"><span class="dot ${x.cls}"></span><span>${esc(s.name)}</span><span class="mono">${esc(s.client)}</span></button>`;
       }).join('')}</div>` : ''}`;
   };
-  const own = state.customers.filter((c) => !c.isCustomer && match(c));
-  const cust = state.customers.filter((c) => c.isCustomer && match(c));
-  const first = q ? [...own, ...cust][0] : null; // aramada Enter bunu açar
+  const cust = state.customers.filter(match);
+  const first = q ? cust[0] : null; // aramada Enter bunu açar
   $('#nav').innerHTML = `
     <button class="nav-item ${state.view === 'home' ? 'active' : ''}" data-view="home">
       <span class="nav-swatch home">${ICON.home}</span>
@@ -244,9 +252,7 @@ function renderNav() {
     </button>
     ${usageNav()}
     ${settingsNav()}
-    ${own.length ? `<div class="nav-group">Şirket içi</div>${own.map(item).join('')}` : ''}
-    ${cust.length ? `<div class="nav-group">Müşteriler</div>${cust.map(item).join('')}` : ''}
-    ${!own.length && !cust.length ? '<div class="nav-group">Sonuç yok</div>' : ''}`;
+    <div class="nav-group">${cust.length ? 'Müşteriler' : 'Sonuç yok'}</div>${cust.map(item).join('')}`;
   state.firstHit = first?.id ?? null;
   if (first) $(`#nav [data-view="${CSS.escape(first.id)}"]`).classList.add('hit');
 }
@@ -264,7 +270,7 @@ function todos() {
   const list = [];
   const add = (baslik, aciklama, buton) => list.push({ baslik, aciklama, buton });
   // Tek hamlede çok şey düzeltenler üstte.
-  const down = state.customers.filter((c) => c.systems.some((s) => state.statuses[c.id] && !state.statuses[c.id].systems[s.name]?.ok));
+  const down = state.customers.filter((c) => c.systems.some((s) => !s.live && state.statuses[c.id] && !state.statuses[c.id].systems[s.name]?.ok));
   if (down.length) add('Porta ulaşılamıyor · VPN açık mı?', esc(down.map((c) => c.id).join(', ')), '<button class="btn small" data-retry>Yeniden dene</button>');
   if (state.settings && !state.settings.gelistirici && state.customers.some(isAdt)) {
     add('Ayarlar', "Geliştirici adı boş; Claude request'e yazamaz", `<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
@@ -287,7 +293,7 @@ function renderHome() {
   const n = cs.reduce((t, c) => t + c.systems.length, 0);
   const todo = todos();
   const all = state.open.has('#yapilacak');
-  const sys = (x, name, title, lock = false) => `<span class="cust-sys" title="${esc(title)}"><span class="dot ${x.cls}"></span>${esc(name)}${lock ? `<span class="lock" title="Salt okunur">${ICON.lock}</span>` : ''}</span>`;
+  const sys = (x, name, title, lock = false, client = '') => `<span class="cust-sys" title="${esc(title)}"><span class="dot ${x.cls}"></span>${esc(name)}${client ? ` <span class="mono">${esc(client)}</span>` : ''}${lock ? `<span class="lock" title="Salt okunur">${ICON.lock}</span>` : ''}</span>`;
   const row = (c) => {
     const a = aggregate(c);
     return `
@@ -295,7 +301,7 @@ function renderHome() {
         <button class="cust-open" data-view="${esc(c.id)}">
           <span class="nav-swatch">${esc(initials(c.id))}</span>
           <span class="cust-name"><span class="row-label">${esc(c.id)}</span><span class="row-desc ${a.cls === 'bad' ? 'bad-text' : a.cls === 'part' ? 'warn-text' : ''}">${esc(a.text)}</span></span>
-          <span class="cust-list">${c.systems.map((s) => { const x = systemState(c, s); return sys(x, s.name, `${x.text} · ${hostOf(s.url)}${s.readOnly ? ' · salt okunur' : ''}`, s.readOnly); }).join('')}${c.cloud ? sys(cloudState(c), 'ADT MCP', `${cloudState(c).text} · port ${c.cloud.port}`) : ''}</span>
+          <span class="cust-list">${c.systems.map((s) => { const x = systemState(c, s); return sys(x, s.name, `${x.text} · ${hostOf(s.url)}${s.readOnly ? ' · salt okunur' : ''}`, s.readOnly, s.client); }).join('')}${c.cloud ? sys(cloudState(c), 'ADT MCP', `${cloudState(c).text} · port ${c.cloud.port}`) : ''}</span>
         </button>
         <button class="btn small" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
         <button class="btn small" data-cust="${esc(c.id)}" data-act="claude" title="Claude'u bu müşterinin klasöründe açar">${ICON.term} Claude</button>
@@ -311,8 +317,7 @@ function renderHome() {
         ${(all ? todo : todo.slice(0, TODO_MAX)).map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}
         ${todo.length > TODO_MAX ? `<button class="row more" data-more="#yapilacak" aria-expanded="${all}"><span class="row-main row-desc">${all ? 'Daha az göster' : `${todo.length - TODO_MAX} eksik daha`}</span><span class="chev">${ICON.chev}</span></button>` : ''}
       </div></div>` : ''}
-      ${group('Şirket içi', cs.filter((c) => !c.isCustomer))}
-      ${group('Müşteriler', cs.filter((c) => c.isCustomer))}
+      ${group('Müşteriler', cs)}
       ${cs.length ? '' : '<div class="empty">Henüz müşteri yok. <b>Sistem ekle</b> ile başlayın.</div>'}
     </div>`;
 }
@@ -628,7 +633,7 @@ function migrateDialog(c) {
         <p>Claude bu müşteriye vsp yerine sap-adt ile bağlanır. Kurallar sayfasındaki kurallar uygulanır, onay iş başında bir kez alınır ve sertifika her zaman doğrulanır. Eski SAP sürümleri (ECC) vsp'de kalmalıdır.</p>
         <label class="field"><span>Geliştirme sisteminin SID'si</span><div class="input"><input id="mg-sid" maxlength="3" placeholder="Örn. S4D" autocomplete="off" spellcheck="false"></div></label>
         ${c.systems.map((s) => `<label class="field"><span>${esc(s.name)} sertifika dosyası (isteğe bağlı, PEM)</span><div class="input"><input data-ca="${esc(s.name)}" placeholder="C:\\Sertifika\\sap.pem" autocomplete="off" spellcheck="false"></div></label>`).join('')}
-        <p>Geri dönmek için Yedekler sayfasından eski <code>.mcp.json</code> geri yüklenir.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}</p>
+        <p>Geri dönmek için Yedekler sayfasından eski <code>.mcp.json</code> geri yüklenir.</p>
         <div class="error" id="mg-err"></div>
       </div>
       <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Geçir</button></div>
@@ -708,14 +713,14 @@ function systemCard(c, s) {
     !adt && !s.readOnly && s.transportable ? warn('Taşınabilir paketlerde düzenleme açık') : '',
     s.credTarget && !credBad ? 'Şifre kasada' : '',
   ].filter(Boolean).join(' · ');
-  const down = st && !st.systems[s.name]?.ok;
+  const down = s.live || (st && !st.systems[s.name]?.ok);
 
   return `
     <div class="card" data-card="${esc(s.name)}">
       <div class="card-head">
         <span class="row-icon">${ICON.server}</span>
         <span class="card-title">${esc(s.name)}</span>
-        ${statusPill(st?.systems[s.name], !st, 'Port açık', 'Porta ulaşılamıyor · VPN?')}
+        ${s.live ? '<span class="pill live" title="Claude veya Kokpit bu sisteme bağlanmadan önce size sorulur"><span class="dot live"></span>Canlı · onay ister</span>' : statusPill(st?.systems[s.name], !st, 'Port açık', 'Porta ulaşılamıyor · VPN?')}
         ${down ? `<button class="btn small" data-addr="${esc(s.name)}" title="VPN açıkken de ulaşılamıyorsa adres yanlış olabilir">Adresi bul</button>` : ''}
         <span class="spacer"></span>
         <label class="switch" title="${adt ? (locked ? 'Yalnızca geliştirme sistemi yazılabilir yapılabilir' : 'config.json içindeki readOnly') : locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
@@ -725,7 +730,7 @@ function systemCard(c, s) {
       </div>
       <div class="facts">
         <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value" title="${esc(s.url)}">${esc(hostOf(s.url))}</div></div>
-        <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button></div></div>
+        <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button> <button class="link" data-client-add="${esc(s.name)}" title="Aynı sistemin başka bir client'ını ayrı bağlantı olarak ekler">Client ekle</button></div></div>
         <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
         <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
       </div>
@@ -810,7 +815,7 @@ async function restoreBackup(c, b) {
       + `<pre class="diff">${f.satirlar.map((l) => `<span class="${l.tur === '+' ? 'add' : l.tur === '-' ? 'del' : ''}">${esc(l.tur + ' ' + l.metin)}</span>`).join('')}</pre>`;
     const ok = await confirmDialog({
       title: 'Yedek geri yüklensin mi?',
-      text: `<b>${esc(c.id)} · ${esc(b.dosya)}</b>, ${esc(backupTime(b.zaman))} tarihli hâline dönecek. Kırmızı satırlar gidecek, yeşil satırlar gelecek. Mevcut dosya önce yedeklenir.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`,
+      text: `<b>${esc(c.id)} · ${esc(b.dosya)}</b>, ${esc(backupTime(b.zaman))} tarihli hâline dönecek. Kırmızı satırlar gidecek, yeşil satırlar gelecek. Mevcut dosya önce yedeklenir.`,
       extra, wide: true, ok: 'Geri yükle', danger: f.uyarilar.length > 0,
     });
     if (!ok) return;
@@ -930,6 +935,7 @@ function downloadDialog(c) {
     const yes = d.querySelector('[data-yes]');
     const sys = () => d.querySelector('#app-sys')?.value ?? c.systems[0].name;
     const picked = new Map();
+    const approved = new Set(); // bu pencerede bağlanmasına izin verilen canlı sistemler
     let list = null;
     let turn = 0;
     const draw = () => {
@@ -963,8 +969,15 @@ function downloadDialog(c) {
       picked.clear();
       note.textContent = '';
       draw();
+      const s = c.systems.find((x) => x.name === sys());
+      if (s.live && !approved.has(s.name)) {
+        list = [];
+        note.innerHTML = '<span>Canlı sistem; bağlanmak için onay gerekir.</span> <button type="button" class="btn small danger">Onayla ve bağlan</button>';
+        note.querySelector('button').onclick = () => { approved.add(s.name); load(); };
+        return draw();
+      }
       let r;
-      try { r = await invoke('bsp_listesi', { id: c.id, sistem: sys() }); } catch (e) { r = { liste: [], uyari: String(e) }; }
+      try { r = await invoke('bsp_listesi', { id: c.id, sistem: s.name, onay: approved.has(s.name) }); } catch (e) { r = { liste: [], uyari: String(e) }; }
       if (mine !== turn || !d.isConnected) return;
       list = r.liste;
       note.textContent = r.uyari;
@@ -976,7 +989,7 @@ function downloadDialog(c) {
     yes.onclick = () => {
       const sistem = sys();
       addAppsDialog(c, `${sistem} sisteminden indir`, [...picked.values()].map((b) => ({ ...b, klasor: b.ad.toLowerCase() })), async (b, klasor) =>
-        `${await invoke('uygulama_indir', { id: c.id, sistem, bsp: b.ad, klasor, aciklama: b.aciklama, paket: b.paket })} dosya indirildi.`);
+        `${await invoke('uygulama_indir', { id: c.id, sistem, onay: approved.has(sistem), bsp: b.ad, klasor, aciklama: b.aciklama, paket: b.paket })} dosya indirildi.`);
     };
     load();
     q.focus();
@@ -1070,7 +1083,6 @@ function renderDetail(c) {
           <h1 class="page-title">${esc(c.id)}</h1>
           ${c.summary ? `<div class="hero-summary">${esc(c.summary)}</div>` : ''}
           <div class="badges">
-            <span class="badge cust">${c.isCustomer ? 'Müşteri' : 'Şirket içi'}</span>
             <span class="badge">${kindLabel(c)}</span>
             <span class="badge ${{ ok: 'ok', part: 'warn', bad: 'bad' }[a.cls] ?? ''}">${esc(a.text)}</span>
           </div>
@@ -1242,7 +1254,7 @@ function clientDialog(c, s) {
 /** VS Code penceresinin (başlık ve durum çubuğu) rengi. Kokpitteki müşteri rengi de budur. */
 function colorDialog(c) {
   const valid = (x) => /^#[0-9a-f]{6}$/i.test(x);
-  const colors = c.isCustomer ? state.palette.musteri : state.palette.sirket;
+  const colors = state.palette;
   const owner = (x) => state.customers.filter((o) => o.id !== c.id && o.color.toLowerCase() === x.toLowerCase()).map((o) => o.id).join(', ');
   let color = valid(c.color) ? c.color.toLowerCase() : '#64748b';
   openDialog(`
@@ -1337,30 +1349,38 @@ async function addSystemDialog(target = null) {
   });
 }
 
-/** 2. adım: kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
+/** Var olan bağlantının sistemine başka bir client ekler. */
+function addClientForm(c, s) {
+  const used = c.systems.filter((x) => x.url === s.url).map((x) => x.client);
+  newSystemForm({ ad: s.name, baslik: `${s.name}: client ekle`, musteri: c.id, url: s.url, kullanici: s.user, rol: s.live ? 'Prod' : 'Test' }, used, c);
+}
+
+/** 2. adım: client, kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
 function newSystemForm(s, used = [], target = null) {
   const field = (label, inner) => `<label class="field"><span>${label}</span><div class="input">${inner}</div></label>`;
   const text = (id, value, ph = '') => `<input id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
+  const live = s?.rol === 'Prod';
   // Müşteri sayfasından gelindiyse ad bellidir ve değiştirilmez.
   const name = target ? `<input type="hidden" id="ns-name" value="${esc(target.id)}">` : field('Müşteri adı', text('ns-name', s?.musteri ?? '', 'Örn. Örnek Holding'));
   openDialog(`
     <form id="ns-form">
       <div class="dialog-body scroll">
-        <h2>${s ? esc(s.ad) : 'Yeni sistem'}</h2>
+        <h2>${s ? esc(s.baslik ?? s.ad) : 'Yeni sistem'}</h2>
         ${target || s ? `<p>Müşteri: <b id="ns-who">${esc(target?.id ?? s.musteri)}</b></p>` : ''}
         ${s ? '' : name + field('Sunucu', text('ns-host', '', '10.0.0.5 veya https://sunucu:44300'))}
-        <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', clientInput('ns-client', CLIENTS.find((x) => !used.includes(x)) ?? ''))}</div>
-        ${used.length ? `<div class="addr">Bu sistem client ${esc(used.join(', '))} ile zaten ekli. İkinci bağlantı salt okunur ve kilitli eklenir.</div>` : ''}
+        <div class="field"><span>Client ve türü</span><div id="ns-clients"></div>
+          <button type="button" class="link" id="ns-more">+ Client ekle</button>
+          <div class="hint">${live ? 'Adında canlı geçtiği için türü değiştirilemez; bağlanırken onay istenir.' : 'Aynı sistemde client\'lar ayrılıyorsa (ör. 100 geliştirme, 200 test) her birini ekleyin; ayrı bağlantı olurlar.'}${used.length ? ` Zaten ekli: ${esc(used.join(', '))}.` : ''}</div></div>
+        ${field('SAP kullanıcısı', text('ns-user', s?.kullanici ?? ''))}
         ${field('Şifre', '<input id="ns-pass" type="password" autocomplete="new-password" placeholder="Windows kasasına kaydedilir">')}
         ${s ? '<div class="addr" id="ns-addr">Adres aranıyor…</div>' : ''}
         <details><summary>Ayrıntılar (genelde değiştirmek gerekmez)</summary>
           ${s ? name : ''}
-          <div class="form-2">${field('Sistem türü', `<select id="ns-role">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === (s?.rol ?? 'Dev') ? 'selected' : ''}>${v}</option>`).join('')}</select>`)}${field('SID', text('ns-sid', s?.sid ?? ''))}</div>
-          ${s ? field('Adres', text('ns-url', '', 'Otomatik bulunur')) : ''}
+          ${field('SID', text('ns-sid', s?.sid ?? ''))}
+          ${s ? field('Adres', text('ns-url', s.url ?? '', 'Otomatik bulunur')) : ''}
           ${field('İzinli paketler', text('ns-pkg', 'ZPP, ZMM'))}
-          <label class="check" ${target ? 'hidden' : ''}><input type="checkbox" id="ns-ext" ${(target ? target.isCustomer : !s || s.dis) ? 'checked' : ''}> Müşteri sistemi (şirket içi değil)</label>
         </details>
-        <p>Sistem <b>salt okunur</b> olarak eklenir. Test ve canlı sistemlerde bu ayar kilitlidir.</p>
+        <p>Bağlantılar <b>salt okunur</b> eklenir. Müşterinin ilk geliştirme bağlantısı dışındakilerde bu ayar kilitlidir.</p>
         <div class="error" id="ns-err"></div>
       </div>
       <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent" id="ns-ok">Ekle</button></div>
@@ -1372,9 +1392,33 @@ function newSystemForm(s, used = [], target = null) {
     if (s && !target) el('name').addEventListener('input', () => { el('who').textContent = val('name'); });
     el(s ? 'user' : target ? 'host' : 'name').focus();
 
+    const box = el('clients');
+    const rows = () => [...box.children].map((r) => ({ r, client: r.querySelector('input').value.trim(), rol: r.querySelector('select').value }));
+    let no = 0;
+    const addRow = (rol) => {
+      const taken = [...used, ...rows().map((x) => x.client)];
+      const r = document.createElement('div');
+      r.className = 'client-row';
+      no += 1;
+      r.innerHTML = `<div class="input">${clientInput(`ns-client-${no}`, CLIENTS.find((x) => !taken.includes(x)) ?? '')}</div>
+        <div class="input"><select aria-label="Tür" ${live ? 'disabled' : ''}>${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === rol ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <button type="button" class="btn small" aria-label="Client'ı kaldır" title="Kaldır">${ICON.x}</button>`;
+      r.querySelector('button').onclick = () => { if (box.children.length > 1) r.remove(); };
+      r.querySelector('input').setAttribute('aria-label', 'Client');
+      box.append(r);
+    };
+    addRow(live ? 'Prod' : used.length ? 'Test' : s?.rol ?? 'Dev');
+    el('more').onclick = () => { addRow(live ? 'Prod' : 'Test'); box.lastElementChild.querySelector('input').focus(); };
+
     // Adres arka planda aranır; siz kullanıcı ve şifreyi yazarken biter.
     let probe = null;
-    if (s) {
+    if (s?.url) {
+      el('addr').textContent = `Adres: ${s.url}`;
+    } else if (live) {
+      // Canlı sistemin portları onaysız taranmaz; gerekirse karttaki "Adresi bul" onayla arar.
+      el('url').value = `https://${s.host}:443${s.instance}`;
+      el('addr').textContent = `Olası adres: ${val('url')}. Canlı sistem olduğu için otomatik aranmadı.`;
+    } else if (s) {
       probe = invoke('adres_bul', { sunucu: s.host, instance: s.instance });
       probe.then((a) => {
         el('addr').textContent = a.bulundu ? `Adres bulundu: ${a.url}` : `Sunucuya şu an ulaşılamıyor (VPN kapalı olabilir). Olası adres: ${a.url}${s.router ? '. SAP GUI bu sisteme SAProuter ile bağlanıyor; ADT için sunucuya doğrudan erişim gerekir.' : ''}`;
@@ -1388,25 +1432,41 @@ function newSystemForm(s, used = [], target = null) {
       if (!val('name')) { d.querySelector('details').open = true; return err('Müşteri adı gerekli.'); }
       if (!s && !val('host')) return err('Sunucu gerekli.');
       if (!val('user')) return err('SAP kullanıcısı gerekli.');
+      // Geliştirme önce: yazılabilir yapılabilen tek bağlantı müşterinin ilk geliştirme bağlantısıdır.
+      const order = Object.keys(ROLES);
+      const list = rows().sort((a, b) => order.indexOf(a.rol) - order.indexOf(b.rol));
+      if (list.some((x) => !/^\d{3}$/.test(x.client))) return err('Client üç haneli olmalı (ör. 100).');
+      if (new Set(list.map((x) => x.client)).size < list.length) return err('Aynı client iki kez yazılmış.');
       err('');
       el('ok').disabled = true;
       el('ok').textContent = 'Ekleniyor…';
+      const done = [];
+      let r = null;
+      let uyari = '';
       try {
-        const typed = s ? val('url') : '';
-        const found = typed ? null : await (probe ?? invoke('adres_bul', { sunucu: val('host'), instance: '00' }));
-        const r = await invoke('sistem_ekle', { bilgi: {
-          musteri: val('name'), dis: el('ext').checked, rol: val('role'), url: typed || found.url, sid: val('sid'),
-          client: val('client'), kullanici: val('user'), sifre: el('pass').value, paketler: val('pkg').split(/[\s,;]+/).filter(Boolean),
-        } });
+        let url = s ? val('url') : '';
+        // Yalnızca canlı client ekleniyorsa sunucunun portları taranmaz.
+        if (!url && !s && !val('host').includes('://') && list.every((x) => x.rol === 'Prod')) url = `https://${val('host').split(':')[0]}:44300`;
+        url ||= (await (probe ?? invoke('adres_bul', { sunucu: val('host'), instance: '00' }))).url;
+        for (const x of list) {
+          r = await invoke('sistem_ekle', { bilgi: {
+          musteri: val('name'), ad: s?.ad ?? '', rol: x.rol, url, sid: val('sid'),
+          client: x.client, kullanici: val('user'), sifre: el('pass').value, paketler: val('pkg').split(/[\s,;]+/).filter(Boolean),
+          } });
+          uyari ||= r.uyari ?? '';
+          done.push(`${r.sistem} (${x.client})`);
+          x.r.remove(); // hata olursa yeniden denemede yalnızca kalanlar eklensin
+        }
         el('pass').value = '';
         close();
-        if (r.uyari) toast(`Sistem eklendi ama şifre kaydedilemedi: ${r.uyari}. Karttaki "Şifre gir" ile yeniden deneyin.`, 'err');
-        else toast(`${r.id} · ${r.sistem} eklendi.`);
+        if (uyari) toast(`Sistem eklendi ama şifre kaydedilemedi: ${uyari}. Karttaki "Şifre gir" ile yeniden deneyin.`, 'err');
+        else toast(`${r.id} · ${done.join(', ')} eklendi.`);
         await loadCustomers();
         go(r.id);
         checkOne(state.customers.find((c) => c.id === r.id));
       } catch (x) {
-        err(String(x));
+        err(`${done.length ? `${done.join(', ')} eklendi. ` : ''}${x}`);
+        if (done.length) loadCustomers();
         el('ok').disabled = false;
         el('ok').textContent = 'Ekle';
       }
@@ -1503,11 +1563,14 @@ $('#main').addEventListener('click', async (e) => {
   }
   if (t.dataset.pw && c) return passwordDialog(c, c.systems.find((s) => s.name === t.dataset.pw));
 
+  if (t.dataset.clientAdd && c) return addClientForm(c, c.systems.find((s) => s.name === t.dataset.clientAdd));
   if (t.dataset.addr && c) {
+    const s = c.systems.find((x) => x.name === t.dataset.addr);
+    if (!(await approveLive(c, s, 'Adresini bulmak için sunucunun portlarına bakılır; giriş yapılmaz.'))) return;
     t.disabled = true;
     t.textContent = 'Aranıyor…';
     try {
-      toast(`${c.id} · ${t.dataset.addr}: ${await call('adres_yenile', { id: c.id, sistem: t.dataset.addr })}`);
+      toast(`${c.id} · ${t.dataset.addr}: ${await call('adres_yenile', { id: c.id, sistem: t.dataset.addr, onay: s.live })}`);
       await loadCustomers();
       await checkOne(state.customers.find((x) => x.id === c.id));
     } catch {}
@@ -1547,7 +1610,7 @@ async function confirmPackages(c, s, draft) {
   const wide = added.filter((p) => p.includes('*'));
   return confirmDialog({
     title: 'Yeni paketlere izin verilsin mi?',
-    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> bağlantısında şu paketler izinli olacak: <b>${added.map(esc).join(', ')}</b>.${wide.length ? ` <b>Dikkat:</b> ${wide.map(esc).join(', ')} birden çok paketi kapsar.` : ''}${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`,
+    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> bağlantısında şu paketler izinli olacak: <b>${added.map(esc).join(', ')}</b>.${wide.length ? ` <b>Dikkat:</b> ${wide.map(esc).join(', ')} birden çok paketi kapsar.` : ''}`,
     ok: 'İzin ver',
     danger: wide.length > 0,
   });
@@ -1609,7 +1672,7 @@ $('#main').addEventListener('change', async (e) => {
   const target = `<b>${esc(c.id)} · ${names.map(esc).join(', ')}</b> ${names.length > 1 ? 'bağlantılarının hepsinde (ayar ortaktır)' : 'bağlantısında'}`;
   const ok = await confirmDialog(value
     ? { title: 'Salt okunur yapılsın mı?', text: `${target} oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
-    : { title: 'Yazma izni açılsın mı?', text: `${target} Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.${c.isCustomer ? ' <b>Bu bir müşteri sistemi.</b>' : ''}`, ok: 'Yazma iznini aç', danger: true });
+    : { title: 'Yazma izni açılsın mı?', text: `${target} Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.`, ok: 'Yazma iznini aç', danger: true });
   if (!ok) return;
   try {
     await call('salt_okunur', { id: c.id, sistem: sys, deger: value });
@@ -1658,7 +1721,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     $('#btn-mcp').title = o.mcpDir;
     if (!o.kurulu) return renderSetup(o.kurulumYeri);
     start = o.baslangic;
-    state.palette = { musteri: o.renkMusteri, sirket: o.renkSirket };
+    state.palette = o.renkler;
   } catch {}
   renderFooter();
   checkUpdate();

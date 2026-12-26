@@ -17,6 +17,17 @@ pub fn target(customer: &str, server: &str) -> String {
     format!("{PREFIX}{customer}:{server}")
 }
 
+/// Adı canlı sistem olduğunu söylüyor mu ("SAP-Prod", "Ornek CANLI", "Firma PRD")? Bu sistemlere onaysız bağlanılmaz.
+pub fn is_live(name: &str) -> bool {
+    let n = name.replace(['İ', 'I'], "i").to_lowercase();
+    ["canl", "prod", "prd"].iter().any(|w| n.contains(w)) || n.split(|c: char| !c.is_alphanumeric()).any(|w| w == "live")
+}
+
+/// `SAP-Kokpit:<Müşteri>:<Sunucu>` kaydı canlı bir sistemin mi?
+pub fn is_live_system(customer: &str, server: &str) -> bool {
+    is_live(server) || customer.to_lowercase().contains("canl")
+}
+
 pub struct Credential {
     pub user: String,
     pub password: String,
@@ -118,6 +129,17 @@ pub fn list(filter: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canli_sistem_addan_taninir() {
+        for ad in ["SAP-Prod", "SAP-PROD-300", "Ornek CANLI Fiori", "Firma Canlı", "canli", "Firma - S4HANA - PRD", "SAP Live"] {
+            assert!(super::is_live(ad), "{ad}");
+        }
+        for ad in ["SAP-Dev", "SAP-Test-200", "Delivery DEV", "Kalite"] {
+            assert!(!super::is_live(ad), "{ad}");
+        }
+        assert!(super::is_live_system("Ornek-CANLI", "SAP-Dev") && !super::is_live_system("Prodea", "SAP-Dev"));
+    }
 
     #[test]
     fn yaz_oku_sil() {

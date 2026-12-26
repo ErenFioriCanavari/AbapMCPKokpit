@@ -13,7 +13,6 @@ pub struct Customer {
     pub id: String,
     pub label: String,
     pub color: String,
-    pub is_customer: bool,
     /// "onprem" | "cloud" | "bilinmiyor"
     pub kind: String,
     pub summary: String,
@@ -50,6 +49,8 @@ pub struct System {
     pub plain_password: bool,
     /// "exe" (vsp-baslat.exe) | "node" (eski vsp-baslat.js) | "dogrudan" (vsp.exe, kasasız) | "sap-adt"
     pub launcher: String,
+    /// Adına göre canlı sistem: bağlanmak her seferinde onay ister.
+    pub live: bool,
     /// sap-adt sistemlerinde sertifika dosyası (config.json `caFile`).
     pub ca_file: String,
 }
@@ -99,7 +100,10 @@ fn system_summary(md: &str) -> String {
             continue;
         }
         if in_sys && t.starts_with('-') {
-            return t.trim_start_matches('-').trim().replace("**", "").replace('`', "");
+            let t = t.trim_start_matches('-').trim().replace("**", "").replace('`', "");
+            // Kokpit'in kendi yazdığı satırlar özet değildir (ilk ikisi eski sürümlerden).
+            let own = ["Müşteri sistemi.", "Şirket içi sistem.", "Bağlantı:"].iter().any(|x| t.starts_with(x));
+            return if own { String::new() } else { t };
         }
     }
     String::new()
@@ -147,8 +151,7 @@ pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
         .filter(|n| is_customer_name(n))
         .map(|n| read_customer(mcp_dir, &n, &vault))
         .collect();
-    // Önce şirket içi sistemler, sonra müşteriler; kendi içinde alfabetik.
-    list.sort_by(|a, b| a.is_customer.cmp(&b.is_customer).then(a.id.to_lowercase().cmp(&b.id.to_lowercase())));
+    list.sort_by_key(|c| c.id.to_lowercase());
     list
 }
 
@@ -184,8 +187,6 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
         id: name.to_string(),
         label,
         color,
-        // Başlık okunamıyorsa ihtiyatlı davran: müşteri sistemi say.
-        is_customer: ws.is_null() || title.to_uppercase().contains("MÜŞTERİ") || title.to_uppercase().contains("MUSTERI"),
         kind: "bilinmiyor".into(),
         summary: md.as_deref().map(system_summary).unwrap_or_default(),
         has_start_script: dir.join("start-claude.ps1").exists(),
@@ -271,8 +272,15 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     cred_user,
                     plain_password: own_url.is_none() && env.has_plain_password,
                     launcher: launcher.into(),
+                    live: false,
                     ca_file: String::new(),
                 });
+            }
+        }
+        for s in &mut c.systems {
+            s.live = kasa::is_live_system(name, &s.name);
+            if s.live && !["exe", adt::LAUNCHER].contains(&s.launcher.as_str()) {
+                c.problems.push(format!("{}: canlı sistem ama bağlanırken onay sorulamıyor. .mcp.json kaydı vsp-baslat.exe ile başlamalı.", s.name));
             }
         }
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
@@ -387,6 +395,7 @@ mod tests {
             cred_user: String::new(),
             plain_password: false,
             launcher: "exe".into(),
+            live: true,
             ca_file: String::new(),
         }
     }
@@ -415,7 +424,6 @@ mod tests {
         let env = "SAP_URL=https://a\nSAP_READ_ONLY=true # not\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n";
         let c = kur(&d, "A", Some(WS), Some(MCP), Some(env));
         assert!(c.problems.is_empty(), "{:?}", c.problems);
-        assert!(c.is_customer);
         let s = |n: &str| find_system(&c, n).unwrap();
         assert_eq!((s("Dev").url.as_str(), s("Url").url.as_str()), ("https://a", "https://b"));
         // --url verilmiş sunucuda da .env'deki salt okunur ayarı geçerlidir.
@@ -429,7 +437,7 @@ mod tests {
         let d = Gecici::new("bozuk");
         let sorun = |c: Customer, t: &str| assert!(c.problems.iter().any(|p| p.contains(t)), "{t}: {:?}", c.problems);
         let ws_yok = kur(&d, "WsYok", None, Some(MCP), Some("SAP_URL=https://a"));
-        assert!(ws_yok.is_customer && ws_yok.systems.len() == 3);
+        assert!(ws_yok.systems.len() == 3);
         sorun(ws_yok, "Workspace dosyası (.code-workspace) yok");
         sorun(kur(&d, "WsBozuk", Some("{"), Some(MCP), Some("SAP_URL=https://a")), "Workspace dosyası okunamadı");
         sorun(kur(&d, "McpBozuk", Some(WS), Some("{"), None), ".mcp.json okunamadı");

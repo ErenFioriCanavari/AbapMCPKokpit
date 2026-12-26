@@ -483,7 +483,7 @@ mod tests {
 
         // Yeni kurulumda hiç müşteri yokken sistem eklenebilir (vsp.exe _kokpit\tools'tan gelir).
         let yeni = crate::sistem::NewSystem {
-            musteri: "Ilk".into(), dis: true, rol: "Dev".into(), url: "https://10.0.0.1:44300".into(), sid: "ABC".into(),
+            musteri: "Ilk".into(), ad: String::new(), rol: "Dev".into(), url: "https://10.0.0.1:44300".into(), sid: "ABC".into(),
             client: "100".into(), kullanici: "KUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()],
         };
         crate::sistem::add(&mcp, &mcp.join("_kokpit"), &yeni, |_, _, _| Ok(())).unwrap();

@@ -45,11 +45,12 @@ fn host_port(url: &str) -> Option<(String, u16)> {
     Some((host, port))
 }
 
-/// Tüm sistemleri paralel kontrol eder (TCP bağlantısı; SAP girişi denenmez).
+/// Canlı olmayan sistemleri paralel kontrol eder (TCP bağlantısı; SAP girişi denenmez).
 pub fn status(c: &Customer) -> Status {
     let handles: Vec<_> = c
         .systems
         .iter()
+        .filter(|s| !s.live) // canlı sisteme kendiliğinden bağlanılmaz
         .map(|s| {
             let name = s.name.clone();
             let hp = host_port(&s.url);

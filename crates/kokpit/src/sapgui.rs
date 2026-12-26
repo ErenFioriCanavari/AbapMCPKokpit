@@ -17,9 +17,8 @@ pub struct GuiSystem {
     pub grup: String,
     /// SAP GUI SAProuter üzerinden bağlanıyor. ADT (HTTP) doğrudan erişim ister; VPN ile yine de çalışabilir.
     pub router: bool,
-    /// Önerilen müşteri adı, müşteri / şirket içi ayrımı ve rol ("Dev" | "Test" | "Prod").
+    /// Önerilen müşteri adı ve rol ("Dev" | "Test" | "Prod").
     pub musteri: String,
-    pub dis: bool,
     pub rol: String,
 }
 
@@ -31,7 +30,7 @@ fn attr(e: &BytesStart, name: &str) -> String {
 pub fn role(name: &str, sid: &str) -> &'static str {
     let n = name.to_lowercase();
     let has = |l: &[&str]| l.iter().any(|w| n.contains(w));
-    if has(&["canl", "prod", "live"]) {
+    if kasa::is_live(name) {
         "Prod"
     } else if has(&["dev", "geliş"]) {
         "Dev"
@@ -90,7 +89,6 @@ pub fn parse(xml: &str) -> Vec<GuiSystem> {
                         grup: String::new(),
                         router: !attr(&e, "routerid").is_empty(),
                         musteri: String::new(),
-                        dis: true,
                     },
                 ));
             }
@@ -101,11 +99,8 @@ pub fn parse(xml: &str) -> Vec<GuiSystem> {
         .into_iter()
         .map(|(id, mut s)| {
             s.grup = groups.remove(&id).unwrap_or_default();
-            // "Local" SAP GUI'nin varsayılan çalışma alanı: içinde klasöre konmamış sistemler şirket içi sayılır.
-            s.dis = !s.grup.eq_ignore_ascii_case("local");
-            s.musteri = if !s.dis {
-                format!("Local-{}", s.sid)
-            } else if s.grup.is_empty() {
+            // "Local" SAP GUI'nin varsayılan çalışma alanıdır; klasöre konmamış sistemin müşterisi adından tahmin edilir.
+            s.musteri = if s.grup.is_empty() || s.grup.eq_ignore_ascii_case("local") {
                 s.ad.split_whitespace().next().unwrap_or("").to_string()
             } else {
                 s.grup.clone()
@@ -142,14 +137,14 @@ mod tests {
         assert_eq!(l.len(), 7);
         assert!(!format!("{l:?}").contains("GIZLISIFRE"));
         assert_eq!((l[0].sid.as_str(), l[0].host.as_str(), l[0].instance.as_str()), ("ORD", "10.0.0.1", "01"));
-        assert_eq!((l[0].musteri.as_str(), l[0].dis, l[0].router), ("Örnek & Oğlu", true, false));
+        assert_eq!((l[0].musteri.as_str(), l[0].router), ("Örnek & Oğlu", false));
         assert_eq!((l[1].grup.as_str(), l[1].router, l[1].rol.as_str()), ("Örnek & Oğlu", true, "Prod"));
-        assert_eq!((l[2].musteri.as_str(), l[2].dis), ("Local-ISX", false));
+        assert_eq!((l[2].grup.as_str(), l[2].musteri.as_str()), ("Local", "Bizim"));
         assert_eq!((l[3].musteri.as_str(), l[3].rol.as_str()), ("Yalnız", "Test"));
         // Klasör adı müşteri adıdır; alt klasör aynı müşteride kalır, kapanan klasör sonrakine bulaşmaz.
-        assert_eq!((l[4].grup.as_str(), l[4].musteri.as_str(), l[4].dis), ("Deneme A.Ş.", "Deneme A.Ş.", true));
+        assert_eq!((l[4].grup.as_str(), l[4].musteri.as_str()), ("Deneme A.Ş.", "Deneme A.Ş."));
         assert_eq!(l[5].musteri, "Deneme A.Ş.");
-        assert_eq!((l[6].grup.as_str(), l[6].musteri.as_str(), l[6].dis), ("Local", "Local-SON", false));
+        assert_eq!((l[6].grup.as_str(), l[6].musteri.as_str()), ("Local", "Son"));
         assert!(parse("bozuk <").is_empty());
     }
 

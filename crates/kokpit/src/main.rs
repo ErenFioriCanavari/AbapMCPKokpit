@@ -36,8 +36,7 @@ struct Ortam {
     /// Komut satırında verilen müşteri (ör. `Kokpit.exe Ornek`): açılışta o sayfa gösterilir.
     baslangic: Option<String>,
     /// Önerilen pencere renkleri.
-    renk_musteri: Vec<&'static str>,
-    renk_sirket: Vec<&'static str>,
+    renkler: Vec<&'static str>,
 }
 
 fn arg_customer(args: &[String]) -> Option<String> {
@@ -69,8 +68,7 @@ fn ortam(p: State<'_, Paths>) -> Ortam {
         kurulu: !p.mcp.as_os_str().is_empty(),
         kurulum_yeri: guncelle::default_dir(),
         baslangic: arg_customer(&std::env::args().collect::<Vec<_>>()),
-        renk_musteri: sistem::CUSTOMER_COLORS.to_vec(),
-        renk_sirket: sistem::OWN_COLORS.to_vec(),
+        renkler: sistem::COLORS.to_vec(),
     }
 }
 
@@ -135,6 +133,15 @@ fn sifre_sil(p: State<'_, Paths>, id: String, sistem: String) -> Result<(), Stri
 #[tauri::command]
 fn sap_listesi() -> Vec<sapgui::GuiSystem> {
     sapgui::list()
+}
+
+/// Canlı sisteme ancak kullanıcı arayüzde onay verdiyse bağlanılır.
+fn canli_onayi(mcp: &Path, id: &str, sistem: &str, onay: bool) -> Result<musteri::System, String> {
+    let s = musteri::find_system(&musteri::find(mcp, id)?, sistem)?;
+    if s.live && !onay {
+        return Err(format!("{id} · {sistem} canlı bir sistem; bağlanmak için onay gerekir."));
+    }
+    Ok(s)
 }
 
 /// Uzun sürebilen işi arayüzü dondurmadan çalıştırır.
@@ -204,9 +211,12 @@ async fn adres_bul(p: State<'_, Paths>, sunucu: String, instance: String) -> Res
 }
 
 #[tauri::command]
-async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String) -> Result<String, String> {
+async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<String, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || sistem::refresh_address(&mcp, &kokpit, &id, &sistem)).await
+    arka_planda(move || {
+        canli_onayi(&mcp, &id, &sistem, onay)?;
+        sistem::refresh_address(&mcp, &kokpit, &id, &sistem)
+    }).await
 }
 
 #[tauri::command]
@@ -300,20 +310,21 @@ fn uygulamalar(p: State<'_, Paths>, id: String) -> Result<Vec<uygulama::App>, St
 
 /// SAP'deki Z/Y uygulamaları.
 #[tauri::command]
-async fn bsp_listesi(p: State<'_, Paths>, id: String, sistem: String) -> Result<uygulama::BspList, String> {
+async fn bsp_listesi(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<uygulama::BspList, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || {
-        let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
+        let s = canli_onayi(&mcp, &id, &sistem, onay)?;
         uygulama::remote(&uygulama::connect(&s)?, &std::env::temp_dir())
     })
     .await
 }
 
 #[tauri::command]
-async fn uygulama_indir(p: State<'_, Paths>, id: String, sistem: String, bsp: String, klasor: String, aciklama: String, paket: String) -> Result<usize, String> {
+#[allow(clippy::too_many_arguments)] // arayüzden gelen alanlar
+async fn uygulama_indir(p: State<'_, Paths>, id: String, sistem: String, onay: bool, bsp: String, klasor: String, aciklama: String, paket: String) -> Result<usize, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || {
-        let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
+        let s = canli_onayi(&mcp, &id, &sistem, onay)?;
         let d = uygulama::Download { bsp: &bsp, klasor: &klasor, aciklama: &aciklama, paket: &paket };
         uygulama::download(&mcp.join(&id), &uygulama::connect(&s)?, &d)
     })

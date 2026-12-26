@@ -10,17 +10,19 @@ use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const START_SCRIPT: &str = include_str!("../sablon/start-claude.ps1");
-/// Müşteri renkleri birbirine zıttır ki pencereler karışmasın; şirket içi sistemler mavi / yeşil tonlarda.
-pub const CUSTOMER_COLORS: [&str; 10] =
-    ["#dc2626", "#facc15", "#7c3aed", "#06b6d4", "#16a34a", "#ea580c", "#ec4899", "#78350f", "#1e3a8a", "#d4d4d8"];
-pub const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
+/// Müşteri renkleri: birbirinden ayırt edilebilir ki pencereler karışmasın.
+pub const COLORS: [&str; 14] = [
+    "#dc2626", "#facc15", "#7c3aed", "#06b6d4", "#16a34a", "#ea580c", "#ec4899", "#78350f", "#1e3a8a", "#d4d4d8",
+    "#0e7490", "#1d4ed8", "#047857", "#4338ca",
+];
 
 #[derive(Deserialize, Clone)]
 pub struct NewSystem {
     /// Müşteri adı (Türkçe olabilir); klasör adı bundan türetilir.
     pub musteri: String,
-    /// Müşteri sistemi mi (false: şirket içi).
-    pub dis: bool,
+    /// Sistemin SAP GUI'deki adı; elle girildiyse boş. Yalnızca canlı sistemi tanımak için kullanılır.
+    #[serde(default)]
+    pub ad: String,
     /// "Dev" | "Test" | "Prod"
     pub rol: String,
     pub url: String,
@@ -186,6 +188,9 @@ fn validate(r: &NewSystem) -> Result<NewSystem, String> {
     if !["Dev", "Test", "Prod"].contains(&r.rol.as_str()) {
         return Err("Sistem türü geçersiz.".into());
     }
+    if r.rol != "Prod" && kasa::is_live(&r.ad) {
+        return Err(format!("\"{}\" canlı bir sistem; türü Canlı olmalı.", r.ad));
+    }
     r.paketler = musteri::normalize_packages(&r.paketler)?;
     Ok(r)
 }
@@ -240,13 +245,11 @@ fn role_text(rol: &str) -> &'static str {
 }
 
 fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) -> String {
-    let kind = if r.dis { "**Müşteri sistemi.**" } else { "Şirket içi sistem. Müşteri sistemi değildir." };
-    let vpn = if r.dis { "Erişim için müşteri VPN'i gerekebilir." } else { "Erişim için şirket ağı / VPN gerekebilir." };
     let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
     let pk = r.paketler.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     format!(
         "# {id}: Proje Kuralları\n\nGenel kurallar (`MCP\\GENEL_KURALLAR.md`) geçerlidir. Bu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
-         ## Sistem\n- {kind}\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. {vpn}\n\
+         ## Sistem\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. Erişim için VPN gerekebilir.\n\
          - İzin verilen paketler: {pk}.\n\n## İsimlendirme\n- Genel kuraldaki modül ön eki geçerli (`ZPP_`, `ZMM_` ...).\n",
         role_text(&r.rol), r.client
     )
@@ -341,10 +344,9 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
     write(&tmp.join("CLAUDE.md"), &rules_text(id, &server, &target, r, own))?;
     write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
 
-    let palette: &[&str] = if r.dis { &CUSTOMER_COLORS } else { &OWN_COLORS };
-    let color = random_color(palette, used);
+    let color = random_color(&COLORS, used);
     let colors: serde_json::Map<String, Value> = color_settings(&color).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-    let title = if r.dis { format!("[{} - MÜŞTERİ]", upper_tr(&r.musteri).replace(['[', ']'], "")) } else { format!("[{id}]") };
+    let title = format!("[{}]", upper_tr(&r.musteri).replace(['[', ']'], ""));
     write(
         &tmp.join(format!("{id}.code-workspace")),
         &pretty(&json!({
@@ -625,7 +627,7 @@ mod tests {
 
     fn req(musteri: &str, rol: &str, url: &str) -> NewSystem {
         NewSystem {
-            musteri: musteri.into(), dis: true, rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
+            musteri: musteri.into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
             kullanici: "TESTKUL".into(), sifre: "gizli-sifre".into(), paketler: vec!["zpp".into(), "ZMM".into()],
         }
     }
@@ -658,9 +660,9 @@ mod tests {
 
         let c = musteri::find(&d.0, "Igde-A-S").unwrap();
         assert!(c.problems.is_empty(), "{:?}", c.problems);
-        assert!(c.is_customer && c.has_rules && c.has_start_script);
-        assert_eq!(c.label, "İĞDE A.Ş. - MÜŞTERİ");
-        assert!(CUSTOMER_COLORS.contains(&c.color.as_str()));
+        assert!(c.has_rules && c.has_start_script);
+        assert_eq!(c.label, "İĞDE A.Ş.");
+        assert!(COLORS.contains(&c.color.as_str()));
         let s = &c.systems[0];
         assert_eq!((s.url.as_str(), s.client.as_str(), s.user.as_str()), ("https://10.0.0.1:44300", "100", "TESTKUL"));
         assert!(s.read_only && s.read_only_source == "env" && s.insecure);
@@ -675,19 +677,38 @@ mod tests {
         // İkinci müşteri başka renk alır.
         add(&d.0, &k, &req("Diger", "Dev", "https://10.0.0.2:44300"), |_, _, _| Ok(())).unwrap();
         let diger = musteri::find(&d.0, "Diger").unwrap().color;
-        assert!(CUSTOMER_COLORS.contains(&diger.as_str()) && diger != c.color);
+        assert!(COLORS.contains(&diger.as_str()) && diger != c.color);
+    }
+
+    #[test]
+    fn client_bazli_sistemler_ayri_eklenir() {
+        let (d, k) = kur("client");
+        let ekle = |rol: &str, client: &str, ad: &str| {
+            let mut r = req("Tek", rol, "https://10.0.0.1:44300");
+            (r.client, r.ad) = (client.into(), ad.into());
+            add(&d.0, &k, &r, |_, _, _| Ok(())).map(|a| a.sistem)
+        };
+        assert_eq!(ekle("Dev", "100", "Tek DEV").unwrap(), "SAP-Dev");
+        assert_eq!(ekle("Test", "200", "Tek DEV").unwrap(), "SAP-Test");
+        assert_eq!(ekle("Test", "210", "Tek DEV").unwrap(), "SAP-Test-210");
+        assert!(ekle("Test", "200", "Tek DEV").unwrap_err().contains("zaten ekli"));
+        assert!(ekle("Dev", "300", "Tek CANLI").unwrap_err().contains("canlı"));
+        assert_eq!(ekle("Prod", "300", "Tek CANLI").unwrap(), "SAP-Prod");
+        let c = musteri::find(&d.0, "Tek").unwrap();
+        let l: Vec<_> = c.systems.iter().map(|s| (s.name.as_str(), s.client.as_str(), s.live, s.read_only_source.as_str())).collect();
+        assert!(l.contains(&("SAP-Dev", "100", false, "env")) && l.contains(&("SAP-Test", "200", false, "flag")) && l.contains(&("SAP-Prod", "300", true, "flag")), "{l:?}");
     }
 
     #[test]
     fn rastgele_renk_tekrar_etmez() {
         let mut used: Vec<String> = vec![];
         for _ in 0..60 {
-            let c = random_color(&CUSTOMER_COLORS, &used);
+            let c = random_color(&COLORS, &used);
             assert!(c.len() == 7 && !used.contains(&c), "{c} {used:?}");
             used.push(c);
         }
-        assert!(CUSTOMER_COLORS.iter().all(|c| used[..10].iter().any(|u| u == c)));
-        let ilk: std::collections::HashSet<String> = (0..60).map(|_| random_color(&CUSTOMER_COLORS, &[])).collect();
+        assert!(COLORS.iter().all(|c| used[..COLORS.len()].iter().any(|u| u == c)));
+        let ilk: std::collections::HashSet<String> = (0..60).map(|_| random_color(&COLORS, &[])).collect();
         assert!(ilk.len() > 3, "{ilk:?}");
     }
 
@@ -756,7 +777,7 @@ mod tests {
         assert_eq!((r["titleBar.activeBackground"].as_str(), r["statusBar.foreground"].as_str()), (Some("#facc15"), Some("#1b1b1b")));
         assert_eq!((r["activityBar.background"].as_str(), v["settings"]["editor.fontSize"].as_i64()), (Some("#123456"), Some(15)));
         let c = musteri::find(&d.0, "R").unwrap();
-        assert!(c.color == "#facc15" && c.is_customer && c.problems.is_empty());
+        assert!(c.color == "#facc15" && c.problems.is_empty());
         assert_eq!(dosya::backups(&k.join("yedek").join("R")).len(), 1);
         for renk in ["kirmizi", "#fff", "#12345g", "#şşş"] {
             assert!(set_color(&d.0, &k, "R", renk).is_err(), "{renk}");
@@ -764,7 +785,7 @@ mod tests {
         fs::write(&ws, "// not\n{\"folders\":[]}").unwrap();
         assert!(set_color(&d.0, &k, "R", "#000000").is_err());
         assert!(fs::read_to_string(&ws).unwrap().starts_with("// not"));
-        for c in CUSTOMER_COLORS.iter().chain(&OWN_COLORS) {
+        for c in &COLORS {
             assert!(set_color(&d.0, &k, "Yok", c).is_err());
         }
         // Ayar bölümü olmayan workspace de renklendirilebilir.
