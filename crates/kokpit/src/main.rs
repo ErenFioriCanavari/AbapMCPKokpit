@@ -374,6 +374,11 @@ fn tema_kaydet(p: State<'_, Paths>, w: tauri::WebviewWindow, tema: String) -> Re
     apply_theme(&w, &tema)
 }
 
+#[tauri::command]
+fn kullanim_goster(p: State<'_, Paths>, anahtar: String, goster: bool) -> Result<(), String> {
+    ayar::set_usage_visible(&p.kokpit, &anahtar, goster)
+}
+
 fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
     let mcp = find_mcp_dir().unwrap_or_default();
@@ -429,6 +434,7 @@ fn main() {
             ayarlar,
             gelistirici_kaydet,
             tema_kaydet,
+            kullanim_goster,
             kural_degistir,
             kurallari_sifirla,
             sertifika_kaydet,

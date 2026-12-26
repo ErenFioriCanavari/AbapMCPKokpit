@@ -33,6 +33,8 @@ Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `C
 ## Ayarlar > Kullanım
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
+Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfasının üstünde küçük kart olarak görünür.
+
 ## Ayarlar > Genel ve Kurallar
 Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sekmesinde açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Genel** sekmesindedir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
 

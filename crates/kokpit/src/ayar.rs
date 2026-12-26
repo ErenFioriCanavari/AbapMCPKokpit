@@ -20,6 +20,8 @@ pub struct Settings {
     /// rules-catalog.json içeriği: `categories` ve `rules`.
     pub katalog: Value,
     pub rules_off: Vec<String>,
+    /// Ana sayfada gösterilmeyen kalan haklar: `<araç>/<sınır>`. Listede olmayan gösterilir.
+    pub usage_hidden: Vec<String>,
     /// `{ "<müşteri>": { "rulesOff": [], "rulesOn": [] } }`
     pub customers: Value,
     /// Dosya okunamadıysa nedeni; sunucu bu durumda bütün kuralları açık sayar.
@@ -65,6 +67,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
         tema: v["theme"].as_str().filter(|t| ["light", "dark"].contains(t)).unwrap_or("").to_string(),
         katalog: catalog(),
         rules_off: ids(&v["rulesOff"]),
+        usage_hidden: ids(&v["usageHidden"]),
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
         hata,
     }
@@ -108,6 +111,13 @@ fn set_in(o: &mut Map<String, Value>, key: &str, id: &str, present: bool) {
     } else {
         o.insert(key.into(), json!(list));
     }
+}
+
+/// Kalan hakkın ana sayfada görünüp görünmeyeceği.
+pub fn set_usage_visible(kokpit_dir: &Path, key: &str, show: bool) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    set_in(v.as_object_mut().ok_or("ayarlar.json geçerli değil.")?, "usageHidden", key, !show);
+    save(kokpit_dir, &v)
 }
 
 /// `customer` boşsa bütün müşteriler için. Müşteride genel ayarla aynı olan seçim yazılmaz.
@@ -225,6 +235,18 @@ mod tests {
         assert_eq!((read(&d.0).tema.as_str(), read(&d.0).gelistirici.as_str()), ("dark", "ALI"));
         assert!(set_theme(&d.0, "mavi").is_err());
         set_theme(&d.0, "").unwrap();
+        assert_eq!(dosya_json(&d), json!({ "developer": "ALI" }));
+    }
+
+    #[test]
+    fn ana_sayfa_kullanimi_secilir() {
+        let d = Gecici::new("kullanim-sec");
+        set_developer(&d.0, "ALI").unwrap();
+        set_usage_visible(&d.0, "Claude/Haftalık", false).unwrap();
+        assert_eq!(read(&d.0).usage_hidden, ["Claude/Haftalık"]);
+        reset_rules(&d.0, None).unwrap();
+        assert_eq!(read(&d.0).usage_hidden.len(), 1);
+        set_usage_visible(&d.0, "Claude/Haftalık", true).unwrap();
         assert_eq!(dosya_json(&d), json!({ "developer": "ALI" }));
     }
 

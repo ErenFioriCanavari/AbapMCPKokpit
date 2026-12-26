@@ -150,7 +150,6 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 
 .side-foot { display: flex; align-items: center; gap: 2px; padding: 8px 4px 0; }
 #nav-foot { flex: 1; min-width: 0; }
-#nav-foot .dot { position: absolute; left: 30px; top: 8px; }
 
 /* ---------- Butonlar ---------- */
 .btn, .ghost {
@@ -475,6 +474,17 @@ body.setup #sidebar { display: none; }
 .setup-box .btn { justify-self: start; }
 
 /* ---------- Kullanım ---------- */
+.pin { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--stroke); font-size: 13px; color: var(--text-2); }
+.pin input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.minis { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 26px; }
+.mini { flex: 0 1 230px; min-width: 190px; padding: 9px 14px 11px; border: 0; border-radius: var(--r); background: var(--card); box-shadow: var(--shadow); text-align: left; font-size: 13px; cursor: default; }
+.mini:hover { background: var(--card-hover); }
+.mini:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mini-top { display: flex; justify-content: space-between; gap: 10px; white-space: nowrap; }
+.mini-name { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
+.mini b { font-weight: 600; }
+.mini .bar { display: block; margin-top: 7px; }
+.bad-text { color: var(--bad); }
 .stat-note { font-size: 12px; color: var(--text-2); margin-top: 8px; }
 .usage-bar, .usage-head { display: flex; align-items: center; gap: 8px; }
 .usage-bar .grow, .usage-head .grow { flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); }

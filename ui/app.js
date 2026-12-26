@@ -417,6 +417,7 @@ function renderHome() {
         ${openBtns(c)}</div>`).join('');
   return `
     <div class="page home">
+      ${usageStrip()}
       ${first ? `<h2 class="home-title">Kaldığın yer</h2>${resumeCard(first[0], dayText(first[1]))}` : ''}
       ${order.length ? `<div class="list-head"><h2 class="home-title">${first ? 'Diğer müşteriler' : 'Nerede çalışacaksın?'}</h2>${first && order.length > RECENT_MAX ? `<button class="link" data-more="#musteriler" aria-expanded="${all}">${all ? 'Daha az göster' : `Hepsini göster (${order.length})`}</button>` : ''}</div>${rows}` : ''}
       ${todoBar()}
@@ -454,17 +455,21 @@ const limitOld = (l) => l.sifirlanmaMs !== null && l.sifirlanmaMs <= Date.now();
 const limitLeft = (l) => Math.max(0, Math.round(100 - l.yuzde));
 const limitState = (l) => (l.yuzde >= 90 ? 'bad' : l.yuzde >= 75 ? 'warn' : 'ok');
 
-/** Araç için en az kalan sınır; kenar çubuğunda o görünür. */
-const tightest = (t) => t.limitler.filter((l) => !limitOld(l)).sort((a, b) => b.yuzde - a.yuzde)[0];
+/** Ana sayfada kalan hak: işareti kaldırılmayan her sınır gösterilir. */
+const usageKey = (t, l) => `${t.ad}/${l.ad}`;
+const onHome = (key) => !state.settings?.usageHidden.includes(key);
 
-/** Kalan hakkın kısa özeti ve uyarı düzeyi: '' | 'part' | 'bad' */
-function usageBrief() {
-  const known = (state.usage || []).map((t) => [t, tightest(t)]).filter(([, l]) => l);
-  const worst = known.map(([, l]) => l).sort((a, b) => b.yuzde - a.yuzde)[0];
-  return {
-    text: known.map(([t, l]) => `${t.ad} %${limitLeft(l)} kaldı`).join(' · '),
-    cls: worst ? { ok: '', warn: 'part', bad: 'bad' }[limitState(worst)] : '',
-  };
+function usageStrip() {
+  if (!state.settings) return ''; // seçim okunmadan gösterilip kaybolmasın
+  const cards = (state.usage || []).flatMap((t) => t.limitler.filter((l) => onHome(usageKey(t, l))).map((l) => {
+    const old = limitOld(l);
+    const st = limitState(l);
+    const when = old ? 'Yeni oran ilk kullanımdan sonra görünür' : l.sifirlanmaMs ? `${clock(l.sifirlanmaMs)} sıfırlanır` : '';
+    return `<button class="mini" data-view="${USAGE}" title="${esc(when)}">
+      <span class="mini-top"><span class="mini-name">${esc(t.ad)} · ${esc(l.ad.replace(/ \(.*\)$/, ''))}</span><b class="${old || st === 'ok' ? '' : `${st}-text`}">${old ? 'Sıfırlandı' : `%${limitLeft(l)} kaldı`}</b></span>
+      <span class="bar"><i style="width:${old ? 0 : Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></span></button>`;
+  }));
+  return cards.length ? `<div class="minis">${cards.join('')}</div>` : '';
 }
 
 function clock(ms) {
@@ -481,8 +486,10 @@ function short(n) {
   return n >= 1e9 ? f(n / 1e9, 'Mr') : n >= 1e6 ? f(n / 1e6, 'Mn') : n >= 1e3 ? f(n / 1e3, 'B') : String(n);
 }
 
-function limitCard(l) {
-  if (limitOld(l)) return `<div class="stat"><div class="stat-label">${esc(l.ad)}</div><div class="stat-value">Sıfırlandı</div><div class="stat-note">Yeni oran, ilk kullanımdan veya tazelemeden sonra görünür.</div></div>`;
+function limitCard(t, l) {
+  const key = usageKey(t, l);
+  const pin = `<label class="pin"><input type="checkbox" data-usage-home="${esc(key)}" ${onHome(key) ? 'checked' : ''} ${!state.settings || state.settings.hata ? 'disabled' : ''}>Ana sayfaya ekle</label>`;
+  if (limitOld(l)) return `<div class="stat"><div class="stat-label">${esc(l.ad)}</div><div class="stat-value">Sıfırlandı</div><div class="stat-note">Yeni oran, ilk kullanımdan veya tazelemeden sonra görünür.</div>${pin}</div>`;
   const st = limitState(l);
   const badge = { ok: '', warn: '<span class="badge warn">Azalıyor</span>', bad: '<span class="badge bad">Bitmek üzere</span>' }[st];
   return `
@@ -491,6 +498,7 @@ function limitCard(l) {
       <div class="stat-value">%${limitLeft(l)} <small>kaldı</small></div>
       <div class="bar" title="%${Math.round(l.yuzde)} kullanıldı"><i style="width:${Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div>
       <div class="stat-note">%${Math.round(l.yuzde)} kullanıldı${l.sifirlanmaMs ? ` · ${clock(l.sifirlanmaMs)} sıfırlanır` : ''}</div>
+      ${pin}
     </div>`;
 }
 
@@ -525,7 +533,7 @@ function usageTool(t) {
   const rows = t.satirlar.filter((r) => r.saatMs >= start);
   const products = t.urunler.length ? `<p class="usage-note">Haftalık hakkın harcandığı yer: ${t.urunler.map(([ad, p]) => `<b>${esc(ad)}</b> %${Math.round(p)}`).join(', ')}. Tablolar yalnızca bu bilgisayardaki ${t.ad === 'Claude' ? 'Claude Code' : t.ad} kullanımını gösterir.</p>` : '';
   return `${head}
-    ${t.limitler.length ? `<div class="stats">${t.limitler.map(limitCard).join('')}</div>` : '<div class="empty">Kalan hak bilgisi henüz yok.</div>'}
+    ${t.limitler.length ? `<div class="stats">${t.limitler.map((l) => limitCard(t, l)).join('')}</div>` : '<div class="empty">Kalan hak bilgisi henüz yok.</div>'}
     ${products}
     ${rows.length ? usageTable('Müşteri / klasör', sumBy(rows, 'yer')) + usageTable('Model', sumBy(rows, 'model')) : '<div class="empty">Bu dönemde kullanım yok.</div>'}`;
 }
@@ -566,22 +574,10 @@ function ruleOn(id, scope) {
 
 const closedRules = (scope) => state.settings.katalog.rules.filter((r) => !ruleOn(r.id, scope));
 
-/** Kenar çubuğundaki tek madde; alt satırda önce ilgilenilmesi gereken görünür. */
-function settingsNav() {
-  const s = state.settings;
-  const off = s ? closedRules('').length : 0;
-  const use = usageBrief();
-  const [sub, cls] = s && !s.gelistirici ? ['Ad girilmemiş', 'part']
-    : use.cls ? [use.text, use.cls]
-    : off ? [`${off} kural kapalı`, 'part']
-    : [use.text || s?.gelistirici || 'Kurallar ve kullanım', ''];
-  return `
+const settingsNav = () => `
     <button class="nav-item ${SETTINGS_TABS.some(([v]) => v === state.view) ? 'active' : ''}" data-view="${SETTINGS}">
-      <span class="nav-icon">${ICON.gear}</span>
-      <span class="nav-text"><div class="nav-title">Ayarlar</div><div class="nav-sub">${esc(sub)}</div></span>
-      ${cls ? `<span class="dot ${cls}" title="${esc(sub)}"></span>` : ''}
+      <span class="nav-icon">${ICON.gear}</span><span class="nav-text nav-title">Ayarlar</span>
     </button>`;
-}
 
 /** Ayarlar'ın ortak çerçevesi: başlık, sekmeler, açık sekmenin içeriği. */
 const settingsPage = (sub, body) => `
@@ -1592,14 +1588,14 @@ function render() {
   if (!PAGES[state.view] && !c) state.view = 'home';
   const html = PAGES[state.view] ? PAGES[state.view]() : renderDetail(c);
   // Aynı sayfa yeniden çizilirken giriş animasyonu ve kaydırma konumu korunsun.
-  const same = main.dataset.view === state.view + state.tab;
+  const same = main.dataset.page === state.view + state.tab;
   const typed = $('#chip-input')?.value ?? '';
   // Arka plandaki kontroller sayfayı yeniden çizer; yazılmakta olan metin ve odak kaybolmasın.
   const active = document.activeElement;
   const keep = same && ['dev-name', 'rule-q'].includes(active?.id) ? { id: active.id, value: active.value, at: active.selectionStart } : null;
   main.innerHTML = html;
   if (same) { main.firstElementChild?.style.setProperty('animation', 'none'); main.scrollTop = scroll; }
-  main.dataset.view = state.view + state.tab;
+  main.dataset.page = state.view + state.tab;
   if (keep) {
     const inp = $('#' + keep.id);
     if (inp) { inp.value = keep.value; inp.focus(); inp.setSelectionRange(keep.at, keep.at); }
@@ -1617,7 +1613,7 @@ function go(view, tab = 'sistemler') {
   $('#main').scrollTop = 0;
   render();
   if (view === 'home') loadLast();
-  if (view === USAGE) loadUsage(usageStale());
+  if (view === 'home' || view === USAGE) loadUsage(usageStale());
   if (view === SETTINGS || view === RULES) loadSettings();
 }
 
@@ -1772,6 +1768,10 @@ $('#main').addEventListener('submit', async (e) => {
 $('#main').addEventListener('change', async (e) => {
   if (e.target.id === 'rule-scope') { state.ruleScope = e.target.value; state.ruleOpen.clear(); return render(); }
   if (e.target.dataset.rule) return toggleRule(e.target);
+  if (e.target.dataset.usageHome) {
+    await call('kullanim_goster', { anahtar: e.target.dataset.usageHome, goster: e.target.checked }).catch(() => {});
+    return loadSettings();
+  }
   const cb = e.target.closest('[data-ro]');
   const c = state.customers.find((x) => x.id === state.view);
   if (!cb || !c) return;
@@ -1843,7 +1843,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   } catch {}
   renderFooter();
   checkUpdate();
-  loadUsage();
+  loadUsage().then(() => usageStale() && loadUsage(true));
   loadSettings();
   loadLast();
   await loadCustomers();
