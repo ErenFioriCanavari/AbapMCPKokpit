@@ -7,10 +7,12 @@ const state = {
   customers: [],
   statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
   view: 'home',        // 'home' | müşteri id
-  tab: 'sistemler',    // 'sistemler' | 'kurallar' | 'yedekler'
+  tab: 'sistemler',    // 'sistemler' | 'uygulamalar' | 'kurallar' | 'yedekler'
   query: '',
+  open: new Set(),     // ayrıntısı açık sistem kartları: 'id|sistem'
   editing: null,       // { key: 'id|sistem', draft: [...] }
   rules: {},           // id -> CLAUDE.md metni
+  apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
   lastCheck: null,
   palette: { musteri: [], sirket: [] },
@@ -43,6 +45,7 @@ const ICON = {
   pkg: '<svg viewBox="0 0 20 20"><path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/></svg>',
   shield: '<svg viewBox="0 0 20 20"><path d="M10 2.5 3.5 5v4.5c0 4 2.8 7 6.5 8 3.7-1 6.5-4 6.5-8V5z"/></svg>',
   lock: '<svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
+  chev: '<svg viewBox="0 0 16 16"><polyline points="4 6 8 10 12 6"/></svg>',
   x: '<svg viewBox="0 0 10 10"><line x1="2" y1="2" x2="8" y2="8"/><line x1="8" y1="2" x2="2" y2="8"/></svg>',
   eye: '<svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
   info: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><line x1="8" y1="7" x2="8" y2="11"/><circle cx="8" cy="4.8" r=".4"/></svg>',
@@ -100,6 +103,7 @@ async function call(cmd, args) {
 async function loadCustomers() {
   state.customers = await call('musteriler');
   state.backups = {};
+  state.apps = {};
   render();
 }
 
@@ -654,12 +658,26 @@ function systemCard(c, s) {
       <button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button></div>`;
   }
 
+  // Sorunlu şifre satırı hep görünür; diğer satırlar özete iner.
+  const credBad = s.plainPassword || (s.credTarget && !s.credSaved);
+  const open = editing || state.open.has(key);
+  const warn = (t) => `<span class="warn-text">${t}</span>`;
+  const summary = [
+    s.packages.length ? `Paketler: <span class="mono">${s.packages.map(esc).join(', ')}</span>`
+      : adt ? 'İzinli paket yok: yazma kapalı' : s.readOnly ? 'Paket kısıtı yok' : warn('Kısıt yok: tüm paketlere erişim'),
+    !adt && s.insecure ? warn('Sertifika kontrolü atlanıyor') : 'Sertifika doğrulanıyor',
+    !adt && !s.readOnly && s.transportable ? warn('Taşınabilir paketlerde düzenleme açık') : '',
+    s.credTarget && !credBad ? 'Şifre kasada' : '',
+  ].filter(Boolean).join(' · ');
+  const down = st && !st.systems[s.name]?.ok;
+
   return `
     <div class="card">
       <div class="card-head">
         <span class="row-icon">${ICON.server}</span>
         <span class="card-title">${esc(s.name)}</span>
         ${statusPill(st?.systems[s.name], !st, 'Port açık', 'Porta ulaşılamıyor · VPN?')}
+        ${down ? `<button class="btn small" data-addr="${esc(s.name)}" title="VPN açıkken de ulaşılamıyorsa adres yanlış olabilir">Adresi bul</button>` : ''}
         <span class="spacer"></span>
         <label class="switch" title="${adt ? (locked ? 'Yalnızca geliştirme sistemi yazılabilir yapılabilir' : 'config.json içindeki readOnly') : locked ? '.mcp.json içinde --read-only ile sabit' : '.env içindeki SAP_READ_ONLY'}">
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
@@ -673,7 +691,11 @@ function systemCard(c, s) {
         <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
       </div>
       <div class="rows">
-        <div class="row" style="align-items:flex-start">
+        ${credBad ? credRow : ''}
+        <button class="row more" data-more="${esc(key)}" aria-expanded="${open}" ${editing ? 'disabled' : ''}>
+          <span class="row-main row-desc">${open ? 'Ayrıntıları gizle' : summary}</span><span class="chev">${ICON.chev}</span>
+        </button>
+        ${open ? `<div class="row" style="align-items:flex-start">
           <span class="row-icon" style="margin-top:2px">${ICON.pkg}</span>
           <div class="row-main">
             <div class="row-label">İzinli paketler</div>
@@ -683,10 +705,6 @@ function systemCard(c, s) {
             ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
             : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
         </div>
-        ${st && !st.systems[s.name]?.ok ? `<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
-          <div class="row-label">Porta ulaşılamıyor</div>
-          <div class="row-desc">VPN açıkken de sürüyorsa adres yanlış olabilir.</div></div>
-          <button class="btn small" data-addr="${esc(s.name)}">Adresi bul</button></div>` : ''}
         ${adt ? `<div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
           <div class="row-label">Sertifika</div>
           <div class="row-desc">Her zaman doğrulanır · ${s.caFile ? `<code>${esc(s.caFile)}</code>` : 'sertifika dosyası seçilmemiş'}</div></div>
@@ -696,7 +714,7 @@ function systemCard(c, s) {
             <span class="badge" title="--insecure / SAP_INSECURE">Sertifika kontrolü: ${s.insecure ? 'atlanıyor' : 'yapılıyor'}</span>
             <span class="badge" title="--allow-transportable-edits / SAP_ALLOW_TRANSPORTABLE_EDITS">${s.readOnly ? 'Yazma kapalı (salt okunur)' : `Taşınabilir paketlerde düzenleme ${s.transportable ? 'açık' : 'kapalı'}`}</span>
           </div></div></div>`}
-        ${credRow}
+        ${credBad ? '' : credRow}` : ''}
       </div>
     </div>`;
 }
@@ -778,11 +796,200 @@ async function deletePassword(c, s) {
   } catch {}
 }
 
+// ---------- Fiori uygulamaları ----------
+
+function appList(c) {
+  const list = state.apps[c.id];
+  if (list === undefined) {
+    call('uygulamalar', { id: c.id }).catch(() => []).then((l) => { state.apps[c.id] = l; render(); });
+    return '<div class="empty">Yükleniyor…</div>';
+  }
+  const rows = list.map((a) => `
+      <div class="row"><span class="row-icon">${ICON.folder}</span><div class="row-main">
+        <div class="row-label">${esc(a.klasor)}</div>
+        <div class="row-desc">${esc([a.baslik, a.appId !== a.baslik && a.appId].filter(Boolean).join(' · '))}</div></div>
+        ${a.bsp ? `<span class="badge" title="SAP'deki BSP adı">${esc(a.bsp)}</span>` : ''}</div>`).join('');
+  return `
+    <div class="tab-bar"><span>${list.length ? `${list.length} uygulama` : ''}</span><div class="actions">
+      ${c.systems.length ? '<button class="btn accent" data-app-download>Sistemden indir</button>' : ''}
+      <button class="btn" data-app-copy>Klasörden ekle</button></div></div>
+    ${rows ? `<div class="card"><div class="rows">${rows}</div></div>` : '<div class="empty">Bu müşteri klasöründe Fiori uygulaması yok.</div>'}`;
+}
+
+const FOLDER_OK = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
+
+/** Seçilen uygulamaların klasör adlarını onaylatır, sonra sırayla ekler. `run(oge, klasor)` satırda gösterilecek metni döndürür. */
+function addAppsDialog(c, title, items, run) {
+  openDialog(`
+    <div class="dialog-body"><h2>${esc(title)}</h2>
+      <p><b>${esc(c.id)}</b> klasörünün altında açılacak klasörler. Var olan klasörün üzerine yazılmaz.</p>
+      <div class="app-names">${items.map((x, i) => `
+        <label class="field"><span>${esc(x.ad)}</span><div class="input"><input data-i="${i}" value="${esc(x.klasor)}" maxlength="60" autocomplete="off" spellcheck="false"></div><div class="app-state" data-state="${i}"></div></label>`).join('')}</div></div>
+    <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent" data-yes>Ekle</button></div>`,
+  (d, close) => {
+    const yes = d.querySelector('[data-yes]');
+    const no = d.querySelector('[data-no]');
+    const show = (i, text, cls = '') => { const e = d.querySelector(`[data-state="${i}"]`); e.textContent = text; e.className = `app-state ${cls}`; };
+    const left = new Set(items.keys());
+    no.onclick = close;
+    yes.onclick = async () => {
+      const names = new Map([...left].map((i) => [i, d.querySelector(`[data-i="${i}"]`).value.trim()]));
+      const bad = [...names].filter(([, n]) => !FOLDER_OK.test(n));
+      names.forEach((_, i) => show(i, ''));
+      if (bad.length) return bad.forEach(([i]) => show(i, 'Harf, rakam, - ve _ kullanın.', 'bad'));
+      yes.disabled = true;
+      no.textContent = 'Durdur'; // süren uygulama tamamlanır, sıradakiler başlamaz
+      let added = 0;
+      for (const [i, n] of names) {
+        if (!d.isConnected) break;
+        d.querySelector(`[data-i="${i}"]`).readOnly = true;
+        show(i, 'Ekleniyor…');
+        try {
+          show(i, await run(items[i], n), 'ok');
+          left.delete(i);
+          added += 1;
+        } catch (e) {
+          show(i, String(e), 'bad');
+          d.querySelector(`[data-i="${i}"]`).readOnly = false;
+          if (/\(401\)/.test(String(e))) break; // yanlış şifreyi yeniden denemek hesabı kilitler
+        }
+      }
+      if (added) {
+        toast(`${c.id}: ${added} uygulama eklendi.`);
+        delete state.apps[c.id];
+        delete state.rules[c.id]; // uygulama tablosu değişti
+        render();
+      }
+      no.textContent = 'Kapat';
+      yes.disabled = false;
+      yes.textContent = 'Yeniden dene';
+      yes.hidden = !left.size;
+    };
+    yes.focus();
+  });
+}
+
+/** SAP'deki Z/Y uygulamalarını listeler; seçilenleri indirir. */
+function downloadDialog(c) {
+  const local = new Map((state.apps[c.id] || []).filter((a) => a.bsp).map((a) => [a.bsp.toUpperCase(), a.klasor]));
+  openDialog(`
+    <div class="dialog-body"><h2>Sistemden uygulama indir</h2>
+      <div class="app-find">
+        ${c.systems.length > 1 ? `<div class="input"><select id="app-sys" aria-label="Sistem">${c.systems.map((s) => `<option>${esc(s.name)}</option>`).join('')}</select></div>` : ''}
+        <div class="input grow"><input id="app-q" type="search" placeholder="BSP adı, açıklama veya paket ara" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="sys-list" id="app-list"></div>
+      <div class="error" id="app-note"></div></div>
+    <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent" data-yes disabled>Devam</button></div>`,
+  (d, close) => {
+    d.classList.add('wide');
+    const q = d.querySelector('#app-q');
+    const box = d.querySelector('#app-list');
+    const yes = d.querySelector('[data-yes]');
+    const sys = () => d.querySelector('#app-sys')?.value ?? c.systems[0].name;
+    const picked = new Map();
+    let list = null;
+    let turn = 0;
+    const draw = () => {
+      yes.disabled = !picked.size;
+      yes.textContent = picked.size ? `Devam (${picked.size})` : 'Devam';
+      if (!list) { box.innerHTML = '<div class="empty">SAP\'den okunuyor…</div>'; return; }
+      const f = fold(q.value.trim());
+      const hits = list.filter((b) => fold(`${b.ad} ${b.aciklama} ${b.paket}`).includes(f));
+      const typed = q.value.trim().toUpperCase();
+      // Listede olmayan uygulama adı yazılarak da seçilebilir.
+      if (/^[ZY][A-Z0-9_]{2,29}$/.test(typed) && !list.some((b) => b.ad === typed)) hits.push({ ad: typed, aciklama: 'Listede yok; bu adla indirmeyi dene', paket: '', ui5: true, elle: true });
+      box.innerHTML = hits.map((b) => `
+        <label class="sys-item"><input type="checkbox" data-bsp="${esc(b.ad)}" ${picked.has(b.ad) ? 'checked' : ''}>
+          <span class="grow">${esc(b.ad)}<small>${esc(b.aciklama)}</small></span>
+          ${local.has(b.ad) ? `<span class="badge ok">Ekli: ${esc(local.get(b.ad))}</span>` : ''}
+          ${b.ui5 ? '' : '<span class="badge" title="SAP\'nin UI5 uygulama dizininde yok; UI5 olmayan bir BSP olabilir">UI5 kaydı yok</span>'}
+          <span class="mono">${esc(b.paket)}</span></label>`).join('') || '<div class="empty">Sonuç yok.</div>';
+      box.querySelectorAll('[data-bsp]').forEach((cb) => {
+        cb.onchange = () => {
+          const b = hits.find((x) => x.ad === cb.dataset.bsp);
+          if (cb.checked) picked.set(b.ad, b.elle ? { ...b, aciklama: '' } : b); else picked.delete(b.ad);
+          yes.disabled = !picked.size;
+          yes.textContent = picked.size ? `Devam (${picked.size})` : 'Devam';
+        };
+      });
+    };
+    const load = async () => {
+      const mine = (turn += 1);
+      const note = d.querySelector('#app-note');
+      list = null;
+      picked.clear();
+      note.textContent = '';
+      draw();
+      let r;
+      try { r = await invoke('bsp_listesi', { id: c.id, sistem: sys() }); } catch (e) { r = { liste: [], uyari: String(e) }; }
+      if (mine !== turn || !d.isConnected) return;
+      list = r.liste;
+      note.textContent = r.uyari;
+      draw();
+    };
+    q.oninput = draw;
+    if (d.querySelector('#app-sys')) d.querySelector('#app-sys').onchange = load;
+    d.querySelector('[data-no]').onclick = close;
+    yes.onclick = () => {
+      const sistem = sys();
+      addAppsDialog(c, `${sistem} sisteminden indir`, [...picked.values()].map((b) => ({ ...b, klasor: b.ad.toLowerCase() })), async (b, klasor) =>
+        `${await invoke('uygulama_indir', { id: c.id, sistem, bsp: b.ad, klasor, aciklama: b.aciklama, paket: b.paket })} dosya indirildi.`);
+    };
+    load();
+    q.focus();
+  });
+}
+
+/** Bilgisayardaki uygulamaları müşteri klasörüne kopyalar. */
+function copyDialog(c) {
+  openDialog(`
+    <form>
+      <div class="dialog-body"><h2>Klasörden uygulama ekle</h2>
+        <p>Bir uygulamanın veya içinde uygulamalar olan bir klasörün yolunu yapıştırın. Kopyalanır, asıl klasöre dokunulmaz. <code>node_modules</code>, <code>dist</code> ve <code>.env</code> kopyalanmaz.</p>
+        <label class="field"><span>Klasör yolu</span><div class="input"><input id="app-path" placeholder="C:\\Projeler\\uygulamam" autocomplete="off" spellcheck="false"></div></label>
+        <div id="app-found"></div>
+        <div class="error" id="app-err"></div></div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Devam</button></div>
+    </form>`,
+  (d, close) => {
+    const path = d.querySelector('#app-path');
+    const found = d.querySelector('#app-found');
+    let list = [];
+    const next = (l) => addAppsDialog(c, 'Klasörden ekle',
+      l.map((x) => ({ ...x, ad: x.yol, klasor: x.klasor.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+/, '') })),
+      async (x, klasor) => {
+        const not = await invoke('uygulama_kopyala', { id: c.id, yol: x.yol, klasor });
+        return `Kopyalandı.${not ? ` ${not}.` : ''}`;
+      });
+    path.oninput = () => { list = []; found.innerHTML = ''; };
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const err = d.querySelector('#app-err');
+      err.textContent = '';
+      if (list.length) {
+        const l = list.filter((_, i) => d.querySelector(`[data-pick="${i}"]`).checked);
+        if (l.length) return next(l);
+        err.textContent = 'En az bir uygulama seçin.';
+        return;
+      }
+      try {
+        list = await invoke('uygulama_ara', { yol: path.value });
+        if (list.length === 1) return next(list);
+        found.innerHTML = `<div class="sys-list short">${list.map((x, i) => `<label class="sys-item"><input type="checkbox" data-pick="${i}"><span class="grow">${esc(x.klasor)}<small>${esc(x.baslik)}</small></span></label>`).join('')}</div>`;
+      } catch (x) { err.textContent = String(x); }
+    };
+    path.focus();
+  });
+}
+
 function renderDetail(c) {
   const a = aggregate(c);
   const tabs = `
     <div class="tabs">
       <button class="tab ${state.tab === 'sistemler' ? 'active' : ''}" data-tab="sistemler">Bağlantılar</button>
+      <button class="tab ${state.tab === 'uygulamalar' ? 'active' : ''}" data-tab="uygulamalar">Uygulamalar</button>
       ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar">Kurallar (CLAUDE.md)</button>` : ''}
       <button class="tab ${state.tab === 'yedekler' ? 'active' : ''}" data-tab="yedekler">Yedekler</button>
     </div>`;
@@ -794,6 +1001,8 @@ function renderDetail(c) {
     if (state.rules[c.id] === undefined) {
       invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = `Okunamadı: ${e}`; render(); });
     }
+  } else if (state.tab === 'uygulamalar') {
+    body = appList(c);
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
@@ -1213,6 +1422,14 @@ $('#main').addEventListener('click', async (e) => {
   if (t.dataset.usagePage) return call('kullanim_sayfasi', { arac: t.dataset.usagePage }).catch(() => {});
   if ('usageRefresh' in t.dataset) return loadUsage(true, true);
   if ('rulesReset' in t.dataset) return resetRules();
+  if (t.dataset.more) {
+    const k = t.dataset.more;
+    if (!state.open.delete(k)) state.open.add(k);
+    render();
+    return document.querySelector(`[data-more="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+  }
+  if ('appDownload' in t.dataset && c) return downloadDialog(c);
+  if ('appCopy' in t.dataset && c) return copyDialog(c);
   if ('migrate' in t.dataset && c) return migrateDialog(c);
   if (t.dataset.caEdit && c) return certDialog(c, c.systems.find((s) => s.name === t.dataset.caEdit));
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; return render(); }

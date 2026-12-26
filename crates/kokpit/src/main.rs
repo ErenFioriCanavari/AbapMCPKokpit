@@ -10,6 +10,7 @@ mod kullanim;
 mod musteri;
 mod sapgui;
 mod sistem;
+mod uygulama;
 mod yedek;
 
 use serde::Serialize;
@@ -286,6 +287,50 @@ async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Re
     .await
 }
 
+#[tauri::command]
+fn uygulamalar(p: State<'_, Paths>, id: String) -> Result<Vec<uygulama::App>, String> {
+    musteri::find(&p.mcp, &id)?;
+    Ok(uygulama::list(&p.mcp.join(&id)))
+}
+
+/// SAP'deki Z/Y uygulamaları.
+#[tauri::command]
+async fn bsp_listesi(p: State<'_, Paths>, id: String, sistem: String) -> Result<uygulama::BspList, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || {
+        let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
+        uygulama::remote(&uygulama::connect(&s)?, &std::env::temp_dir())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn uygulama_indir(p: State<'_, Paths>, id: String, sistem: String, bsp: String, klasor: String, aciklama: String, paket: String) -> Result<usize, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || {
+        let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
+        let d = uygulama::Download { bsp: &bsp, klasor: &klasor, aciklama: &aciklama, paket: &paket };
+        uygulama::download(&mcp.join(&id), &uygulama::connect(&s)?, &d)
+    })
+    .await
+}
+
+/// Verilen klasördeki kopyalanabilir uygulamalar.
+#[tauri::command]
+async fn uygulama_ara(yol: String) -> Result<Vec<uygulama::Candidate>, String> {
+    arka_planda(move || uygulama::candidates(&yol)).await
+}
+
+#[tauri::command]
+async fn uygulama_kopyala(p: State<'_, Paths>, id: String, yol: String, klasor: String) -> Result<String, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || {
+        musteri::find(&mcp, &id)?;
+        uygulama::copy(&mcp.join(&id), &yol, &klasor)
+    })
+    .await
+}
+
 fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
     let mcp = find_mcp_dir().unwrap_or_default();
@@ -335,7 +380,12 @@ fn main() {
             kural_degistir,
             kurallari_sifirla,
             sertifika_kaydet,
-            adt_gecir
+            adt_gecir,
+            uygulamalar,
+            bsp_listesi,
+            uygulama_indir,
+            uygulama_ara,
+            uygulama_kopyala
         ])
         .run(tauri::generate_context!())
         .expect("SAP Kokpit başlatılamadı");
