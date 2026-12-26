@@ -10,11 +10,18 @@ SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek
 
 Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude Code](https://claude.com/claude-code). Müşteri sistemlerine erişim için VPN gerekebilir.
 
+## Genel bakış
+Eksikler (girilmemiş şifre, ayar hatası, ulaşılamayan sistem) **Yapılacaklar** altında, düzelten butonla birlikte listelenir. Her müşteri VS Code veya Claude ile tek tıkla açılır. `Ctrl+F` ile müşteri aranır, `Enter` çerçeveli olanı açar.
+
+Noktalar: yeşil hazır, sarı şifre veya ayar eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir), kırmızı ayar hatası.
+
 ## Fiori uygulamaları
 Müşteri sayfasındaki **Uygulamalar** sekmesi o müşterinin klasöründeki Fiori uygulamalarını gösterir.
 
 - **Sistemden indir:** SAP'deki Z ve Y ile başlayan BSP uygulamalarını listeler. Seçilenler `<müşteri>\<uygulama>\webapp` altına iner; `package.json`, `ui5*.yaml` ve `.gitignore` eklenir. SAP'den yalnızca okunur. `test` ve `localService` klasörleri deploy sırasında dışarıda bırakıldıysa sistemden de gelmez.
 - **Klasörden ekle:** Bilgisayardaki uygulamayı müşteri klasörüne kopyalar. `node_modules`, `dist` ve şifre içerebilen `.env` kopyalanmaz.
+
+Satırdaki **VS Code** ve **Claude** butonları müşteri klasörünü açar ve seçilen uygulamayı gösterir; SAP bağlantısı ve kurallar müşteri klasöründedir.
 
 Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `CLAUDE.md`) içindeki uygulama tablosu yenilenir.
 

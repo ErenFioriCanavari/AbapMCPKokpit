@@ -110,7 +110,8 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
   border: 0; border-radius: var(--r-sm); background: transparent;
   text-align: left; cursor: default;
 }
-.nav-item:hover { background: var(--subtle); }
+.nav-item:hover, .nav-item.hit { background: var(--subtle); }
+.nav-item.hit { box-shadow: inset 0 0 0 1px var(--accent); }
 .nav-item.active { background: var(--subtle-2); }
 .nav-item.active::before {
   content: ""; position: absolute; left: 0; top: 50%; translate: 0 -50%;
@@ -133,6 +134,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .dot.ok { background: var(--ok); }
 .dot.part { background: var(--warn); }
 .dot.bad { background: var(--bad); }
+.dot.off { background: transparent; box-shadow: inset 0 0 0 2px var(--wait); }
 .dot.wait { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 
@@ -182,7 +184,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .page-sub { color: var(--text-2); margin: 0 0 24px; }
 .section-title { font: 600 14px/20px var(--font); margin: 28px 0 10px; color: var(--text); }
 
-/* Genel bakış: özet kutucukları */
+/* Kullanım: özet kutucukları */
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .stat {
   background: var(--card); border: 1px solid var(--stroke); border-radius: var(--r);
@@ -194,23 +196,18 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .bar { height: 4px; border-radius: 2px; background: var(--subtle-2); margin-top: 10px; overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 2px; background: var(--ok); transition: width .4s; }
 
-/* Genel bakış: müşteri kutucukları */
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.tile {
-  position: relative; overflow: hidden;
-  background: var(--card); border: 1px solid var(--stroke); border-radius: var(--r);
-  padding: 16px 16px 14px; cursor: default; text-align: left; box-shadow: var(--shadow);
-  transition: background .12s, transform .12s;
-}
-.tile:hover { background: var(--card-hover); }
-.tile:active { transform: scale(.995); }
-.tile::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--item-c); }
-.tile-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.tile-name { font: 600 15px/20px var(--font-display); }
-.tile-kind { font-size: 12px; color: var(--text-3); }
-.tile-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; color: var(--text-2); }
-.tile-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile-row .ms { font: 12px var(--mono); color: var(--text-3); }
+/* Genel bakış: müşteri satırları */
+.row.cust { padding: 0 18px 0 0; gap: 8px; }
+.row.cust:hover { background: var(--subtle); }
+.cust-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; border: 0; background: transparent; text-align: left; cursor: default; }
+.cust-name { width: 190px; flex: none; min-width: 0; }
+.cust-name > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cust-list { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--text-2); }
+.cust-sys { display: inline-flex; align-items: center; gap: 7px; }
+.cust-sys .lock svg { width: 12px; height: 12px; display: block; }
+.cust-sys .lock { width: 12px; height: 12px; }
+.row-desc.bad-text { color: var(--bad); }
+.row-desc.warn-text { color: var(--warn); }
 
 /* Ayrıntı sayfası başlığı */
 .hero { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 8px; }
@@ -482,3 +479,7 @@ table.usage {
 .app-state { font-size: 12px; margin-top: 4px; color: var(--text-2); }
 .app-state.ok { color: var(--ok); }
 .app-state.bad { color: var(--bad); }
+.row.more.group { padding: 13px 18px; }
+.row.more.group .row-label { font-weight: 600; }
+.row.more.group .row-desc { margin-left: 8px; }
+.rule-bar { margin-bottom: 16px; }

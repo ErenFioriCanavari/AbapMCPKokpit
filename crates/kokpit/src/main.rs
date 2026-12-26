@@ -88,9 +88,14 @@ async fn durum(p: State<'_, Paths>, id: String) -> Result<islem::Status, String>
 }
 
 #[tauri::command]
-fn calistir(p: State<'_, Paths>, id: String, islem: String) -> Result<String, String> {
+fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<String>) -> Result<String, String> {
     let c = musteri::find(&p.mcp, &id)?;
-    islem::run(&p.mcp, &c, &islem)
+    if let Some(a) = &uygulama {
+        if !uygulama::list(&p.mcp.join(&id)).iter().any(|x| &x.klasor == a) {
+            return Err(format!("{a} uygulaması bulunamadı; Yenile'ye basın."));
+        }
+    }
+    islem::run(&p.mcp, &c, &islem, uygulama.as_deref())
 }
 
 #[tauri::command]

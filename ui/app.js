@@ -22,6 +22,7 @@ const state = {
   settings: null,      // { gelistirici, katalog, rulesOff, customers, hata } ; yoksa okunuyor
   ruleScope: '',       // Kurallar sayfasında seçili müşteri; boşsa tüm müşteriler
   ruleQuery: '',
+  ruleOpen: new Map(), // kural grubu -> kullanıcının seçtiği açık/kapalı; yoksa kapalı kuralı olan grup açık gelir
   update: null,        // { surum, notlar } ; yeni sürüm varsa
 };
 
@@ -70,15 +71,32 @@ function kindLabel(c) {
   return 'Bilinmiyor';
 }
 
-/** Müşterinin tüm uçları (sistemler + cloud portu) için toplu durum. */
-function aggregate(c) {
+const pwMissing = (s) => Boolean(s.plainPassword || (s.credTarget && !s.credSaved));
+
+/** Tek bir bağlantının durumu. Eksik şifre, port açık olsa da önce söylenir: bağlantı onsuz çalışmaz. */
+function systemState(c, s) {
   const st = state.statuses[c.id];
-  const total = c.systems.length + (c.cloud ? 1 : 0);
-  if (!st) return { cls: 'wait', ok: 0, total };
-  let ok = c.systems.filter((s) => st.systems[s.name]?.ok).length;
-  if (c.cloud && st.cloud?.ok) ok++;
-  const cls = total === 0 ? '' : ok === total ? 'ok' : ok === 0 ? 'bad' : 'part';
-  return { cls, ok, total };
+  if (pwMissing(s)) return { cls: 'part', text: s.plainPassword ? '.env içinde açık şifre' : 'Şifre eksik' };
+  if (!st) return { cls: 'wait', text: 'Kontrol ediliyor' };
+  return st.systems[s.name]?.ok ? { cls: 'ok', text: 'Hazır' } : { cls: 'off', text: 'Ulaşılamıyor' };
+}
+
+function cloudState(c) {
+  const st = state.statuses[c.id];
+  if (!st) return { cls: 'wait', text: 'Kontrol ediliyor' };
+  return st.cloud?.ok ? { cls: 'ok', text: 'Açık' } : { cls: 'off', text: 'VS Code kapalı' };
+}
+
+/** Müşterinin durumu: en çok ilgi isteyen bağlantınınki. */
+function aggregate(c) {
+  if (c.problems.length) return { cls: 'bad', text: 'Ayar hatası' };
+  const all = [...c.systems.map((s) => systemState(c, s)), ...(c.cloud ? [cloudState(c)] : [])];
+  if (!all.length) return { cls: '', text: 'Bağlantı yok' };
+  for (const cls of ['part', 'wait', 'off']) {
+    const hit = all.filter((x) => x.cls === cls);
+    if (hit.length) return { cls, text: hit.length < all.length && cls !== 'wait' ? `${hit[0].text} (${hit.length}/${all.length})` : hit[0].text };
+  }
+  return all[0];
 }
 
 function toast(msg, kind = 'ok') {
@@ -192,7 +210,7 @@ function renderSetup(dir) {
 // ---------- Kenar çubuğu ----------
 
 function renderNav() {
-  const q = fold(state.query);
+  const q = fold(state.query.trim());
   const match = (c) => !q || fold(`${c.id} ${c.label} ${c.summary}`).includes(q);
   const item = (c) => {
     const a = aggregate(c);
@@ -201,11 +219,12 @@ function renderNav() {
       <button class="nav-item ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
         <span class="nav-swatch">${esc(initials(c.id))}</span>
         <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${c.problems.length ? '<span style="color:var(--bad)">Ayar hatası</span>' : esc(sub)}</div></span>
-        <span class="dot ${a.cls}" title="${a.ok}/${a.total} port açık"></span>
+        <span class="dot ${a.cls}" title="${esc(a.text)}"></span>
       </button>`;
   };
   const own = state.customers.filter((c) => !c.isCustomer && match(c));
   const cust = state.customers.filter((c) => c.isCustomer && match(c));
+  const first = q ? [...own, ...cust][0] : null; // aramada Enter bunu açar
   $('#nav').innerHTML = `
     <button class="nav-item ${state.view === 'home' ? 'active' : ''}" data-view="home">
       <span class="nav-swatch home">${ICON.home}</span>
@@ -216,6 +235,8 @@ function renderNav() {
     ${own.length ? `<div class="nav-group">Şirket içi</div>${own.map(item).join('')}` : ''}
     ${cust.length ? `<div class="nav-group">Müşteriler</div>${cust.map(item).join('')}` : ''}
     ${!own.length && !cust.length ? '<div class="nav-group">Sonuç yok</div>' : ''}`;
+  state.firstHit = first?.id ?? null;
+  if (first) $(`#nav [data-view="${CSS.escape(first.id)}"]`).classList.add('hit');
 }
 
 function renderFooter() {
@@ -226,67 +247,61 @@ function renderFooter() {
 
 // ---------- Genel bakış ----------
 
+/** Kullanıcının düzeltmesi gereken eksikler: [{ baslik, aciklama, buton }] */
+function todos() {
+  const list = [];
+  const add = (baslik, aciklama, buton) => list.push({ baslik, aciklama, buton });
+  // Tek hamlede çok şey düzeltenler üstte.
+  const down = state.customers.filter((c) => c.systems.some((s) => state.statuses[c.id] && !state.statuses[c.id].systems[s.name]?.ok));
+  if (down.length) add('Porta ulaşılamıyor · VPN açık mı?', esc(down.map((c) => c.id).join(', ')), '<button class="btn small" data-retry>Yeniden dene</button>');
+  if (state.settings && !state.settings.gelistirici && state.customers.some(isAdt)) {
+    add('Ayarlar', "Geliştirici adı boş; Claude request'e yazamaz", `<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
+  }
+  for (const c of state.customers) {
+    for (const p of c.problems) add(esc(c.id), esc(p), `<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
+    for (const s of c.systems.filter(pwMissing)) {
+      const pw = s.credTarget && !s.credSaved;
+      add(`${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? 'Şifre .env dosyasında açık metin olarak duruyor' : 'Şifre girilmemiş; bağlantı açılmaz',
+        pw ? `<button class="btn small" data-cust="${esc(c.id)}" data-pw="${esc(s.name)}">Şifre gir</button>` : `<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
+    }
+  }
+  return list;
+}
+
+const TODO_MAX = 5;
+
 function renderHome() {
   const cs = state.customers;
-  const systems = cs.flatMap((c) => c.systems.map((s) => ({ c, s })));
-  let reachOk = 0, reachTotal = 0, checking = false;
-  for (const c of cs) {
+  const n = cs.reduce((t, c) => t + c.systems.length, 0);
+  const todo = todos();
+  const all = state.open.has('#yapilacak');
+  const sys = (x, name, title, lock = false) => `<span class="cust-sys" title="${esc(title)}"><span class="dot ${x.cls}"></span>${esc(name)}${lock ? `<span class="lock" title="Salt okunur">${ICON.lock}</span>` : ''}</span>`;
+  const row = (c) => {
     const a = aggregate(c);
-    reachOk += a.ok; reachTotal += a.total;
-    if (a.cls === 'wait') checking = true;
-  }
-  const vaultSys = systems.filter(({ s }) => s.credTarget || s.plainPassword);
-  const vaultOk = vaultSys.filter(({ s }) => s.credSaved).length;
-  const ro = systems.filter(({ s }) => s.readOnly).length;
-  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
-
-  const stat = (label, val, total, barPct, color) => `
-    <div class="stat">
-      <div class="stat-label">${label}</div>
-      <div class="stat-value">${val}${total !== null ? ` <small>/ ${total}</small>` : ''}</div>
-      ${barPct !== null ? `<div class="bar"><i style="width:${barPct}%;${color ? `background:${color}` : ''}"></i></div>` : ''}
-    </div>`;
-
-  const tile = (c) => {
-    const st = state.statuses[c.id];
-    const rows = c.systems.map((s) => {
-      const r = st?.systems[s.name];
-      return `<div class="tile-row"><span class="dot ${!st ? 'wait' : r?.ok ? 'ok' : 'bad'}"></span>
-        <span class="grow">${esc(s.name)} · <span class="mono">${esc(hostOf(s.url))}</span></span>
-        ${s.readOnly ? '<span class="badge">Salt okunur</span>' : ''}
-        ${r?.ok ? `<span class="ms">${r.ms} ms</span>` : ''}</div>`;
-    });
-    if (c.cloud) {
-      const r = st?.cloud;
-      rows.push(`<div class="tile-row"><span class="dot ${!st ? 'wait' : r?.ok ? 'ok' : 'bad'}"></span>
-        <span class="grow">ADT MCP · <span class="mono">port ${esc(c.cloud.port)}</span></span>
-        <span class="badge">${r?.ok ? 'Açık' : st ? 'Kapalı' : '…'}</span></div>`);
-    }
     return `
-      <button class="tile" data-view="${esc(c.id)}" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
-        <div class="tile-head">
+      <div class="row cust" style="--item-c:${esc(c.color)};--on-c:${readable(c.color)}">
+        <button class="cust-open" data-view="${esc(c.id)}">
           <span class="nav-swatch">${esc(initials(c.id))}</span>
-          <div><div class="tile-name">${esc(c.id)}</div><div class="tile-kind">${c.isCustomer ? 'Müşteri' : 'Şirket içi'} · ${kindLabel(c)}</div></div>
-        </div>
-        ${rows.join('') || '<div class="tile-row">Bağlantı tanımı yok</div>'}
-        ${c.problems.length ? `<div class="tile-row" title="${esc(c.problems.join('\n'))}"><span class="badge bad">Ayar hatası</span><span class="grow">${esc(c.problems[0])}</span></div>` : ''}
-      </button>`;
+          <span class="cust-name"><span class="row-label">${esc(c.id)}</span><span class="row-desc ${a.cls === 'bad' ? 'bad-text' : a.cls === 'part' ? 'warn-text' : ''}">${esc(a.text)}</span></span>
+          <span class="cust-list">${c.systems.map((s) => { const x = systemState(c, s); return sys(x, s.name, `${x.text} · ${hostOf(s.url)}${s.readOnly ? ' · salt okunur' : ''}`, s.readOnly); }).join('')}${c.cloud ? sys(cloudState(c), 'ADT MCP', `${cloudState(c).text} · port ${c.cloud.port}`) : ''}</span>
+        </button>
+        <button class="btn small" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
+        <button class="btn small" data-cust="${esc(c.id)}" data-act="claude" title="Claude'u bu müşterinin klasöründe açar">${ICON.term} Claude</button>
+      </div>`;
   };
+  const group = (title, l) => (l.length ? `<div class="section-title">${title}</div><div class="card"><div class="rows">${l.map(row).join('')}</div></div>` : '');
 
   return `
     <div class="page">
       <h1 class="page-title">Genel bakış</h1>
-      <p class="page-sub">${cs.length} klasör · ${systems.length} SAP bağlantısı${cs.some((c) => c.cloud) ? ` · ${cs.filter((c) => c.cloud).length} Public Cloud` : ''}</p>
-      <div class="stats">
-        ${stat('Açık portlar', checking ? '…' : reachOk, reachTotal, checking ? 0 : pct(reachOk, reachTotal))}
-        ${stat('Şifresi Windows kasasında', vaultOk, vaultSys.length, pct(vaultOk, vaultSys.length), vaultOk < vaultSys.length ? 'var(--warn)' : '')}
-        ${stat('Salt okunur bağlantı', ro, systems.length, pct(ro, systems.length), 'var(--accent)')}
-        ${stat('Müşteri / şirket içi', `${cs.filter((c) => c.isCustomer).length} / ${cs.filter((c) => !c.isCustomer).length}`, null, null)}
-      </div>
-      <div class="section-title">Şirket içi sistemler</div>
-      <div class="tiles">${cs.filter((c) => !c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
-      <div class="section-title">Müşteri sistemleri</div>
-      <div class="tiles">${cs.filter((c) => c.isCustomer).map(tile).join('') || '<div class="empty">Yok</div>'}</div>
+      <p class="page-sub">${cs.length} müşteri klasörü · ${n} SAP bağlantısı</p>
+      ${todo.length ? `<div class="section-title">Yapılacaklar</div><div class="card"><div class="rows">
+        ${(all ? todo : todo.slice(0, TODO_MAX)).map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}
+        ${todo.length > TODO_MAX ? `<button class="row more" data-more="#yapilacak" aria-expanded="${all}"><span class="row-main row-desc">${all ? 'Daha az göster' : `${todo.length - TODO_MAX} eksik daha`}</span><span class="chev">${ICON.chev}</span></button>` : ''}
+      </div></div>` : ''}
+      ${group('Şirket içi', cs.filter((c) => !c.isCustomer))}
+      ${group('Müşteriler', cs.filter((c) => c.isCustomer))}
+      ${cs.length ? '' : '<div class="empty">Henüz müşteri yok. <b>Sistem ekle</b> ile başlayın.</div>'}
     </div>`;
 }
 
@@ -502,7 +517,15 @@ function renderRules() {
       </label>`;
   };
   const groups = s.katalog.categories.map((k) => [k, hits.filter((r) => r.category === k)]).filter(([, l]) => l.length)
-    .map(([k, l]) => `<div class="section-title">${esc(k)}</div><div class="card"><div class="rows">${l.map(row).join('')}</div></div>`).join('');
+    .map(([k, l]) => {
+      const shut = l.filter((r) => !ruleOn(r.id, scope)).length;
+      const open = Boolean(q) || (state.ruleOpen.get(k) ?? shut > 0);
+      return `<div class="card"><div class="rows">
+        <button class="row more group" data-group="${esc(k)}" aria-expanded="${open}" ${q ? 'disabled' : ''}>
+          <span class="row-main"><span class="row-label">${esc(k)}</span> <span class="row-desc">${l.length} kural${q ? '' : shut ? `, <span class="warn-text">${shut} kapalı</span>` : ', hepsi açık'}</span></span>
+          <span class="chev">${ICON.chev}</span></button>
+        ${open ? l.map(row).join('') : ''}</div></div>`;
+    }).join('');
 
   let note = '';
   if (c && !isAdt(c)) note = `${esc(c.id)} hâlâ vsp ile bağlanıyor. Bu kurallar, müşteri sap-adt sunucusuna geçene kadar uygulanmaz.`;
@@ -624,7 +647,7 @@ function statusPill(r, checking, okText = 'Port açık', badText = 'Port kapalı
   if (checking) return '<span class="pill"><span class="dot wait"></span>Kontrol ediliyor</span>';
   return r?.ok
     ? `<span class="pill ok"><span class="dot ok"></span>${okText} <span class="ms">${r.ms} ms</span></span>`
-    : `<span class="pill bad"><span class="dot bad"></span>${badText}</span>`;
+    : `<span class="pill"><span class="dot off"></span>${badText}</span>`;
 }
 
 function systemCard(c, s) {
@@ -808,7 +831,10 @@ function appList(c) {
       <div class="row"><span class="row-icon">${ICON.folder}</span><div class="row-main">
         <div class="row-label">${esc(a.klasor)}</div>
         <div class="row-desc">${esc([a.baslik, a.appId !== a.baslik && a.appId].filter(Boolean).join(' · '))}</div></div>
-        ${a.bsp ? `<span class="badge" title="SAP'deki BSP adı">${esc(a.bsp)}</span>` : ''}</div>`).join('');
+        ${a.bsp ? `<span class="badge" title="SAP'deki BSP adı">${esc(a.bsp)}</span>` : ''}
+        <button class="btn small" data-act="vscode" data-app="${esc(a.klasor)}" title="Müşteri klasörünü bu uygulamanın manifest.json dosyasıyla açar" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
+        <button class="btn small" data-act="claude" data-app="${esc(a.klasor)}" title="Claude'u bu uygulama üzerinde çalışmak için açar">${ICON.term} Claude</button>
+        <button class="btn small" data-act="klasor" data-app="${esc(a.klasor)}" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button></div>`).join('');
   return `
     <div class="tab-bar"><span>${list.length ? `${list.length} uygulama` : ''}</span><div class="actions">
       ${c.systems.length ? '<button class="btn accent" data-app-download>Sistemden indir</button>' : ''}
@@ -990,7 +1016,7 @@ function renderDetail(c) {
     <div class="tabs">
       <button class="tab ${state.tab === 'sistemler' ? 'active' : ''}" data-tab="sistemler">Bağlantılar</button>
       <button class="tab ${state.tab === 'uygulamalar' ? 'active' : ''}" data-tab="uygulamalar">Uygulamalar</button>
-      ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar">Kurallar (CLAUDE.md)</button>` : ''}
+      ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar" title="Claude'un bu müşteride okuduğu CLAUDE.md dosyası">Talimatlar</button>` : ''}
       <button class="tab ${state.tab === 'yedekler' ? 'active' : ''}" data-tab="yedekler">Yedekler</button>
     </div>`;
   let body;
@@ -1006,9 +1032,10 @@ function renderDetail(c) {
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
-    body = c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
+    body = c.cloud ? '' : `<div class="tab-bar"><span>${c.systems.length ? `${c.systems.length} bağlantı` : ''}</span><button class="btn" data-sys-add>Bu müşteriye sistem ekle</button></div>`;
+    body += c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
-    if (!body) body = '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
+    if (!c.systems.length && !c.cloud) body += '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
     if (c.systems.length && !c.cloud && !isAdt(c)) {
       body += `<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
         <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
@@ -1028,7 +1055,7 @@ function renderDetail(c) {
           <div class="badges">
             <span class="badge cust">${c.isCustomer ? 'Müşteri' : 'Şirket içi'}</span>
             <span class="badge">${kindLabel(c)}</span>
-            ${a.total ? `<span class="badge ${a.cls === 'ok' ? 'ok' : a.cls === 'wait' ? '' : a.cls === 'part' ? 'warn' : 'bad'}">${a.cls === 'wait' ? 'Kontrol ediliyor' : `${a.ok}/${a.total} port açık`}</span>` : ''}
+            <span class="badge ${{ ok: 'ok', part: 'warn', bad: 'bad' }[a.cls] ?? ''}">${esc(a.text)}</span>
           </div>
         </div>
         <div class="actions">
@@ -1244,9 +1271,9 @@ function readable(hex) {
 }
 
 /** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
-async function addSystemDialog() {
+async function addSystemDialog(target = null) {
   const list = await call('sap_listesi').catch(() => []);
-  if (!list.length) return newSystemForm(null);
+  if (!list.length) return newSystemForm(null, [], target);
   // Sunucu -> ekli client'lar. Aynı sistem başka bir client ile yeniden eklenebilir.
   const added = new Map();
   for (const s of state.customers.flatMap((c) => c.systems)) {
@@ -1255,7 +1282,7 @@ async function addSystemDialog() {
   }
   openDialog(`
     <div class="dialog-body">
-      <h2>Hangi sistemi ekleyelim?</h2>
+      <h2>${target ? `${esc(target.id)}: hangi sistemi ekleyelim?` : 'Hangi sistemi ekleyelim?'}</h2>
       <div class="input"><input id="sys-q" placeholder="Müşteri, sistem adı veya SID ara" autocomplete="off" spellcheck="false"></div>
       <div class="sys-list" id="sys-list"></div>
     </div>
@@ -1285,23 +1312,25 @@ async function addSystemDialog() {
     });
     d.querySelector('#sys-list').addEventListener('click', (e) => {
       const b = e.target.closest('[data-sys]');
-      if (b) { const s = list[Number(b.dataset.sys)]; newSystemForm(s, added.get(s.host)); }
+      if (b) { const s = list[Number(b.dataset.sys)]; newSystemForm(s, added.get(s.host), target); }
     });
-    d.querySelector('[data-manual]').onclick = () => newSystemForm(null);
+    d.querySelector('[data-manual]').onclick = () => newSystemForm(null, [], target);
     d.querySelector('[data-no]').onclick = close;
     q.focus();
   });
 }
 
 /** 2. adım: kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
-function newSystemForm(s, used = []) {
+function newSystemForm(s, used = [], target = null) {
   const field = (label, inner) => `<label class="field"><span>${label}</span><div class="input">${inner}</div></label>`;
   const text = (id, value, ph = '') => `<input id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
-  const name = field('Müşteri adı', text('ns-name', s?.musteri ?? '', 'Örn. Örnek Holding'));
+  // Müşteri sayfasından gelindiyse ad bellidir ve değiştirilmez.
+  const name = target ? `<input type="hidden" id="ns-name" value="${esc(target.id)}">` : field('Müşteri adı', text('ns-name', s?.musteri ?? '', 'Örn. Örnek Holding'));
   openDialog(`
     <form id="ns-form">
       <div class="dialog-body scroll">
         <h2>${s ? esc(s.ad) : 'Yeni sistem'}</h2>
+        ${target ? `<p><b>${esc(target.id)}</b> müşterisine eklenecek.</p>` : ''}
         ${s ? '' : name + field('Sunucu', text('ns-host', '', '10.0.0.5 veya https://sunucu:44300'))}
         <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', clientInput('ns-client', CLIENTS.find((x) => !used.includes(x)) ?? ''))}</div>
         ${used.length ? `<div class="addr">Bu sistem client ${esc(used.join(', '))} ile zaten ekli. İkinci bağlantı salt okunur ve kilitli eklenir.</div>` : ''}
@@ -1312,7 +1341,7 @@ function newSystemForm(s, used = []) {
           <div class="form-2">${field('Sistem türü', `<select id="ns-role">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === (s?.rol ?? 'Dev') ? 'selected' : ''}>${v}</option>`).join('')}</select>`)}${field('SID', text('ns-sid', s?.sid ?? ''))}</div>
           ${s ? field('Adres', text('ns-url', '', 'Otomatik bulunur')) : ''}
           ${field('İzinli paketler', text('ns-pkg', 'ZPP, ZMM'))}
-          <label class="check"><input type="checkbox" id="ns-ext" ${s && !s.dis ? '' : 'checked'}> Müşteri sistemi (şirket içi değil)</label>
+          <label class="check" ${target ? 'hidden' : ''}><input type="checkbox" id="ns-ext" ${(target ? target.isCustomer : !s || s.dis) ? 'checked' : ''}> Müşteri sistemi (şirket içi değil)</label>
         </details>
         <p>Sistem <b>salt okunur</b> olarak eklenir. Test ve canlı sistemlerde bu ayar kilitlidir.</p>
         <div class="error" id="ns-err"></div>
@@ -1323,7 +1352,7 @@ function newSystemForm(s, used = []) {
     const el = (id) => d.querySelector('#ns-' + id);
     const val = (id) => el(id).value.trim();
     d.querySelector('[data-no]').onclick = close;
-    el(s ? 'user' : 'name').focus();
+    el(s ? 'user' : target ? 'host' : 'name').focus();
 
     // Adres arka planda aranır; siz kullanıcı ve şifreyi yazarken biter.
     let probe = null;
@@ -1415,9 +1444,17 @@ $('#nav').addEventListener('click', (e) => {
 $('#main').addEventListener('click', async (e) => {
   const t = e.target.closest('button, [data-view]');
   if (!t) return;
-  const c = state.customers.find((x) => x.id === state.view);
+  const c = state.customers.find((x) => x.id === (t.dataset.cust ?? state.view));
 
-  if (t.dataset.view && t.classList.contains('tile')) return go(t.dataset.view);
+  if (t.dataset.view) return go(t.dataset.view);
+  if ('retry' in t.dataset) return checkAll(true);
+  if ('sysAdd' in t.dataset && c) return addSystemDialog(c);
+  if (t.dataset.group) {
+    const k = t.dataset.group;
+    state.ruleOpen.set(k, t.getAttribute('aria-expanded') !== 'true');
+    render();
+    return document.querySelector(`[data-group="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+  }
   if (t.dataset.days) { state.usageDays = Number(t.dataset.days); return render(); }
   if (t.dataset.usagePage) return call('kullanim_sayfasi', { arac: t.dataset.usagePage }).catch(() => {});
   if ('usageRefresh' in t.dataset) return loadUsage(true, true);
@@ -1436,7 +1473,7 @@ $('#main').addEventListener('click', async (e) => {
 
   if (t.dataset.act && c) {
     t.disabled = true;
-    try { toast(`${c.id}: ${await call('calistir', { id: c.id, islem: t.dataset.act })}`); } catch {}
+    try { toast(`${c.id}: ${await call('calistir', { id: c.id, islem: t.dataset.act, uygulama: t.dataset.app ?? null })}`); } catch {}
     setTimeout(() => { t.disabled = false; }, 1200);
     return;
   }
@@ -1534,7 +1571,7 @@ $('#main').addEventListener('submit', async (e) => {
 });
 
 $('#main').addEventListener('change', async (e) => {
-  if (e.target.id === 'rule-scope') { state.ruleScope = e.target.value; return render(); }
+  if (e.target.id === 'rule-scope') { state.ruleScope = e.target.value; state.ruleOpen.clear(); return render(); }
   if (e.target.dataset.rule) return toggleRule(e.target);
   const cb = e.target.closest('[data-ro]');
   const c = state.customers.find((x) => x.id === state.view);
@@ -1558,8 +1595,16 @@ $('#main').addEventListener('change', async (e) => {
 });
 
 $('#q').addEventListener('input', (e) => { state.query = e.target.value; renderNav(); });
+$('#q').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== 'Escape') return;
+  const hit = e.key === 'Enter' ? state.firstHit : null;
+  if (e.key === 'Enter' && !hit) return;
+  e.target.value = '';
+  state.query = '';
+  if (hit) { go(hit); e.target.blur(); } else renderNav();
+});
 $('#btn-refresh').addEventListener('click', refresh);
-$('#btn-add').addEventListener('click', addSystemDialog);
+$('#btn-add').addEventListener('click', () => addSystemDialog());
 $('#btn-update').addEventListener('click', installUpdate);
 $('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
 
@@ -1567,7 +1612,7 @@ document.addEventListener('keydown', (e) => {
   if (document.body.classList.contains('setup')) { if (e.key === 'F5') e.preventDefault(); return; }
   if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); refresh(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); if (!$('#modal-root').children.length) addSystemDialog(); }
-  if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (!$('#modal-root').children.length) { $('#q').focus(); $('#q').select(); } }
 });
 document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .md')) e.preventDefault(); });
 
