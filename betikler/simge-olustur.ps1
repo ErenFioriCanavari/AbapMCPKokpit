@@ -1,5 +1,5 @@
 ﻿# SAP Kokpit uygulama simgesini (icon.png + çok boyutlu icon.ico) üretir.
-# Simge: koyu mavi yuvarlak kare üzerinde gösterge kadranı ve ibresi.
+# Simge: komut oku (Claude) ve bağlı sistemler (Dev, Test, kırmızı Canlı). Aynı çizim ui/index.html içinde de var.
 Add-Type -AssemblyName System.Drawing
 $dir = Join-Path (Split-Path $PSScriptRoot -Parent) 'crates\kokpit\icons'
 
@@ -21,24 +21,19 @@ function New-Icon([int]$size) {
     $bg = New-Object Drawing.Drawing2D.LinearGradientBrush (New-Object Drawing.PointF 0, 0), (New-Object Drawing.PointF $size, $size), ([Drawing.Color]::FromArgb(255, 30, 58, 138)), ([Drawing.Color]::FromArgb(255, 14, 116, 144))
     $g.FillPath($bg, $path)
 
-    # Kadran yayı (gri iz + renkli dolu kısım)
-    $cx = 128 * $s; $cy = 150 * $s; $rad = 78 * $s
-    $rect = New-Object Drawing.RectangleF ($cx - $rad), ($cy - $rad), (2 * $rad), (2 * $rad)
-    $track = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(70, 255, 255, 255)), (20 * $s)
-    $track.StartCap = 'Round'; $track.EndCap = 'Round'
-    $g.DrawArc($track, $rect, 150, 240)
-    $arc = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(255, 52, 211, 153)), (20 * $s)
-    $arc.StartCap = 'Round'; $arc.EndCap = 'Round'
-    $g.DrawArc($arc, $rect, 150, 150)
-
-    # İbre
-    $ang = (300 - 360) * [Math]::PI / 180
-    $nx = $cx + [Math]::Cos($ang) * ($rad - 18 * $s); $ny = $cy + [Math]::Sin($ang) * ($rad - 18 * $s)
-    $needle = New-Object Drawing.Pen ([Drawing.Color]::White), (14 * $s)
-    $needle.StartCap = 'Round'; $needle.EndCap = 'Round'
-    $g.DrawLine($needle, $cx, $cy, $nx, $ny)
-    $g.FillEllipse([Drawing.Brushes]::White, $cx - 16 * $s, $cy - 16 * $s, 32 * $s, 32 * $s)
-
+    # Çizgiler 256'lık karede: komut oku + üç sistem
+    $line = {
+        param($color, $width, [single[]]$xy)
+        $pen = New-Object Drawing.Pen ([Drawing.ColorTranslator]::FromHtml($color)), ($width * $s)
+        $pen.StartCap = 'Round'; $pen.EndCap = 'Round'; $pen.LineJoin = 'Round'
+        $pts = for ($i = 0; $i -lt $xy.Count; $i += 2) { New-Object Drawing.PointF ($xy[$i] * $s), ($xy[$i + 1] * $s) }
+        $g.DrawLines($pen, [Drawing.PointF[]]$pts)
+        $pen.Dispose()
+    }
+    & $line '#ffffff' 25 @(58, 86, 100, 128, 58, 170)
+    & $line '#ffffff' 27 @(146, 80, 198, 80)
+    & $line '#7dd3fc' 27 @(146, 128, 198, 128)
+    & $line '#ff6b57' 27 @(146, 176, 198, 176)
     $g.Dispose()
     $bmp
 }
