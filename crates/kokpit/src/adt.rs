@@ -74,6 +74,7 @@ pub fn systems(dir: &Path, customer: &str, vault: &HashMap<String, String>, prob
             name: name.clone(),
             url: text(&s["host"]),
             client: text(&s["client"]),
+            sid: String::new(),
             user,
             user_locked: false,
             read_only: config["readOnly"] == true || s["readOnly"] != false,
@@ -242,6 +243,17 @@ pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: 
         Ok(())
     })?;
     Ok(name)
+}
+
+/// Sistemi config.json'dan çıkarır. Ana sistem silinmez: paketler ve AGENTS.md onu tanımlar.
+pub fn remove_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) -> Result<(), String> {
+    edit(mcp_dir, kokpit_dir, id, |c| {
+        if is_main(c, system) {
+            return Err(format!("{system} bu müşterinin ana sistemi; tek başına silinemez. Adresini değiştirebilir veya müşteriyi silebilirsiniz."));
+        }
+        c["systems"].as_object_mut().ok_or("config.json içinde sistem yok.")?.shift_remove(system);
+        Ok(())
+    })
 }
 
 /// Kurulu Node.js sürümü yeterli mi?
@@ -537,8 +549,8 @@ mod tests {
         let (d, k, a) = kur("ayarla");
         migrate(&d.0, &k, "A", &istek(&d)).unwrap();
         musteri::set_packages(&d.0, &k, "A", "SAP-Dev", &["zsd*".into()]).unwrap();
-        musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true).unwrap();
-        assert!(musteri::set_read_only(&d.0, &k, "A", "SAP-Test", false).is_err());
+        musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true, None).unwrap();
+        assert!(musteri::set_read_only(&d.0, &k, "A", "SAP-Test", false, None).is_err());
         crate::sistem::set_client(&d.0, &k, "A", "SAP-Dev", "110").unwrap();
         crate::sistem::set_client(&d.0, &k, "A", "SAP-Test", "210").unwrap();
         set_address(&d.0, &k, "A", "SAP-Dev", "https://d2:44300").unwrap();
@@ -563,7 +575,7 @@ mod tests {
     fn yedekten_geri_donulur() {
         let (d, k, a) = kur("don");
         migrate(&d.0, &k, "A", &istek(&d)).unwrap();
-        musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true).unwrap();
+        musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true, None).unwrap();
         let bul = |f: &str| crate::yedek::list(&k, "A").into_iter().find(|b| b.dosya == f).unwrap().ad;
         let f = crate::yedek::diff(&d.0, &k, "A", &bul("config.json")).unwrap();
         assert!(f.uyarilar.iter().any(|u| u.contains("Salt okunur kapanır")));

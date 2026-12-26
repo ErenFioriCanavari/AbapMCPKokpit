@@ -7,7 +7,7 @@ const state = {
   customers: [],
   statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
   view: 'home',        // 'home' | müşteri id
-  tab: 'sistemler',    // 'sistemler' | 'uygulamalar' | 'kurallar' | 'yedekler'
+  tab: 'sistemler',    // 'sistemler' | 'uygulamalar' | 'kullanim' | 'degisiklikler' | 'kurallar' | 'yedekler'
   query: '',
   open: new Set(),     // ayrıntısı açık sistem kartları: 'id|sistem'
   editing: null,       // { key: 'id|sistem', draft: [...] }
@@ -19,6 +19,9 @@ const state = {
   hitAt: 0,            // Enter'ın açacağı sonuç
   lastCheck: null,
   palette: [],
+  months: [],          // [{ ay, arac, yer, istek, token, agirlik }] ; uzun dönem geçmişi
+  vsp: null,           // { surum, klasorler: [[klasör, sürüm, eski mi]] }
+  loginFailed: {},     // 'id|sistem' -> true: SAP girişi reddetti, yeniden denemeden önce sorulur
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
   usageDays: 7,        // Kullanım sekmesindeki dönem: 1 | 7 | 30
   usageBusy: false,
@@ -45,6 +48,8 @@ const ICON = {
   home: '<svg viewBox="0 0 16 16"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.5.5 0 0 1-.5.5H10V10H6v3.5H3a.5.5 0 0 1-.5-.5z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/></svg>',
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
+  edit: '<svg viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5-7.8 7.8-3 .5.5-3z"/></svg>',
+  trash: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5"/></svg>',
   folder: '<svg viewBox="0 0 16 16"><path d="M1.5 4.5v8h13v-6.5h-6.5l-1.5-1.5z"/></svg>',
   key: '<svg viewBox="0 0 20 20"><circle cx="7" cy="12" r="3.5"/><path d="m9.5 9.5 6-6M13.5 5.5l2 2M12 7l1.5 1.5"/></svg>',
   pkg: '<svg viewBox="0 0 20 20"><path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/></svg>',
@@ -400,6 +405,15 @@ function resumeCard(c, when) {
 
 const RECENT_MAX = 5;
 
+/** Eski vsp.exe kullanan klasör varsa güncelleme önerir. */
+function vspNote() {
+  const old = (state.vsp?.klasorler || []).filter((k) => k[2]);
+  if (!old.length) return '';
+  return `<div class="note warn" style="margin-top:16px;align-items:center">${ICON.info}<div style="flex:1">${old.map((k) => `${esc(k[0])} (${esc(k[1])})`).join(', ')} eski vsp sürümünü kullanıyor. Kokpit'in önerdiği sürüm: ${esc(state.vsp.surum)}.</div><button class="btn small" data-vsp-update>Hepsini güncelle</button></div>`;
+}
+
+const loadVsp = () => invoke('vsp_durumu').then((v) => { state.vsp = v; render(); }).catch(() => {});
+
 function renderHome() {
   const cs = state.customers;
   if (!cs.length) return '<div class="page"><div class="empty"><p>Henüz müşteri yok.</p><button class="btn accent" data-add>Sistem ekle</button></div></div>';
@@ -417,6 +431,7 @@ function renderHome() {
       ${first ? `<h2 class="home-title">Kaldığın yer</h2>${resumeCard(first[0], dayText(first[1]))}` : ''}
       ${order.length ? `<div class="list-head"><h2 class="home-title">${first ? 'Diğer müşteriler' : 'Nerede çalışacaksın?'}</h2>${first && order.length > RECENT_MAX ? `<button class="link" data-more="#musteriler" aria-expanded="${all}">${all ? 'Daha az göster' : `Hepsini göster (${order.length})`}</button>` : ''}</div>${rows}` : ''}
       ${todoBar()}
+      ${vspNote()}
     </div>`;
 }
 
@@ -431,7 +446,11 @@ async function loadUsage(fresh = false, loud = false) {
   render();
   if (fresh) await invoke('kullanim_tazele').catch((e) => { if (loud) toast(String(e), 'err'); });
   try {
-    state.usage = await invoke('kullanim_oku');
+    const r = await invoke('kullanim_oku');
+    state.usage = r.araclar;
+    state.months = r.aylar;
+    if (r.uyari && loud) toast(r.uyari, 'err');
+    checkAlerts();
   } catch (e) {
     state.usage ??= [];
     if (loud) toast(String(e), 'err');
@@ -450,6 +469,71 @@ const usageStale = () => {
 const limitOld = (l) => l.sifirlanmaMs !== null && l.sifirlanmaMs <= Date.now();
 const limitLeft = (l) => Math.max(0, Math.round(100 - l.yuzde));
 const limitState = (l) => (l.yuzde >= 90 ? 'bad' : l.yuzde >= 75 ? 'warn' : 'ok');
+
+const pctText = (p) => (p > 0 && p < 1 ? '<1' : String(Math.round(p)));
+
+/** Sınır, bugüne kadarki ortalama hızla ne zaman dolar? Dönemin başında tahmin güvenilir olmadığı için verilmez. */
+function forecast(l, at) {
+  if (!l.sifirlanmaMs || !l.sureMs || !at || limitOld(l) || l.yuzde <= 0) return null;
+  if (l.yuzde >= 100) return { text: 'Hak bitti', bad: true };
+  const elapsed = at - (l.sifirlanmaMs - l.sureMs);
+  if (elapsed < l.sureMs * 0.1) return null;
+  const end = at + ((100 - l.yuzde) / l.yuzde) * elapsed;
+  if (end >= l.sifirlanmaMs) return { text: 'Bu hızla sıfırlanana kadar yeter', bad: false };
+  return { text: end <= Date.now() ? 'Bu hızla bitmek üzere' : `Bu hızla ${clock(end)} biter`, bad: true, end };
+}
+
+/** Haftalık hakkın müşterilere dağılımı: { yer: { hafta, bugun } } (hakkın yüzdesi, yaklaşık). */
+function weeklyShares(t) {
+  const l = t.limitler.find((x) => x.ad === 'Haftalık');
+  if (!l || !l.sifirlanmaMs || !l.sureMs || limitOld(l)) return {};
+  // Claude, haftalık hakkın ne kadarının Claude Code'a gittiğini ayrıca bildirir (sohbet vb. hariç).
+  const used = t.ad === 'Claude' && t.urunler.length ? t.urunler.find(([ad]) => ad === 'Claude Code')?.[1] ?? 0 : l.yuzde;
+  const start = l.sifirlanmaMs - l.sureMs;
+  const today = new Date().setHours(0, 0, 0, 0);
+  const rows = t.satirlar.filter((r) => r.saatMs >= start);
+  const total = rows.reduce((n, r) => n + r.agirlik, 0);
+  const out = {};
+  if (!total) return out;
+  for (const r of rows) {
+    const x = (out[r.yer] ??= { hafta: 0, bugun: 0 });
+    const p = (r.agirlik / total) * used;
+    x.hafta += p;
+    if (r.saatMs >= today) x.bugun += p;
+  }
+  return out;
+}
+
+const customerShares = (id) => (state.usage || []).map((t) => [t, weeklyShares(t)[id]]).filter(([, s]) => s);
+
+/** Müşterinin haftalık uyarı sınırı (yüzde); yoksa 0. Yalnızca uyarır, kullanımı durdurmaz. */
+const customerLimit = (id) => Number(localStorage.getItem(`sinir:${id}`)) || 0;
+
+/** Eşik aşılınca bir kez Windows bildirimi gönderir. Aynı dönem ve eşik için yinelenmez. */
+function checkAlerts() {
+  const once = (key, period, title, text) => {
+    if (localStorage.getItem(`uyari:${key}`) === period) return;
+    localStorage.setItem(`uyari:${key}`, period);
+    toast(`${title}. ${text}`, 'err');
+    invoke('bildir', { baslik: title, metin: text }).catch(() => {});
+  };
+  for (const t of state.usage || []) {
+    for (const l of t.limitler) {
+      if (limitOld(l) || !l.sifirlanmaMs) continue;
+      const period = String(Math.round(l.sifirlanmaMs / 3600000)); // sıfırlanma saniyesi her okumada oynayabilir
+      const level = [90, 75].find((x) => l.yuzde >= x);
+      if (!level) continue;
+      const f = forecast(l, t.limitZamaniMs);
+      once(`${t.ad}|${l.ad}|${level}`, period, `${t.ad}: ${l.ad} hakkının %${Math.round(l.yuzde)}'i kullanıldı`, `${f ? `${f.text}. ` : ''}${clock(l.sifirlanmaMs)} sıfırlanır.`);
+      if (level === 90) localStorage.setItem(`uyari:${t.ad}|${l.ad}|75`, period);
+    }
+    const week = t.limitler.find((x) => x.ad === 'Haftalık');
+    for (const [yer, s] of Object.entries(weeklyShares(t))) {
+      const max = customerLimit(yer);
+      if (max && s.hafta >= max) once(`${t.ad}|musteri|${yer}|${max}`, String(Math.round(week.sifirlanmaMs / 3600000)), `${yer} haftalık sınırını aştı`, `${t.ad} hakkınızın yaklaşık %${pctText(s.hafta)}'i bu müşteriye gitti (sınır %${max}).`);
+    }
+  }
+}
 
 /** Ana sayfada kalan hak: işareti kaldırılmayan her sınır gösterilir. */
 const usageKey = (t, l) => `${t.ad}/${l.ad}`;
@@ -487,6 +571,7 @@ function limitCard(t, l) {
   const pin = `<label class="pin"><input type="checkbox" data-usage-home="${esc(key)}" ${onHome(key) ? 'checked' : ''} ${!state.settings || state.settings.hata ? 'disabled' : ''}>Ana sayfaya ekle</label>`;
   if (limitOld(l)) return `<div class="stat"><div class="stat-label">${esc(l.ad)}</div><div class="stat-value">Sıfırlandı</div><div class="stat-note">Yeni oran, ilk kullanımdan veya tazelemeden sonra görünür.</div>${pin}</div>`;
   const st = limitState(l);
+  const f = forecast(l, t.limitZamaniMs);
   const badge = { ok: '', warn: '<span class="badge warn">Azalıyor</span>', bad: '<span class="badge bad">Bitmek üzere</span>' }[st];
   return `
     <div class="stat">
@@ -494,6 +579,7 @@ function limitCard(t, l) {
       <div class="stat-value">%${limitLeft(l)} <small>kaldı</small></div>
       <div class="bar" title="%${Math.round(l.yuzde)} kullanıldı"><i style="width:${Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div>
       <div class="stat-note">%${Math.round(l.yuzde)} kullanıldı${l.sifirlanmaMs ? ` · ${clock(l.sifirlanmaMs)} sıfırlanır` : ''}</div>
+      ${f ? `<div class="stat-note ${f.bad ? 'warn-text' : ''}">${esc(f.text)}</div>` : ''}
       ${pin}
     </div>`;
 }
@@ -509,15 +595,15 @@ function sumBy(rows, key) {
   return [...m.values()].sort((a, b) => b.agirlik - a.agirlik);
 }
 
-function usageTable(title, rows) {
+function usageTable(title, rows, week = null) {
   const total = rows.reduce((n, r) => n + r.agirlik, 0) || 1;
   const pct = (r) => { const p = (r.agirlik / total) * 100; return p > 0 && p < 1 ? '<1' : Math.round(p); };
   return `
     <table class="usage">
-      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th><th class="n">Yanıt</th><th class="n">Token</th></tr></thead>
+      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th>${week ? '<th class="n" title="Haftalık hakkın bu müşteriye giden kısmı (yaklaşık)">Haftalık hak</th>' : ''}<th class="n">Yanıt</th><th class="n">Token</th></tr></thead>
       <tbody>${rows.map((r) => `<tr title="${esc(r.ad)}: ${r.token.toLocaleString('tr-TR')} token"><td>${esc(r.ad)}</td>
         <td><div class="share"><div class="bar"><i style="width:${(r.agirlik / total) * 100}%"></i></div><span>%${pct(r)}</span></div></td>
-        <td class="n">${r.istek.toLocaleString('tr-TR')}</td><td class="n">${short(r.token)}</td></tr>`).join('')}</tbody>
+        ${week ? `<td class="n">${week[r.ad] ? `%${pctText(week[r.ad].hafta)}` : '—'}</td>` : ''}<td class="n">${r.istek.toLocaleString('tr-TR')}</td><td class="n">${short(r.token)}</td></tr>`).join('')}</tbody>
     </table>`;
 }
 
@@ -531,7 +617,71 @@ function usageTool(t) {
   return `${head}
     ${t.limitler.length ? `<div class="stats">${t.limitler.map((l) => limitCard(t, l)).join('')}</div>` : '<div class="empty">Kalan hak bilgisi henüz yok.</div>'}
     ${products}
-    ${rows.length ? usageTable('Müşteri / klasör', sumBy(rows, 'yer')) + usageTable('Model', sumBy(rows, 'model')) : '<div class="empty">Bu dönemde kullanım yok.</div>'}`;
+    ${rows.length ? usageTable('Müşteri / klasör', sumBy(rows, 'yer'), Object.keys(weeklyShares(t)).length ? weeklyShares(t) : null) + usageTable('Model', sumBy(rows, 'model')) : '<div class="empty">Bu dönemde kullanım yok.</div>'}`;
+}
+
+const monthName = (ay) => new Date(`${ay}-15T12:00:00`).toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+
+/** Saklanan aylık geçmiş; her ay Excel'e aktarılabilir. */
+function monthsView() {
+  const months = [...new Set(state.months.map((m) => m.ay))].sort().reverse();
+  if (!months.length) return '';
+  const row = (ay) => {
+    const rows = state.months.filter((m) => m.ay === ay);
+    const tools = [...new Set(rows.map((m) => m.arac))].map((arac) => {
+      const list = rows.filter((m) => m.arac === arac).sort((a, b) => b.agirlik - a.agirlik);
+      const total = list.reduce((n, m) => n + m.agirlik, 0) || 1;
+      return `<b>${esc(arac)}</b>: ${list.slice(0, 5).map((m) => `${esc(m.yer)} %${pctText((m.agirlik / total) * 100)}`).join(', ')}${list.length > 5 ? '…' : ''}`;
+    });
+    return `<div class="row"><div class="row-main"><div class="row-label">${esc(monthName(ay))}</div><div class="row-desc">${tools.join(' · ')}</div></div>
+      <button class="btn small" data-report="${esc(ay)}">Excel'e aktar</button></div>`;
+  };
+  return `<div class="usage-head"><h2>Aylar</h2><span class="grow">Claude ve Codex eski kayıtlarını siler; Kokpit günlük toplamları saklar. Yalnızca bu bilgisayardaki kullanım.</span></div>
+    <div class="card"><div class="rows" style="border-top:0">${months.map(row).join('')}</div></div>`;
+}
+
+const dateTime = (ms) => new Date(ms).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** Müşteri sayfasındaki Kullanım sekmesi. */
+function customerUsage(c) {
+  if (!state.usage) return '<div class="empty">Kullanım kayıtları okunuyor…</div>';
+  const shares = customerShares(c.id);
+  const max = customerLimit(c.id);
+  const start = Date.now() - 7 * 86400000;
+  const calls = new Map();
+  for (const x of state.usage.flatMap((t) => t.cagrilar)) if (x.yer === c.id && x.saatMs >= start) calls.set(x.sunucu, (calls.get(x.sunucu) || 0) + x.adet);
+  const sessions = state.usage.flatMap((t) => t.oturumlar.filter((o) => o.yer === c.id).map((o) => ({ ...o, arac: t.ad }))).sort((a, b) => b.agirlik - a.agirlik);
+  const total = sessions.reduce((n, o) => n + o.agirlik, 0) || 1;
+  const cards = shares.map(([t, s]) => `
+    <div class="stat"><div class="stat-label">${t.ad}: haftalık haktan ${max && s.hafta >= max ? '<span class="badge bad">Sınır aşıldı</span>' : ''}</div>
+      <div class="stat-value">%${pctText(s.hafta)} <small>bu müşteriye</small></div>
+      <div class="bar"><i style="width:${Math.min(100, s.hafta)}%;background:var(--${max && s.hafta >= max ? 'bad' : 'accent'})"></i></div>
+      <div class="stat-note">Bugün %${pctText(s.bugun)}</div></div>`).join('');
+  return `
+    ${cards ? `<div class="stats">${cards}</div>` : '<div class="note">' + ICON.info + '<div>Bu hafta bu müşteride kullanım yok veya kalan hak bilgisi henüz alınmadı.</div></div>'}
+    <div class="card" style="margin-top:12px"><div class="rows" style="border-top:0">
+      <div class="row"><div class="row-main"><div class="row-label">Haftalık uyarı sınırı</div><div class="row-desc">${max ? `Bu müşteri haftalık hakkın %${max}'ini geçince uyarılırsınız.` : 'Sınır yok.'} Kullanım durdurulmaz.</div></div>
+        <button class="btn small" data-limit>${max ? 'Değiştir' : 'Sınır koy'}</button></div>
+      <div class="row"><div class="row-main"><div class="row-label">SAP çağrıları (son 7 gün)</div><div class="row-desc">${[...calls].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${esc(s)}: ${n.toLocaleString('tr-TR')}`).join(' · ') || 'Çağrı yok.'}</div></div></div>
+    </div></div>
+    ${sessions.length ? `<div class="section-title">En çok hak harcayan sohbetler</div>
+      <table class="usage"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th><th class="n">Token</th><th style="width:150px"></th></tr></thead>
+      <tbody>${sessions.slice(0, 10).map((o) => `<tr><td title="${esc(dateTime(o.bas))} – ${esc(dateTime(o.son))}">${esc(dateTime(o.bas))}</td><td title="${esc(o.model)}">${esc(o.model)}</td>
+        <td class="n">%${pctText((o.agirlik / total) * 100)}</td><td class="n">${o.istek.toLocaleString('tr-TR')}</td><td class="n">${short(o.token)}</td>
+        <td class="n">${o.arac === 'Claude' ? `<button class="link" data-resume="${esc(o.id)}" title="Sohbeti açacak komutu kopyalar">Komutu kopyala</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+    <p class="usage-note">Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
+}
+
+/** Claude'un SAP'de yaptığı değişiklik çağrıları. */
+function customerChanges(c) {
+  if (!state.usage) return '<div class="empty">Kayıtlar okunuyor…</div>';
+  const list = state.usage.flatMap((t) => t.degisiklikler).filter((x) => x.yer === c.id);
+  const info = `<div class="note" style="margin-top:16px">${ICON.info}<div>Bu bilgisayardaki Claude kayıtlarından okunur; eski kayıtlar silindikçe liste kısalır. Çağrının gönderildiğini gösterir, SAP'deki kesin durum için sürüm yönetimine ve taşıma isteğine bakın.</div></div>`;
+  if (!list.length) return `<div class="empty">Claude bu müşteride kayıtlı bir değişiklik yapmadı.</div>${info}`;
+  return `<table class="usage" style="margin-top:0"><thead><tr><th class="n" style="text-align:left;width:130px">Tarih</th><th style="width:110px">Bağlantı</th><th style="width:140px">İşlem</th><th>Nesne</th><th style="width:130px">Taşıma isteği</th><th style="width:120px">Sonuç</th></tr></thead>
+    <tbody>${list.slice(0, 300).map((x) => `<tr><td>${esc(dateTime(x.ms))}</td><td>${esc(x.sunucu)}</td><td>${esc(x.islem)}</td><td class="mono" title="${esc(x.nesne)}">${esc(x.nesne || '—')}</td><td class="mono">${esc(x.tasima || '—')}</td>
+      <td>${x.hata ? '<span class="badge bad">Hata</span>' : '<span class="badge">Gönderildi</span>'}</td></tr>`).join('')}</tbody></table>
+    ${list.length > 300 ? `<p class="usage-note">Son 300 değişiklik gösteriliyor (toplam ${list.length.toLocaleString('tr-TR')}).</p>` : ''}${info}`;
 }
 
 function renderUsage() {
@@ -540,8 +690,9 @@ function renderUsage() {
       <div class="usage-bar">${period(1, 'Bugün')}${period(7, 'Son 7 gün')}${period(30, 'Son 30 gün')}<span class="grow"></span>
         <button class="btn" data-usage-refresh ${state.usageBusy ? 'disabled' : ''}>${state.usageBusy ? 'Okunuyor…' : 'Tazele'}</button></div>
       ${state.usage ? state.usage.map(usageTool).join('') : '<div class="empty">Kullanım kayıtları okunuyor…</div>'}
+      ${monthsView()}
       <div class="usage-head"><h2>GitHub Copilot</h2><span class="grow">Kullanım bilgisini bilgisayara kaydetmez; GitHub hesabınızdan görülür.</span><button class="btn" data-usage-page="Copilot">Hesap sayfasını aç</button></div>
-      <p class="usage-note">Pay, token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
+      <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
 }
 
 // ---------- Ayarlar ve Kurallar (sap-adt sunucusu) ----------
@@ -790,7 +941,7 @@ function systemCard(c, s) {
         <div class="row-label">Windows kasası</div>
         <div class="row-desc">${s.credSaved ? `Kayıtlı · ${esc(s.credUser)} · <code>${esc(s.credTarget)}</code>` : `<span style="color:var(--bad)">Şifre girilmemiş; bağlantı açılmaz.</span>`}</div>
       </div>
-      ${s.credSaved ? `<button class="btn small" data-pw-del="${esc(s.name)}">Sil</button>` : ''}
+      ${s.credSaved ? `<button class="btn small" data-test="${esc(s.name)}" title="Kasadaki şifreyle bir kez giriş dener">Bağlantıyı dene</button><button class="btn small" data-pw-del="${esc(s.name)}">Şifreyi sil</button>` : ''}
       <button class="btn small" data-pw="${esc(s.name)}">${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</button></div>`;
   }
 
@@ -819,9 +970,11 @@ function systemCard(c, s) {
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
           <input type="checkbox" data-ro="${esc(s.name)}" ${s.readOnly ? 'checked' : ''} ${locked ? 'disabled' : ''}>
         </label>
+        <button class="btn small" data-sys-edit="${esc(s.name)}" title="Ad, adres, client ve SID">${ICON.edit} Düzenle</button>
+        <button class="btn small danger" data-sys-del="${esc(s.name)}" title="Bu bağlantıyı sil">${ICON.trash} Sil</button>
       </div>
       <div class="facts">
-        <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value" title="${esc(s.url)}">${esc(hostOf(s.url))}</div></div>
+        <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value with-link" title="${esc(s.url)}"><span>${esc(hostOf(s.url))}</span><button class="link" data-server="${esc(s.name)}">Değiştir</button></div></div>
         <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button> <button class="link" data-client-add="${esc(s.name)}" title="Aynı sistemin başka bir client'ını ayrı bağlantı olarak ekler">Client ekle</button></div></div>
         <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
         <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
@@ -839,7 +992,7 @@ function systemCard(c, s) {
           </div>
           ${editing
             ? `<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
-            : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Düzenle</button>`}
+            : `<button class="btn small" data-pkg-edit="${esc(s.name)}">Paketleri düzenle</button>`}
         </div>
         ${adt ? `<div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
           <div class="row-label">Sertifika</div>
@@ -865,6 +1018,8 @@ function cloudCard(c) {
         <span class="row-icon">${ICON.cloud}</span>
         <span class="card-title">ADT MCP sunucusu</span>
         ${statusPill(st?.cloud, !st, 'Açık', 'Kapalı')}
+        <span class="spacer"></span>
+        <button class="btn small" data-cloud-edit title="Port, destination ve yazma paketleri">${ICON.edit} Düzenle</button>
       </div>
       <div class="facts">
         <div class="fact"><div class="fact-label">Port</div><div class="fact-value">${esc(cl.port)}</div></div>
@@ -872,10 +1027,16 @@ function cloudCard(c) {
         <div class="fact"><div class="fact-label">Yazma paketleri</div><div class="fact-value">${esc(cl.packages || '—')}</div></div>
         <div class="fact"><div class="fact-label">Workspace ayarı</div><div class="fact-value" style="font-family:var(--font)">${cl.enabled ? 'Etkin' : 'Devre dışı'}</div></div>
       </div>
-      ${st && !open ? `<div class="rows"><div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+      <div class="rows">${st && !open ? `<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
         <div class="row-label">Sunucu VS Code içinde çalışır</div>
         <div class="row-desc">Workspace'i aç, ardından <b>ABAP: Log On to Destination → ${esc(cl.destination)}</b> ile giriş yap.</div></div>
-        <button class="btn small" data-act="vscode">VS Code'u aç</button></div></div>` : ''}
+        <button class="btn small" data-act="vscode">VS Code'u aç</button></div>` : ''}
+        <div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+          <div class="row-label">Sorun giderme</div>
+          <div class="row-desc"><b>PROJECT_NOT_LOGGED_ON</b> veya "No ABAP project found" gelirse giriş yaptıktan sonra sunucuyu yeniden başlatın. <b>invalid bearer token</b> gelirse token'ı denetleyin.</div></div>
+          <button class="btn small" data-cloud-check>Token'ı denetle</button>
+          <button class="btn small" data-cloud-restart>Sunucuyu yeniden başlat</button></div>
+      </div>
     </div>`;
 }
 
@@ -1126,25 +1287,33 @@ function copyDialog(c) {
   });
 }
 
+
+const tabButton = (id, label) => `<button class="tab ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`;
+
 function renderDetail(c) {
   const a = aggregate(c);
   const tabs = `
     <div class="tabs">
       <button class="tab ${state.tab === 'sistemler' ? 'active' : ''}" data-tab="sistemler">Bağlantılar</button>
       <button class="tab ${state.tab === 'uygulamalar' ? 'active' : ''}" data-tab="uygulamalar">Uygulamalar</button>
+      ${tabButton('kullanim', 'Kullanım')}${tabButton('degisiklikler', 'Değişiklikler')}
       ${c.hasRules ? `<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar" title="Claude'un bu müşteride okuduğu CLAUDE.md dosyası">Talimatlar</button>` : ''}
       <button class="tab ${state.tab === 'yedekler' ? 'active' : ''}" data-tab="yedekler">Yedekler</button>
     </div>`;
   let body;
   if (state.tab === 'kurallar' && c.hasRules) {
     body = state.rules[c.id] !== undefined
-      ? `<div class="md">${markdown(state.rules[c.id])}</div>`
+      ? `<div class="edit-bar"><button class="btn small" data-rules-edit>${ICON.edit} Talimatları düzenle</button></div><div class="md">${markdown(state.rules[c.id])}</div>`
       : '<div class="empty">Yükleniyor…</div>';
     if (state.rules[c.id] === undefined) {
       invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = `Okunamadı: ${e}`; render(); });
     }
   } else if (state.tab === 'uygulamalar') {
     body = appList(c);
+  } else if (state.tab === 'kullanim') {
+    body = customerUsage(c);
+  } else if (state.tab === 'degisiklikler') {
+    body = customerChanges(c);
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
@@ -1173,8 +1342,11 @@ function renderDetail(c) {
             <span class="grow"></span>
             ${c.workspace ? '<button class="btn icon" data-color title="VS Code penceresinin ve bu müşterinin rengi" aria-label="Rengi değiştir"><span class="color-dot"></span></button>' : ''}
             <button class="btn icon" data-act="klasor" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button>
+            ${c.systems.length && !c.cloud && !isAdt(c) ? '<button class="btn" data-share title="Ayarları, kullanıcı ve şifre olmadan bir dosyaya aktar">Paylaş</button>' : ''}
+            <button class="btn icon" data-cust-edit title="Müşterinin adını değiştir" aria-label="Müşterinin adını değiştir">${ICON.edit}</button>
+            <button class="btn icon danger" data-cust-del title="Müşteriyi sil" aria-label="Müşteriyi sil">${ICON.trash}</button>
           </div>
-          <div class="head-state"><span class="dot ${a.cls}"></span>${esc([c.summary && kindLabel(c), a.text].filter(Boolean).join(' · '))}</div>
+          <div class="head-state"><span class="dot ${a.cls}"></span>${esc([c.summary && kindLabel(c), a.text, c.yazmaBitis && `Yazma izni ${clock(c.yazmaBitis)} kapanır`].filter(Boolean).join(' · '))}</div>
         </div>
       </section>
       ${tabs}
@@ -1245,7 +1417,7 @@ function openDialog(html, onMount) {
   return close;
 }
 
-function confirmDialog({ title, text, extra = '', wide = false, ok = 'Onayla', danger = false }) {
+function confirmDialog({ title, text, extra = '', wide = false, ok = 'Onayla', danger = false, single = false }) {
   return new Promise((resolve) => {
     openDialog(`
       <div class="dialog-body"><h2>${esc(title)}</h2><p>${text}</p>${extra}</div>
@@ -1254,7 +1426,8 @@ function confirmDialog({ title, text, extra = '', wide = false, ok = 'Onayla', d
       d.classList.toggle('wide', wide);
       d.querySelector('[data-yes]').onclick = () => { close(); resolve(true); };
       d.querySelector('[data-no]').onclick = () => { close(); resolve(false); };
-      d.querySelector('[data-no]').focus();
+      d.querySelector('[data-no]').hidden = single;
+      d.querySelector(single ? '[data-yes]' : '[data-no]').focus();
       d.addEventListener('keydown', (e) => { if (e.key === 'Escape') resolve(false); });
     });
   });
@@ -1334,6 +1507,239 @@ function clientDialog(c, s) {
   });
 }
 
+// ---------- Deneme, paylaşma, kurallar, Public Cloud ----------
+
+async function testConnection(c, s, button) {
+  const key = `${c.id}|${s.name}`;
+  if (state.loginFailed[key] && !(await confirmDialog({
+    title: 'Yeniden denensin mi?',
+    text: 'SAP bu şifreyi az önce reddetti. Şifreyi değiştirmediyseniz yeni denemeler SAP hesabını kilitleyebilir.', ok: 'Yine de dene', danger: true,
+  }))) return;
+  if (!(await approveLive(c, s, 'Kasadaki kullanıcı ve şifreyle bir kez giriş denenir.'))) return;
+  button.disabled = true;
+  button.textContent = 'Deneniyor…';
+  try {
+    const r = await call('baglanti_dene', { id: c.id, sistem: s.name, onay: s.live });
+    state.loginFailed[key] = r.giris_hatasi;
+    await confirmDialog({ title: r.ok ? 'Bağlantı çalışıyor' : 'Bağlantı kurulamadı', text: `<b>${esc(c.id)} · ${esc(s.name)}</b><br>${esc(r.mesaj)}`, ok: 'Tamam', single: true });
+  } catch {}
+  render();
+}
+
+async function updateVsp(button) {
+  button.disabled = true;
+  button.textContent = 'İndiriliyor…';
+  try {
+    const done = await call('vsp_guncelle');
+    toast(`vsp güncellendi: ${done.join(', ')}. Açık Claude oturumlarını yeniden başlatın.`);
+  } catch {}
+  loadVsp();
+}
+
+async function shareCustomer(c) {
+  const ok = await confirmDialog({
+    title: `${c.id} paylaşılsın mı?`,
+    text: 'Bağlantı adresleri, client, paketler, renk ve <b>CLAUDE.md kuralları</b> İndirilenler klasörüne bir dosya olarak yazılır. Kullanıcı adı ve şifre alanları yazılmaz; ama kuralların içine elle yazdığınız bilgiler dosyaya girer. Dosyayı yalnızca bu müşteride çalışan kişilerle paylaşın.',
+    ok: 'Dosyayı oluştur',
+  });
+  if (!ok) return;
+  try { toast(`${await call('musteri_aktar', { id: c.id })} oluşturuldu. Karşı taraf "Sistem ekle" → "Dosyadan al" ile ekler.`); } catch {}
+}
+
+/** Ekip arkadaşından gelen müşteri dosyası. Kurallar Claude'a talimat olduğu için eklemeden önce gösterilir. */
+function importDialog() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.json';
+  inp.onchange = async () => {
+    if (!inp.files[0]) return;
+    const metin = await inp.files[0].text();
+    let o;
+    try { o = await call('aktarim_ozeti', { metin }); } catch { return; }
+    formDialog(`
+      <h2>${esc(o.ad)} eklensin mi?</h2>
+      <p>${o.sistemler.map(esc).join('<br>')}</p>
+      <p>Bütün bağlantılar <b>salt okunur</b> eklenir. Şifreleri sonra kartlardaki <b>Şifre gir</b> ile girersiniz.</p>
+      ${formField('SAP kullanıcınız', 'im-user', '')}
+      ${o.kurallar ? `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div>Aşağıdaki kurallar Claude'a talimat olarak verilir. Dosyayı güvendiğiniz birinden aldığınızdan emin olun ve okuyun.</div></div><pre class="diff" style="white-space:pre-wrap;padding:8px 12px;max-height:30vh">${esc(o.kurallar)}</pre>` : ''}`,
+    async (el) => {
+      const id = await invoke('musteri_al', { metin, kullanici: el('im-user').value.trim() });
+      return () => afterChange({ id }, `${id} eklendi.`);
+    });
+  };
+  inp.click();
+}
+
+function rulesDialog(c) {
+  const old = state.rules[c.id];
+  formDialog(`<h2>${esc(c.id)} · CLAUDE.md</h2><textarea class="rules" id="ru-text" spellcheck="false"></textarea><p>Yeni açılan Claude oturumlarında geçerli olur. Önceki hali Yedekler sekmesine alınır.</p>`,
+  async (el) => {
+    const yeni = el('ru-text').value;
+    await invoke('kural_kaydet', { id: c.id, eski: old, yeni });
+    return async () => {
+      toast(`${c.id}: talimatlar kaydedildi.`);
+      delete state.rules[c.id];
+      await loadCustomers();
+    };
+  }, '#ru-text');
+  const t = $('#ru-text');
+  t.closest('.dialog').classList.add('wide');
+  t.value = old;
+  t.setSelectionRange(0, 0);
+  t.scrollTop = 0;
+}
+
+function limitDialog(c) {
+  formDialog(`<h2>Haftalık uyarı sınırı</h2><p>${esc(c.id)}, haftalık hakkın bu kadarını geçince Kokpit bildirim gönderir. Kullanımı durdurmaz. Boş bırakırsanız sınır kalkar.</p>${formField('Haftalık hakkın yüzdesi (1-100)', 'li-val', customerLimit(c.id) || '')}`,
+  async (el) => {
+    const v = el('li-val').value.trim();
+    if (v && !(/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 100)) throw '1 ile 100 arasında bir tam sayı yazın.';
+    if (v) localStorage.setItem(`sinir:${c.id}`, v); else localStorage.removeItem(`sinir:${c.id}`);
+    return async () => { toast(v ? `${c.id}: sınır %${v}.` : `${c.id}: sınır kaldırıldı.`); checkAlerts(); render(); };
+  });
+}
+
+function editCloudDialog(c) {
+  const x = c.cloud;
+  formDialog(`
+    <h2>ADT MCP sunucusunu düzenle</h2><p>${esc(c.id)}</p>
+    <div class="form-2">${formField('Destination', 'ed-dest', x.destination)}${formField('Port', 'ed-port', x.port)}</div>
+    ${formField('Yazılabilir paketler', 'ed-pkg', x.packages.split(',').join(', '))}
+    <p>Paketler yalnızca yazmayı sınırlar. Port değişirse <b>claude mcp add</b> komutunu yeni portla yeniden çalıştırmanız gerekir. Yeni bir destination önce VS Code'da <b>ABAP: New Destination</b> ile oluşturulmalı.</p>`,
+  async (el) => {
+    const port = Number(el('ed-port').value.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw 'Port geçersiz.';
+    await invoke('cloud_duzenle', { id: c.id, bilgi: { port, destination: el('ed-dest').value.trim(), paketler: el('ed-pkg').value.split(/[\s,;]+/).filter(Boolean) } });
+    return () => afterChange({ id: c.id }, `${c.id} kaydedildi (yedek alındı).`);
+  });
+}
+
+async function checkCloud(c) {
+  try {
+    const list = await call('cloud_denetle', { id: c.id });
+    await confirmDialog({
+      title: list.length ? 'Düzeltilmesi gerekenler' : 'Kayıtlar doğru',
+      text: list.length
+        ? `${list.map((x) => `• ${esc(x)}`).join('<br>')}<br><br>Düzeltmek için müşteri klasöründe terminalde <b>claude mcp add</b> komutunu VS Code'daki güncel token ile yeniden çalıştırın.`
+        : 'Claude Code kayıtlarındaki port ve token, VS Code ile aynı.',
+      ok: 'Tamam', single: true,
+    });
+  } catch {}
+}
+
+// ---------- Bağlantı ve müşteri: düzenleme, silme ----------
+
+/** Değişiklikten sonra listeyi yeniler, müşterinin sayfasını açar ve erişimi yeniden kontrol eder. */
+async function afterChange(r, message) {
+  if (r.uyari) toast(`${message} Ancak: ${r.uyari}`, 'err');
+  else toast(message);
+  state.editing = null;
+  state.rules = {};
+  delete state.statuses[r.id];
+  await loadCustomers();
+  const c = state.customers.find((x) => x.id === r.id);
+  go(c ? c.id : 'home');
+  if (c) checkOne(c);
+}
+
+/** Form penceresi: `save` hata verirse pencere açık kalır ve hata gösterilir. */
+function formDialog(html, save, focus = 'input') {
+  openDialog(`
+    <form>
+      <div class="dialog-body scroll">${html}<div class="error"></div></div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+    </form>`,
+  (d, close) => {
+    const ok = d.querySelector('[type=submit]');
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector(focus).focus();
+    d.querySelector(focus).select();
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      ok.textContent = 'Kaydediliyor…';
+      d.querySelector('.error').textContent = '';
+      try {
+        const done = await save((id) => d.querySelector('#' + id));
+        close();
+        await done();
+      } catch (x) {
+        d.querySelector('.error').textContent = String(x);
+        ok.disabled = false;
+        ok.textContent = 'Kaydet';
+      }
+    };
+  });
+}
+
+const formField = (label, id, value) => `<label class="field"><span>${label}</span><div class="input"><input id="${id}" value="${esc(value)}" autocomplete="off" spellcheck="false"></div></label>`;
+
+/** Adresteki porttan SAP örnek numarası (44310 -> 10); bilinmiyorsa 00. */
+const instanceOf = (url) => hostOf(url).match(/:(?:443|80)(\d\d)$/)?.[1] ?? '00';
+
+function editSystemDialog(c, s, server = false) {
+  const adt = s.launcher === 'sap-adt'; // adı ve SID'si config.json ile AGENTS.md'de sabittir
+  formDialog(`
+    <h2>Bağlantıyı düzenle</h2>
+    <p>${esc(c.id)} · ${esc(s.name)}</p>
+    ${adt ? '' : formField('Bağlantı adı', 'es-name', s.name)}
+    ${formField(s.live ? 'Sunucu' : 'Sunucu (yalnızca IP veya ad yazarsanız port aranır)', 'es-url', s.url)}
+    <div class="form-2">${adt ? '' : formField('SID (boş olabilir)', 'es-sid', s.sid)}<label class="field"><span>Client</span><div class="input">${clientInput('es-client', s.client)}</div></label></div>
+    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? 'Şifreyi değiştir' : 'Şifre gir'}</b> butonuyla değişir.${adt ? '' : ' SID doluysa Claude yalnızca o sisteme bağlanır.'}</p>
+    ${s.readOnly ? '' : `<div class="note warn">${ICON.err}<div>Bu bağlantıda yazma izni açık. Adresi veya client'ı değiştirirseniz izin yeni sistemde de geçerli olur.</div></div>`}`,
+  async (el) => {
+    const ad = adt ? s.name : el('es-name').value.trim();
+    let url = el('es-url').value.trim();
+    let note = '';
+    if (!url.includes('://')) {
+      if (s.live) throw 'Canlı sistemde port aranmaz. Adresi https://sunucu:port biçiminde yazın.';
+      const a = await invoke('adres_bul', { sunucu: url, instance: instanceOf(s.url) });
+      url = a.url;
+      note = a.bulundu ? ` Adres bulundu: ${url}.` : ` Sunucuya şu an ulaşılamadı (VPN kapalı olabilir); tahmini adres yazıldı: ${url}.`;
+    }
+    const r = await invoke('sistem_duzenle', { id: c.id, sistem: s.name, bilgi: { ad, url, client: el('es-client').value.trim(), sid: adt ? s.sid : el('es-sid').value.trim() } });
+    return () => afterChange(r, `${c.id} · ${ad} kaydedildi.${note} Açık Claude oturumlarını yeniden başlatın.`);
+  }, server ? '#es-url' : 'input');
+}
+
+async function deleteSystem(c, s) {
+  const ok = await confirmDialog({
+    title: 'Bağlantı silinsin mi?',
+    text: `<b>${esc(c.id)} · ${esc(s.name)}</b> (${esc(hostOf(s.url))}, client ${esc(s.client || '—')}) Kokpit'ten kaldırılacak${s.credSaved ? ' ve kasadaki şifresi silinecek' : ''}. SAP sistemine dokunulmaz. Ayarlar <b>Yedekler</b> sekmesinden geri yüklenebilir${s.credSaved ? ', şifreyi yeniden girmeniz gerekir' : ''}.`,
+    ok: 'Bağlantıyı sil', danger: true,
+  });
+  if (!ok) return;
+  try { await afterChange(await call('sistem_sil', { id: c.id, sistem: s.name }), `${c.id} · ${s.name} silindi.`); } catch {}
+}
+
+function editCustomerDialog(c) {
+  formDialog(`
+    <h2>Müşteriyi düzenle</h2>
+    ${formField('Müşteri adı', 'ec-name', c.id)}
+    <p>Ad değişirse klasörün adı da değişir; ayarlar, yedekler ve şifreler yeni ada taşınır. Önce bu müşterinin VS Code penceresini ve Claude oturumlarını kapatın. Eski Claude sohbetleri yeni klasörde listelenmez.</p>
+    ${c.cloud ? `<div class="note warn">${ICON.err}<div>Bu bir Public Cloud müşterisi. Adını değiştirirseniz <b>claude mcp add</b> komutunu yeni klasörde yeniden çalıştırmanız gerekir.</div></div>` : ''}`,
+  async (el) => {
+    const r = await invoke('musteri_duzenle', { id: c.id, bilgi: { ad: el('ec-name').value.trim() } });
+    const limit = localStorage.getItem(`sinir:${c.id}`);
+    if (r.id !== c.id && limit) { localStorage.setItem(`sinir:${r.id}`, limit); localStorage.removeItem(`sinir:${c.id}`); }
+    if (r.id !== c.id) loadUsage();
+    return () => afterChange(r, `${r.id} kaydedildi.`);
+  });
+}
+
+async function deleteCustomer(c) {
+  const saved = c.systems.filter((s) => s.credSaved).length;
+  const ok = await confirmDialog({
+    title: `${c.id} silinsin mi?`,
+    text: `<b>${esc(c.id)}</b> klasörü, içindeki <b>tüm dosyalarla</b> (${c.systems.length + (c.cloud ? 1 : 0)} bağlantı, kurallar ve klasöre koyduğunuz her şey) Geri Dönüşüm Kutusu'na taşınacak; oradan geri alabilirsiniz.${saved ? ` Kasadaki <b>${saved} şifre</b> kalıcı olarak silinir.` : ''} SAP sistemine dokunulmaz.`,
+    extra: '<p>Önce bu müşterinin VS Code penceresini ve Claude oturumlarını kapatın.</p>',
+    ok: 'Müşteriyi sil', danger: true,
+  });
+  if (!ok) return;
+  try { await afterChange(await call('musteri_sil', { id: c.id }), `${c.id} silindi. Klasör Geri Dönüşüm Kutusu'nda.`); } catch {}
+}
+
 /** VS Code penceresinin (başlık ve durum çubuğu) rengi. Kokpitteki müşteri rengi de budur. */
 function colorDialog(c) {
   const valid = (x) => /^#[0-9a-f]{6}$/i.test(x);
@@ -1400,7 +1806,7 @@ const tint = (c) => { const f = field(c.color); return `--item-c:${esc(f)};--on-
 /** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
 async function addSystemDialog(target = null) {
   const list = (await call('sap_listesi').catch(() => [])).sort((a, b) => byName(a.ad, b.ad));
-  if (!list.length) return newSystemForm(null, [], target);
+  if (!list.length && target) return newSystemForm(null, [], target);
   // Sunucu -> ekli client'lar. Aynı sistem başka bir client ile yeniden eklenebilir.
   const added = new Map();
   for (const s of state.customers.flatMap((c) => c.systems)) {
@@ -1413,7 +1819,7 @@ async function addSystemDialog(target = null) {
       <div class="input"><input id="sys-q" placeholder="Müşteri, sistem adı veya SID ara" autocomplete="off" spellcheck="false"></div>
       <div class="sys-list" id="sys-list"></div>
     </div>
-    <div class="dialog-foot"><button class="btn" data-manual>Listede yok, elle gir</button><button class="btn" data-no>Vazgeç</button></div>`,
+    <div class="dialog-foot"><button class="btn" data-import ${target ? 'hidden' : ''}>Dosyadan al</button><button class="btn" data-manual>Listede yok, elle gir</button><button class="btn" data-no>Vazgeç</button></div>`,
   (d, close) => {
     const q = d.querySelector('#sys-q');
     const draw = () => {
@@ -1429,7 +1835,7 @@ async function addSystemDialog(target = null) {
           const has = added.get(s.host);
           const badge = has ? `Ekli: ${has.join(', ')}` : s.router ? 'SAProuter' : '';
           return `<button class="sys-item" data-sys="${i}"><span class="grow">${esc(s.ad)}</span>${badge ? `<span class="badge">${esc(badge)}</span>` : ''}<span class="mono">${esc(s.sid)}</span></button>`;
-        }).join('')}`).join('') || '<div class="empty">Sonuç yok. "Listede yok, elle gir" ile ekleyebilirsiniz.</div>';
+        }).join('')}`).join('') || '<div class="empty">' + (list.length ? 'Sonuç yok.' : 'SAP GUI listesi bulunamadı.') + ' "Listede yok, elle gir" ile ekleyebilirsiniz.</div>';
     };
     draw();
     q.addEventListener('input', draw);
@@ -1442,6 +1848,7 @@ async function addSystemDialog(target = null) {
       if (b) { const s = list[Number(b.dataset.sys)]; newSystemForm(s, added.get(s.host), target); }
     });
     d.querySelector('[data-manual]').onclick = () => newSystemForm(null, [], target);
+    d.querySelector('[data-import]').onclick = () => { close(); importDialog(); };
     d.querySelector('[data-no]').onclick = close;
     q.focus();
   });
@@ -1678,7 +2085,34 @@ $('#main').addEventListener('click', async (e) => {
     } catch {}
     return render();
   }
+  if (t.dataset.server && c) return editSystemDialog(c, c.systems.find((s) => s.name === t.dataset.server), true);
   if (t.dataset.client && c) return clientDialog(c, c.systems.find((s) => s.name === t.dataset.client));
+  if (t.dataset.report) {
+    try { toast(`${await call('kullanim_raporu', { ay: t.dataset.report })} İndirilenler klasörüne yazıldı.`); } catch {}
+    return;
+  }
+  if (t.dataset.resume) {
+    try { await navigator.clipboard.writeText(`claude --resume ${t.dataset.resume}`); toast('Komut kopyalandı. Bu müşterinin Claude terminalinde çalıştırın.'); } catch { toast('Kopyalanamadı.', 'err'); }
+    return;
+  }
+  if ('vspUpdate' in t.dataset) return updateVsp(t);
+  if (t.dataset.limit !== undefined && c) return limitDialog(c);
+  if (t.dataset.rulesEdit !== undefined && c) return rulesDialog(c);
+  if (t.dataset.share !== undefined && c) return shareCustomer(c);
+  if (t.dataset.test && c) return testConnection(c, c.systems.find((s) => s.name === t.dataset.test), t);
+  if (t.dataset.cloudEdit !== undefined && c) return editCloudDialog(c);
+  if (t.dataset.cloudCheck !== undefined && c) return checkCloud(c);
+  if (t.dataset.cloudRestart !== undefined && c) {
+    t.disabled = true;
+    t.textContent = 'Yeniden başlatılıyor…';
+    try { await call('cloud_yeniden_baslat', { id: c.id }); toast(`${c.id}: sunucu yeniden başlatıldı. Müşterinin VS Code penceresi açık olmalı.`); } catch {}
+    await loadCustomers();
+    return checkOne(c);
+  }
+  if (t.dataset.sysEdit && c) return editSystemDialog(c, c.systems.find((s) => s.name === t.dataset.sysEdit));
+  if (t.dataset.sysDel && c) return deleteSystem(c, c.systems.find((s) => s.name === t.dataset.sysDel));
+  if (t.dataset.custEdit !== undefined && c) return editCustomerDialog(c);
+  if (t.dataset.custDel !== undefined && c) return deleteCustomer(c);
   if (t.dataset.color !== undefined && c) return colorDialog(c);
   if (t.dataset.pwDel && c) return deletePassword(c, c.systems.find((s) => s.name === t.dataset.pwDel));
   if (t.dataset.backup && c) return restoreBackup(c, state.backups[c.id].find((b) => b.ad === t.dataset.backup));
@@ -1776,13 +2210,20 @@ $('#main').addEventListener('change', async (e) => {
   const source = c.systems.find((s) => s.name === sys).readOnlySource;
   const names = source === 'env' ? c.systems.filter((s) => s.readOnlySource === 'env').map((s) => s.name) : [sys];
   const target = `<b>${esc(c.id)} · ${names.map(esc).join(', ')}</b> ${names.length > 1 ? 'bağlantılarının hepsinde (ayar ortaktır)' : 'bağlantısında'}`;
-  const ok = await confirmDialog(value
+  // Süreyi vsp'nin başlatıcısı izler; sap-adt'de izin siz kapatana kadar açık kalır.
+  const timed = source === 'env';
+  let hours = timed ? 2 : 0;
+  const answer = confirmDialog(value
     ? { title: 'Salt okunur yapılsın mı?', text: `${target} oluşturma, değiştirme, aktivasyon ve silme engellenecek.`, ok: 'Salt okunur yap' }
-    : { title: 'Yazma izni açılsın mı?', text: `${target} Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.`, ok: 'Yazma iznini aç', danger: true });
+    : { title: 'Yazma izni açılsın mı?', text: `${target} Claude SAP'de nesne oluşturabilecek, değiştirebilecek ve aktive edebilecek.`,
+      extra: !timed ? '' : `<label class="field"><span>Ne kadar açık kalsın?</span><div class="input"><select id="ro-hours">${[1, 2, 4, 8].map((h) => `<option value="${h}" ${h === 2 ? 'selected' : ''}>${h} saat</option>`).join('')}<option value="0">Ben kapatana kadar</option></select></div></label><p>Süre dolunca izin kapanır ve açık SAP bağlantısı kesilir; Claude'da <b>/mcp</b> ile yeniden bağlanınca salt okunur açılır.</p>`,
+      ok: 'Yazma iznini aç', danger: true });
+  $('#ro-hours')?.addEventListener('change', (x) => { hours = Number(x.target.value); });
+  const ok = await answer;
   if (!ok) return;
   try {
-    await call('salt_okunur', { id: c.id, sistem: sys, deger: value });
-    toast(`${c.id} · ${names.join(', ')}: ${value ? 'salt okunur' : 'yazılabilir'} (yedek alındı). Açık Claude oturumlarını yeniden başlatın.`);
+    await call('salt_okunur', { id: c.id, sistem: sys, deger: value, saat: value || !hours ? null : hours });
+    toast(`${c.id} · ${names.join(', ')}: ${value ? 'salt okunur' : hours ? `${hours} saat yazılabilir` : 'yazılabilir'} (yedek alındı). Açık Claude oturumlarını yeniden başlatın.`);
     await loadCustomers();
   } catch {}
 });
@@ -1814,6 +2255,16 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (!$('#modal-root').children.length) { $('#q').focus(); $('#q').select(); } }
 });
 document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .md')) e.preventDefault(); });
+
+/** Süresi dolan yazma izinlerini kapatır ve haber verir. */
+async function expireWrites() {
+  const list = await invoke('yazma_suresi').catch(() => []);
+  if (!list.length) return;
+  const text = `${list.join(', ')} yeniden salt okunur.`;
+  toast(`Yazma izninin süresi doldu: ${text}`);
+  invoke('bildir', { baslik: 'Yazma izninin süresi doldu', metin: text }).catch(() => {});
+  if (!state.editing) loadCustomers();
+}
 
 // ---------- Başlangıç ----------
 
@@ -1847,4 +2298,8 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     if (!document.hidden && !state.editing && !$('#modal-root').children.length) checkAll();
   }, 60000);
   setInterval(checkUpdate, 6 * 3600 * 1000);
+  loadVsp();
+  // Uyarılar için kalan hak arka planda da izlenir.
+  setInterval(() => loadUsage(true), 15 * 60000);
+  setInterval(expireWrites, 30000);
 })();

@@ -323,6 +323,8 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .fact + .fact { border-left: 1px solid var(--stroke); }
 .fact-label { font-size: 12px; color: var(--text-3); }
 .fact-value { font-family: var(--mono); font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fact-value.with-link { display: flex; gap: 6px; }
+.fact-value.with-link span { overflow: hidden; text-overflow: ellipsis; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip {
@@ -431,7 +433,6 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .dialog details { border-top: 1px solid var(--stroke); padding-top: 10px; }
 .dialog summary { font-size: 13px; color: var(--text-2); margin-bottom: 12px; cursor: default; }
 .dialog .addr { font-size: 13px; color: var(--text-2); margin: 0 0 14px; }
-.dialog .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 14px; }
 .dialog-body.scroll { max-height: 72vh; overflow-y: auto; }
 
 /* ---------- Client ve renk ---------- */
@@ -450,6 +451,10 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .win-preview .win-bar { padding: 5px 10px; font-size: 12px; }
 .win-preview .win-bar.status { padding: 2px 10px; font-size: 11px; }
 .win-preview .mid { height: 44px; background: var(--subtle); }
+
+.edit-bar { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+textarea.rules { width: 100%; height: 56vh; resize: none; padding: 12px; font: 13px/20px var(--mono); background: var(--input); border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); outline: 0; }
+textarea.rules:focus { border-color: var(--accent); }
 
 /* ---------- Bildirimler ---------- */
 #toasts { position: fixed; right: 20px; bottom: 20px; z-index: 20; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }

@@ -19,7 +19,21 @@ pub fn read(kokpit_dir: &Path) -> BTreeMap<String, Last> {
 pub fn record(kokpit_dir: &Path, customer: &str, now_ms: i64) -> Result<(), String> {
     let mut m = read(kokpit_dir);
     m.insert(customer.into(), Last { zaman: now_ms });
-    let text = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())? + "\n";
+    save(kokpit_dir, &m)
+}
+
+/// Müşterinin kaydını yeni ada taşır; `new` yoksa siler.
+pub fn move_customer(kokpit_dir: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
+    let mut m = read(kokpit_dir);
+    let Some(l) = m.remove(old) else { return Ok(()) };
+    if let Some(n) = new {
+        m.insert(n.into(), l);
+    }
+    save(kokpit_dir, &m)
+}
+
+fn save(kokpit_dir: &Path, m: &BTreeMap<String, Last>) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(m).map_err(|e| e.to_string())? + "\n";
     dosya::write_safe(&kokpit_dir.join("son.json"), &text).map_err(|e| e.to_string())
 }
 

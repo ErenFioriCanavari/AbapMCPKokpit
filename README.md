@@ -1,6 +1,6 @@
 # SAP Kokpit
 
-SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek pencereden yöneten Windows uygulaması: sistem ekleme, client, izin verilen paketler, salt okunur ayarı, pencere rengi, yedekler ve Windows kasasındaki şifreler.
+SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek pencereden yöneten Windows uygulaması: sistem ekleme, müşteri ve bağlantı düzenleme / silme, client, izin verilen paketler, salt okunur ayarı, pencere rengi, kurallar (CLAUDE.md), yedekler ve Windows kasasındaki şifreler.
 
 ## Kurulum
 1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) yalnızca **`Kokpit.exe`** dosyasını indirip açın.
@@ -18,7 +18,7 @@ Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude 
 Kırmızı etiket yalnızca canlı sistemdedir. Etiketteki nokta: sarı şifre eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir). Son çalışma zamanı `_kokpit\son.json` dosyasında ve Claude'un bu bilgisayardaki kayıtlarında durur; hiçbir yere gönderilmez.
 
 ## Canlı sistemler
-Adında canlı, prod, prd veya live geçen sisteme onaysız bağlanılmaz. Claude bağlanmak istediğinde ekrana bir Windows penceresi gelir; **Evet** denmezse veya 25 saniye yanıt verilmezse bağlantı açılmaz. Onay yalnızca o oturum içindir, saklanmaz. Kokpit de canlı sistemi kendiliğinden kontrol etmez; listeleme, indirme ve adres arama ayrıca onay ister.
+Adında canlı, prod, prd veya live geçen sisteme onaysız bağlanılmaz. Claude bağlanmak istediğinde ekrana bir Windows penceresi gelir; **Evet** denmezse veya 25 saniye yanıt verilmezse bağlantı açılmaz. Onay yalnızca o oturum içindir, saklanmaz. Kokpit de canlı sistemi kendiliğinden kontrol etmez; listeleme, indirme, bağlantı denemesi ve adres arama ayrıca onay ister.
 
 ## Fiori uygulamaları
 Müşteri sayfasındaki **Uygulamalar** sekmesi o müşterinin klasöründeki Fiori uygulamalarını gösterir.
@@ -34,6 +34,17 @@ Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `C
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
 Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfasının üstünde küçük kart olarak görünür.
+
+- **Müşteri payı:** haftalık hakkın yaklaşık yüzde kaçının hangi müşteriye gittiği. Aynı hesap başka bir bilgisayarda da kullanılıyorsa o kullanım da buradaki müşterilere dağılır.
+- **Tahmin ve uyarı:** hakkın bu hızla ne zaman biteceği; %75 ve %90'da Windows bildirimi. Müşteriye haftalık uyarı sınırı konabilir (kullanımı durdurmaz). Uyarılar Kokpit açıkken gelir.
+- **Aylar:** günlük toplamlar saklanır, her ay Excel'e aktarılabilir.
+
+## Müşteri sayfası
+- **Süreli yazma izni:** Yazma izni 1, 2, 4 veya 8 saat için açılabilir. Süre dolunca bağlantı kesilir ve yeniden salt okunur açılır. sap-adt ile bağlanan müşteride izin süresizdir; siz kapatana kadar açık kalır.
+- **Değişiklikler:** Claude'un SAP'de yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç). Kesin durum için SAP sürüm yönetimine bakın.
+- **Bağlantıyı dene:** Kasadaki şifreyle yalnızca bir kez giriş dener, kendiliğinden yinelemez. Canlı sistemde önce onay ister.
+- **Paylaş:** Ayarları kullanıcı adı ve şifre olmadan bir dosyaya yazar; ekip arkadaşınız **Sistem ekle → Dosyadan al** ile ekler. Bağlantılar salt okunur gelir. sap-adt'ye geçmiş müşteri paylaşılamaz.
+- **Public Cloud:** Port, destination ve paketler düzenlenir; sunucu yeniden başlatılır, token kaydı denetlenir.
 
 ## Ayarlar > Genel ve Kurallar
 Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sekmesinde açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Genel** sekmesindedir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
@@ -61,6 +72,8 @@ Derleme `bin` klasörünü oluşturur; `bin`, `tools` ve `yedek` git'e girmez.
 
 - Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
 - Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
-  Derler, test eder, imzalar ve GitHub'a yüklenecek 5 dosyayı hazırlar. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
+  Derler, test eder, imzalar ve GitHub'a yüklenecek 5 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
+
+- Testler: `cargo test --release --locked`. Her PR'da GitHub'da da çalışır (`.github/workflows/test.yml`).
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) sağlar; kurulum sırasında kendi sayfasından indirilir.

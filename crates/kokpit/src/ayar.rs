@@ -162,6 +162,24 @@ fn prune(root: &mut Map<String, Value>) {
     }
 }
 
+/// Müşterinin kural istisnalarını yeni ada taşır; `new` yoksa siler.
+pub fn move_customer(kokpit_dir: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    let Some(root) = v.as_object_mut() else { return Ok(()) };
+    let Some(m) = root.get_mut("customers").and_then(Value::as_object_mut) else { return Ok(()) };
+    let own = m.remove(old);
+    // Yeni adda silinmiş bir müşteriden kalan istisna varsa o da gider.
+    let stale = new.and_then(|n| m.remove(n));
+    if own.is_none() && stale.is_none() {
+        return Ok(());
+    }
+    if let (Some(n), Some(o)) = (new, own) {
+        m.insert(n.into(), o);
+    }
+    prune(root);
+    save(kokpit_dir, &v)
+}
+
 /// Varsayılana döner: `customer` boşsa bütün kural seçimleri (müşterilerinki dahil), doluysa yalnızca onunki silinir.
 /// Geliştirici adı kalır. Dosya bozuksa kopyası `ayarlar.json.bozuk` olarak saklanır.
 pub fn reset_rules(kokpit_dir: &Path, customer: Option<&str>) -> Result<(), String> {
