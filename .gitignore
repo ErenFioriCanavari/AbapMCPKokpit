@@ -22,3 +22,6 @@ target/
 # Kurallar ve Ayarlar sayfalarının seçimleri (bu bilgisayara özel)
 /ayarlar.json
 /ayarlar.json.bozuk
+
+# Son açılan müşteriler: müşteri adı içerir
+/son.json
