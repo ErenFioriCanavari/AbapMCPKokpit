@@ -13,7 +13,7 @@ Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude 
 ## Çalışma (açılış)
 **Kaldığın yer**, en son çalıştığınız müşteriyi sistemleri, uygulamaları ve **Claude ile devam et** butonuyla gösterir; diğer müşteriler son çalışma sırasıyla altındadır. Eksikler (girilmemiş şifre, ayar hatası, ulaşılamayan sistem) en alttaki satırda özetlenir; **Göster** ile düzelten butonlar açılır.
 
-`Ctrl+F` ile müşteri, sistem veya uygulama aranır. Oklarla seçilir; `Enter` sayfasını açar, `Ctrl+Enter` Claude'u orada başlatır. Yeni sistem, müşteri listesinin yanındaki **+** ile veya `Ctrl+N` ile eklenir.
+`Ctrl+F` ile müşteri, sistem veya uygulama aranır. Oklarla seçilir; `Enter` sayfasını açar, `Ctrl+Enter` müşteriyi Claude ile açar. Yeni sistem, müşteri listesinin yanındaki **+** ile veya `Ctrl+N` ile eklenir.
 
 Kırmızı etiket yalnızca canlı sistemdedir. Etiketteki nokta: sarı şifre eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir). Son çalışma zamanı `_kokpit\son.json` dosyasında ve Claude'un bu bilgisayardaki kayıtlarında durur; hiçbir yere gönderilmez.
 
@@ -26,7 +26,7 @@ Müşteri sayfasındaki **Uygulamalar** sekmesi o müşterinin klasöründeki Fi
 - **Sistemden indir:** SAP'deki Z ve Y ile başlayan BSP uygulamalarını listeler. Seçilenler `<müşteri>\<uygulama>\webapp` altına iner; `package.json`, `ui5*.yaml` ve `.gitignore` eklenir. SAP'den yalnızca okunur. `test` ve `localService` klasörleri deploy sırasında dışarıda bırakıldıysa sistemden de gelmez.
 - **Klasörden ekle:** Bilgisayardaki uygulamayı müşteri klasörüne kopyalar. `node_modules`, `dist` ve şifre içerebilen `.env` kopyalanmaz.
 
-Satırdaki **VS Code** ve **Claude** butonları müşteri klasörünü açar ve seçilen uygulamayı gösterir; SAP bağlantısı ve kurallar müşteri klasöründedir.
+VS Code ve Claude müşteri düzeyinde açılır; SAP bağlantısı ve kurallar müşteri klasöründedir.
 
 Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `CLAUDE.md`) içindeki uygulama tablosu yenilenir.
 

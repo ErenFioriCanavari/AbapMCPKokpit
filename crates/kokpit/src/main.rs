@@ -97,7 +97,7 @@ fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<Str
     let mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref())?;
     if islem != "klasor" {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let _ = son::record(&p.kokpit, &id, uygulama.as_deref(), ms); // kayıt yazılamasa da müşteri açıldı
+        let _ = son::record(&p.kokpit, &id, ms); // kayıt yazılamasa da müşteri açıldı
     }
     Ok(mesaj)
 }

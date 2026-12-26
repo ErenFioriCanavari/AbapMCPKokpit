@@ -85,23 +85,19 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("Başlatılamadı: {e}"))
 }
 
-/// PowerShell'in Claude'u başlatan parametreleri. `app` verilirse Claude'a hangi uygulamayla çalışılacağı söylenir.
-fn claude_args(dir: &Path, start_script: bool, app: Option<&str>) -> Vec<String> {
-    // Ad komut satırına girer; beklenmeyen karakter varsa Claude uygulama belirtilmeden açılır.
-    let plain = |a: &&str| a.chars().all(|c| c.is_alphanumeric() || "-_. ".contains(c));
-    let hint = app.filter(plain).map(|a| format!("Kullanici bu oturumda {a} klasorundeki Fiori uygulamasi uzerinde calisiyor."));
+/// PowerShell'in Claude'u başlatan parametreleri.
+fn claude_args(dir: &Path, start_script: bool) -> Vec<String> {
     let mut v: Vec<String> = ["-NoExit", "-ExecutionPolicy", "Bypass"].map(String::from).to_vec();
-    // On-prem müşteride start-claude.ps1 .env'i yalnızca bu sürece yükler ve parametreleri claude'a aktarır.
+    // On-prem müşteride start-claude.ps1 .env'i yalnızca bu sürece yükler.
     if start_script {
         v.extend(["-File".into(), dir.join("start-claude.ps1").to_string_lossy().to_string()]);
-        v.extend(hint.into_iter().flat_map(|h| ["--append-system-prompt".into(), h]));
     } else {
-        v.extend(["-Command".into(), hint.map_or("claude".into(), |h| format!("claude --append-system-prompt '{h}'"))]);
+        v.extend(["-Command".into(), "claude".into()]);
     }
     v
 }
 
-/// `app`: müşteri klasöründeki uygulama. VS Code ve Claude yine müşteri klasöründe açılır; SAP bağlantısı ve kurallar oradadır.
+/// VS Code ve Claude yalnızca müşteri klasöründe açılır; SAP bağlantısı ve kurallar oradadır. `app` yalnızca "klasor" içindir.
 pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Result<String, String> {
     let dir = mcp_dir.join(&c.id);
     match action {
@@ -110,15 +106,12 @@ pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Res
             let ws = musteri::workspace_file(&dir).ok_or("Workspace dosyası yok.")?;
             let mut cmd = Command::new(exe);
             cmd.arg("--new-window").arg(ws);
-            if let Some(a) = app {
-                cmd.arg(dir.join(a).join("webapp").join("manifest.json"));
-            }
             spawn(cmd.creation_flags(CREATE_NO_WINDOW))?;
             Ok("VS Code açılıyor".into())
         }
         "claude" => {
             let title = format!("Claude · {}", c.id);
-            let ps = claude_args(&dir, c.has_start_script, app);
+            let ps = claude_args(&dir, c.has_start_script);
             if let Some(wt) = windows_terminal() {
                 spawn(
                     Command::new(wt)
@@ -145,16 +138,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_uygulama_adini_guvenli_aktarir() {
+    fn claude_musteri_klasorunde_acilir() {
         let d = Path::new(r"C:\M\A");
-        let v = claude_args(d, true, Some("zpp_palet"));
-        assert_eq!(v[4], r"C:\M\A\start-claude.ps1");
-        assert_eq!(v[5], "--append-system-prompt");
-        assert!(v[6].contains(" zpp_palet "));
-        assert_eq!(claude_args(d, true, None).len(), 5);
-        assert!(claude_args(d, false, Some("a b"))[4].starts_with("claude --append-system-prompt '"));
-        for kotu in ["a;b", "a'b", "a\"b", "$(x)", "a&b"] {
-            assert_eq!(claude_args(d, false, Some(kotu))[4], "claude", "{kotu}");
-        }
+        assert_eq!(claude_args(d, true)[3..], ["-File", r"C:\M\A\start-claude.ps1"]);
+        assert_eq!(claude_args(d, false)[3..], ["-Command", "claude"]);
     }
 }

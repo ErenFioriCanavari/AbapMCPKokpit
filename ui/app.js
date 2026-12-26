@@ -14,7 +14,7 @@ const state = {
   rules: {},           // id -> CLAUDE.md metni
   apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
-  last: {},            // id -> { zaman, uygulama } ; Kokpit'ten son açılış
+  last: {},            // id -> { zaman } ; Kokpit'ten son açılış
   hits: [],            // aramanın sonuçları: [{ id, tab, app, ... }]
   hitAt: 0,            // Enter'ın açacağı sonuç
   lastCheck: null,
@@ -38,7 +38,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 
 const ICON = {
-  gear: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg>',
+  gear: '<svg viewBox="0 0 16 16"><path stroke-width="1.2" d="M6.71 3.17L6.92 1.18L9.08 1.18L9.29 3.17L10.50 3.67L12.06 2.42L13.58 3.94L12.33 5.50L12.83 6.71L14.82 6.92L14.82 9.08L12.83 9.29L12.33 10.50L13.58 12.06L12.06 13.58L10.50 12.33L9.29 12.83L9.08 14.82L6.92 14.82L6.71 12.83L5.50 12.33L3.94 13.58L2.42 12.06L3.67 10.50L3.17 9.29L1.18 9.08L1.18 6.92L3.17 6.71L3.67 5.50L2.42 3.94L3.94 2.42L5.50 3.67Z"/><circle cx="8" cy="8" r="2.3"/></svg>',
   rules: '<svg viewBox="0 0 16 16"><polyline points="2 4 3.2 5.2 5.5 2.8"/><polyline points="2 11 3.2 12.2 5.5 9.8"/><line x1="8" y1="4" x2="14" y2="4"/><line x1="8" y1="11" x2="14" y2="11"/></svg>',
   plus: '<svg viewBox="0 0 16 16"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
   warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2 14.5 13.5h-13z"/><line x1="8" y1="6.5" x2="8" y2="9.6"/><line x1="8" y1="11.4" x2="8" y2="11.5"/></svg>',
@@ -277,7 +277,7 @@ function renderNav() {
     $('#nav').innerHTML = `<div class="nav-group"><span>${state.hits.length ? 'Sonuçlar' : 'Sonuç yok'}</span></div>
       ${state.hits.map((h, i) => `<button class="nav-item cust ${i === state.hitAt ? 'hit' : ''}" data-hit="${i}" style="${tint(h.c)}"><span class="nav-swatch">${h.app ? ICON.folder : esc(initials(h.c.id))}</span>
         <span class="nav-text"><div class="nav-title">${esc(h.ad)}</div><div class="nav-sub">${esc(h.alt)}</div></span></button>`).join('')}
-      ${state.hits.length ? '<p class="nav-hint">Enter sayfasını açar, Ctrl+Enter Claude\'u başlatır.</p>' : ''}`;
+      ${state.hits.length ? '<p class="nav-hint">Enter sayfasını açar, Ctrl+Enter müşteriyi Claude ile açar.</p>' : ''}`;
     $('#nav .hit')?.scrollIntoView({ block: 'nearest' });
     return;
   }
@@ -370,20 +370,16 @@ function dayText(ms) {
   return n < 30 ? `${Math.floor(n / 7)} hafta önce` : `${Math.floor(n / 30)} ay önce`;
 }
 
-const openBtns = (c, app = '') => {
-  const ad = app || c.id;
-  const d = `data-cust="${esc(c.id)}" ${app ? `data-app="${esc(app)}"` : ''}`;
-  return `<button class="btn icon" ${d} data-act="claude" title="Claude ile aç" aria-label="${esc(ad)}: Claude ile aç">${ICON.term}</button>
-    <button class="btn icon" ${d} data-act="vscode" title="VS Code ile aç" aria-label="${esc(ad)}: VS Code ile aç" ${c.workspace ? '' : 'disabled'}>${ICON.code}</button>`;
-};
+const openBtns = (c) => `
+    <button class="btn icon" data-cust="${esc(c.id)}" data-act="claude" title="Claude ile aç" aria-label="${esc(c.id)}: Claude ile aç">${ICON.term}</button>
+    <button class="btn icon" data-cust="${esc(c.id)}" data-act="vscode" title="VS Code ile aç" aria-label="${esc(c.id)}: VS Code ile aç" ${c.workspace ? '' : 'disabled'}>${ICON.code}</button>`;
 
 const HERO_MAX = 3;
 
 /** En son çalışılan müşteri: rengi, sistemleri, uygulamaları ve başlatma butonları. */
 function resumeCard(c, when) {
-  const lastApp = state.last[c.id]?.uygulama;
   const apps = needApps(c);
-  const top = (apps || []).toSorted((a, b) => (b.klasor === lastApp) - (a.klasor === lastApp)).slice(0, HERO_MAX);
+  const top = (apps || []).slice(0, HERO_MAX);
   const right = (s) => (s.live ? 'Onay ister' : pwMissing(s) ? 'Şifre eksik' : systemState(c, s).cls === 'off' ? 'Ulaşılamıyor' : s.readOnly ? 'Salt okunur' : 'Yazılabilir');
   const more = (n, tab, ad) => (n > 0 ? `<button class="link" data-view="${esc(c.id)}" data-totab="${tab}">${n} ${ad} daha</button>` : '');
   return `
@@ -396,7 +392,7 @@ function resumeCard(c, when) {
         <div class="resume-go"><button class="btn accent big" data-cust="${esc(c.id)}" data-act="claude">${ICON.term} Claude ile devam et</button>
           <button class="btn big" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button></div>
         <div class="list-head"><span>Uygulamalar</span>${more((apps?.length ?? 0) - HERO_MAX, 'uygulamalar', 'uygulama')}</div>
-        ${top.map((x) => `<div class="line"><span class="line-name">${esc(x.klasor)}</span><span class="grow">${esc(x.baslik)}</span>${openBtns(c, x.klasor)}</div>`).join('')}
+        ${top.map((x) => `<div class="line"><span class="line-name">${esc(x.klasor)}</span><span class="grow">${esc(x.baslik)}</span></div>`).join('')}
         ${apps && !apps.length ? `<div class="line"><span class="grow">Klasörde Fiori uygulaması yok.</span><button class="btn" data-view="${esc(c.id)}" data-totab="uygulamalar">Uygulama ekle</button></div>` : ''}
       </div>
     </section>`;
@@ -946,8 +942,6 @@ function appList(c) {
         <div class="row-label">${esc(a.klasor)}</div>
         <div class="row-desc">${esc([a.baslik, a.appId !== a.baslik && a.appId].filter(Boolean).join(' · '))}</div></div>
         ${a.bsp ? `<span class="badge" title="SAP'deki BSP adı">${esc(a.bsp)}</span>` : ''}
-        <button class="btn small" data-act="vscode" data-app="${esc(a.klasor)}" title="Müşteri klasörünü bu uygulamanın manifest.json dosyasıyla açar" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
-        <button class="btn small" data-act="claude" data-app="${esc(a.klasor)}" title="Claude'u bu uygulama üzerinde çalışmak için açar">${ICON.term} Claude</button>
         <button class="btn small" data-act="klasor" data-app="${esc(a.klasor)}" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button></div>`).join('');
   return `
     <div class="tab-bar"><span>${list.length ? `${list.length} uygulama` : ''}</span><div class="actions">
@@ -1807,7 +1801,7 @@ $('#q').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.repeat) return;
   const h = state.hits[state.hitAt];
   openHit(h);
-  if (e.ctrlKey) launch(h.c, 'claude', h.app);
+  if (e.ctrlKey) launch(h.c, 'claude');
 });
 $('#btn-refresh').addEventListener('click', refresh);
 $('#btn-update').addEventListener('click', installUpdate);
