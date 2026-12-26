@@ -96,11 +96,12 @@ fn adt_secrets(
     (env, notes)
 }
 
-/// sap-adt sunucusu: `--sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json>`
+/// sap-adt sunucusu: `--sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json> [ayarlar.json]`
 fn adt_command(mut args: impl Iterator<Item = String>) -> Command {
     let (Some(customer), Some(server), Some(config)) = (args.next(), args.next(), args.next()) else {
-        fail("Kullanım: vsp-baslat.exe --sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json>");
+        fail("Kullanım: vsp-baslat.exe --sap-adt <Müşteri> <sap-adt-mcp.mjs> <config.json> [ayarlar.json]");
     };
+    let settings = args.next();
     let text = std::fs::read_to_string(&config).unwrap_or_else(|e| fail(&format!("{config} okunamadı: {e}")));
     let json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .unwrap_or_else(|e| fail(&format!("{config} geçerli JSON değil: {e}")));
@@ -109,10 +110,12 @@ fn adt_command(mut args: impl Iterator<Item = String>) -> Command {
         eprintln!("sap-adt: {n}");
     }
     let mut cmd = Command::new("node");
-    cmd.arg(server).args(args).env("SAP_ADT_MCP_CONFIG", &config).env("SAP_ADT_MCP_CUSTOMER", &customer);
+    cmd.arg(server).env("SAP_ADT_MCP_CONFIG", &config).env("SAP_ADT_MCP_CUSTOMER", &customer);
     // Başlatıcı _kokpit\bin içindedir; kural ayarları bir üstte durur.
-    if let Some(kokpit) = std::env::current_exe().ok().as_deref().and_then(|e| e.parent()?.parent()) {
-        cmd.env("SAP_ADT_MCP_SETTINGS", kokpit.join("ayarlar.json"));
+    // Ajan kiti kendi kopyasını kullanır; Kokpit'in ayarlarını dördüncü argümanla gösterir.
+    let own = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("ayarlar.json"));
+    if let Some(path) = settings.map(Into::into).or_else(own) {
+        cmd.env("SAP_ADT_MCP_SETTINGS", path);
     }
     for (k, v) in env {
         match v {
