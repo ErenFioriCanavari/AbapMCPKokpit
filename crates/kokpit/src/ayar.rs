@@ -1,4 +1,5 @@
 //! `_kokpit\ayarlar.json`: geliştirici adı ve kapatılan kurallar. sap-adt sunucusu bu dosyayı okur.
+//! Kokpit'in görünümü (`theme`) de buradadır; sunucu onu kullanmaz.
 //! Yalnızca varsayılandan (bütün kurallar açık) farklı seçimler yazılır; dosya yoksa hepsi açıktır.
 
 use crate::dosya;
@@ -14,6 +15,8 @@ const CATALOG: &str = include_str!("../sablon/rules-catalog.json");
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub gelistirici: String,
+    /// "light" | "dark"; boşsa Windows'un teması.
+    pub tema: String,
     /// rules-catalog.json içeriği: `categories` ve `rules`.
     pub katalog: Value,
     pub rules_off: Vec<String>,
@@ -59,6 +62,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
     };
     Settings {
         gelistirici: v["developer"].as_str().unwrap_or("").to_string(),
+        tema: v["theme"].as_str().filter(|t| ["light", "dark"].contains(t)).unwrap_or("").to_string(),
         katalog: catalog(),
         rules_off: ids(&v["rulesOff"]),
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
@@ -76,6 +80,20 @@ pub fn set_developer(kokpit_dir: &Path, name: &str) -> Result<String, String> {
     v["developer"] = json!(name);
     save(kokpit_dir, &v)?;
     Ok(name)
+}
+
+/// Boş verilirse Windows'un teması kullanılır.
+pub fn set_theme(kokpit_dir: &Path, theme: &str) -> Result<(), String> {
+    if !["", "light", "dark"].contains(&theme) {
+        return Err(format!("Bilinmeyen tema: {theme}"));
+    }
+    let mut v = load(kokpit_dir)?;
+    let root = v.as_object_mut().ok_or("ayarlar.json geçerli değil.")?;
+    root.remove("theme");
+    if !theme.is_empty() {
+        root.insert("theme".into(), json!(theme));
+    }
+    save(kokpit_dir, &v)
 }
 
 /// Listeye ekler veya çıkarır; liste boş kalırsa alanı siler.
@@ -195,6 +213,19 @@ mod tests {
         set_rule(&d.0, None, "VAR_PREFIX", true).unwrap();
         assert_eq!(dosya_json(&d), json!({ "developer": "AYILMAZ" }));
         assert!(set_rule(&d.0, None, "YOK", false).is_err());
+    }
+
+    #[test]
+    fn tema_saklanir() {
+        let d = Gecici::new("tema");
+        assert_eq!(read(&d.0).tema, "");
+        set_developer(&d.0, "ALI").unwrap();
+        set_theme(&d.0, "dark").unwrap();
+        reset_rules(&d.0, None).unwrap();
+        assert_eq!((read(&d.0).tema.as_str(), read(&d.0).gelistirici.as_str()), ("dark", "ALI"));
+        assert!(set_theme(&d.0, "mavi").is_err());
+        set_theme(&d.0, "").unwrap();
+        assert_eq!(dosya_json(&d), json!({ "developer": "ALI" }));
     }
 
     #[test]

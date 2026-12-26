@@ -6,7 +6,7 @@ SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek
 1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) yalnızca **`Kokpit.exe`** dosyasını indirip açın.
    Windows "bilgisayarınızı korudu" uyarısı gösterirse: **Ek bilgi → Yine de çalıştır**. Uygulamanın Microsoft onaylı sertifikası olmadığı için çıkar.
 2. Klasörü onaylayıp **Kur** deyin. Gerekli dosyalar iner, masaüstüne **SAP Kokpit** kısayolu konur ve Kokpit yeniden açılır.
-3. **Sistem ekle** ile SAP sisteminizi seçin, kendi kullanıcınızı ve şifrenizi girin.
+3. **Sistem ekle** ile SAP sisteminizi seçin, kendi kullanıcınızı ve şifrenizi girin. Liste SAP GUI'deki klasörlere göre gruplanır; klasör adı müşteri adı olur, aynı klasördeki sistemler aynı müşteride toplanır.
 
 Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude Code](https://claude.com/claude-code). Müşteri sistemlerine erişim için VPN gerekebilir.
 
@@ -29,7 +29,7 @@ Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `C
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
 ## Kurallar ve Ayarlar sayfaları
-Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sayfasında açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı **Ayarlar** sayfasına girilir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
+Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sayfasında açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Ayarlar** sayfasındadır. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
 
 Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır. Bir müşteri, sayfasındaki **sap-adt'ye geç** butonuyla vsp'den geçirilir. Geçiş için [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
 

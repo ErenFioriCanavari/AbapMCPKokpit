@@ -336,10 +336,27 @@ async fn uygulama_kopyala(p: State<'_, Paths>, id: String, yol: String, klasor: 
     .await
 }
 
+/// Pencerenin teması; arayüz ve Mica arka planı onu izler.
+fn apply_theme(w: &tauri::WebviewWindow, theme: &str) -> Result<(), String> {
+    let t = match theme {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    w.set_theme(t).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn tema_kaydet(p: State<'_, Paths>, w: tauri::WebviewWindow, tema: String) -> Result<(), String> {
+    ayar::set_theme(&p.kokpit, &tema)?;
+    apply_theme(&w, &tema)
+}
+
 fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
     let mcp = find_mcp_dir().unwrap_or_default();
     let kokpit = mcp.join("_kokpit");
+    let tema = ayar::read(&kokpit).tema;
     tauri::Builder::default()
         // İkinci kez açılırsa yeni pencere yerine mevcut pencere öne gelsin.
         // Müşteri adıyla açılmışsa (ör. masaüstü kısayolu) o sayfaya geç.
@@ -353,6 +370,12 @@ fn main() {
                 }
             }
         }))
+        .setup(move |app| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = apply_theme(&w, &tema);
+            }
+            Ok(())
+        })
         .manage(Paths { mcp, kokpit })
         .invoke_handler(tauri::generate_handler![
             ortam,
@@ -382,6 +405,7 @@ fn main() {
             salt_okunur,
             ayarlar,
             gelistirici_kaydet,
+            tema_kaydet,
             kural_degistir,
             kurallari_sifirla,
             sertifika_kaydet,

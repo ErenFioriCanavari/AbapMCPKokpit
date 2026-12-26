@@ -10,7 +10,7 @@ use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const START_SCRIPT: &str = include_str!("../sablon/start-claude.ps1");
-/// Müşteri renkleri birbirine zıt sıralanır ki pencereler karışmasın; şirket içi sistemler mavi / yeşil tonlarda.
+/// Müşteri renkleri birbirine zıttır ki pencereler karışmasın; şirket içi sistemler mavi / yeşil tonlarda.
 pub const CUSTOMER_COLORS: [&str; 10] =
     ["#dc2626", "#facc15", "#7c3aed", "#06b6d4", "#16a34a", "#ea580c", "#ec4899", "#78350f", "#1e3a8a", "#d4d4d8"];
 pub const OWN_COLORS: [&str; 6] = ["#0e7490", "#1d4ed8", "#047857", "#0369a1", "#15803d", "#4338ca"];
@@ -342,8 +342,8 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
     write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
 
     let palette: &[&str] = if r.dis { &CUSTOMER_COLORS } else { &OWN_COLORS };
-    let color = palette.iter().find(|c| !used.iter().any(|u| u == *c)).unwrap_or(&palette[used.len() % palette.len()]);
-    let colors: serde_json::Map<String, Value> = color_settings(color).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    let color = random_color(palette, used);
+    let colors: serde_json::Map<String, Value> = color_settings(&color).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
     let title = if r.dis { format!("[{} - MÜŞTERİ]", upper_tr(&r.musteri).replace(['[', ']'], "")) } else { format!("[{id}]") };
     write(
         &tmp.join(format!("{id}.code-workspace")),
@@ -533,6 +533,34 @@ fn text_color(hex: &str) -> &'static str {
     if l > 0.179 { "#1b1b1b" } else { "#ffffff" }
 }
 
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    // Her RandomState ayrı anahtar alır; renk seçmek için yeterince rastgele.
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// Paletten rastgele, kullanılmayan bir renk. Palet bittiyse rastgele renkler arasından kullanılanlara en az benzeyeni.
+fn random_color(palette: &[&str], used: &[String]) -> String {
+    let free: Vec<&str> = palette.iter().copied().filter(|c| !used.iter().any(|u| u == c)).collect();
+    if !free.is_empty() {
+        return free[(random() % free.len() as u64) as usize].to_string();
+    }
+    let rgb = |h: &str| -> Option<[i32; 3]> {
+        let n = i32::from_str_radix(h.strip_prefix('#').filter(|x| x.len() == 6)?, 16).ok()?;
+        Some([n >> 16, n >> 8 & 255, n & 255])
+    };
+    let taken: Vec<[i32; 3]> = used.iter().filter_map(|u| rgb(u)).collect();
+    let distance = |c: &[i32; 3]| taken.iter().map(|t| (0..3).map(|i| (c[i] - t[i]).pow(2)).sum::<i32>()).min().unwrap_or(0);
+    let best = (0..40).map(|_| {
+        // Bir kanal canlı, biri düşük, biri arada: gri ve soluk renk çıkmaz.
+        let r = random();
+        let v = [150 + (r % 90) as i32, 20 + (r >> 8 & 0xff) as i32 % 50, 20 + (r >> 16 & 0xff) as i32 * 180 / 255];
+        let order = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][(r >> 32) as usize % 6];
+        order.map(|i| v[i])
+    }).max_by_key(distance).unwrap_or([100, 116, 139]);
+    format!("#{:02x}{:02x}{:02x}", best[0], best[1], best[2])
+}
+
 /// Başlık ve durum çubuğu renkleri; workspace'teki diğer renk ayarlarına dokunulmaz.
 fn color_settings(color: &str) -> [(&'static str, String); 5] {
     let fg = text_color(color).to_string();
@@ -631,7 +659,8 @@ mod tests {
         let c = musteri::find(&d.0, "Igde-A-S").unwrap();
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         assert!(c.is_customer && c.has_rules && c.has_start_script);
-        assert_eq!((c.label.as_str(), c.color.as_str()), ("İĞDE A.Ş. - MÜŞTERİ", CUSTOMER_COLORS[0]));
+        assert_eq!(c.label, "İĞDE A.Ş. - MÜŞTERİ");
+        assert!(CUSTOMER_COLORS.contains(&c.color.as_str()));
         let s = &c.systems[0];
         assert_eq!((s.url.as_str(), s.client.as_str(), s.user.as_str()), ("https://10.0.0.1:44300", "100", "TESTKUL"));
         assert!(s.read_only && s.read_only_source == "env" && s.insecure);
@@ -645,7 +674,21 @@ mod tests {
 
         // İkinci müşteri başka renk alır.
         add(&d.0, &k, &req("Diger", "Dev", "https://10.0.0.2:44300"), |_, _, _| Ok(())).unwrap();
-        assert_eq!(musteri::find(&d.0, "Diger").unwrap().color, CUSTOMER_COLORS[1]);
+        let diger = musteri::find(&d.0, "Diger").unwrap().color;
+        assert!(CUSTOMER_COLORS.contains(&diger.as_str()) && diger != c.color);
+    }
+
+    #[test]
+    fn rastgele_renk_tekrar_etmez() {
+        let mut used: Vec<String> = vec![];
+        for _ in 0..60 {
+            let c = random_color(&CUSTOMER_COLORS, &used);
+            assert!(c.len() == 7 && !used.contains(&c), "{c} {used:?}");
+            used.push(c);
+        }
+        assert!(CUSTOMER_COLORS.iter().all(|c| used[..10].iter().any(|u| u == c)));
+        let ilk: std::collections::HashSet<String> = (0..60).map(|_| random_color(&CUSTOMER_COLORS, &[])).collect();
+        assert!(ilk.len() > 3, "{ilk:?}");
     }
 
     #[test]

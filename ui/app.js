@@ -65,6 +65,14 @@ function hostOf(url) {
   try { return new URL(url).host; } catch { return url || '—'; }
 }
 
+/** Bağlantının ortamı, adından: 0 geliştirme, 1 test, 2 canlı. */
+function envOf(s) {
+  const n = fold(s.name);
+  return /prod|prd|canli|live/.test(n) ? 2 : /test|qa|kalite/.test(n) ? 1 : 0;
+}
+const ENVS = ['Geliştirme', 'Test', 'Canlı'];
+const byName = (a, b) => a.localeCompare(b, 'tr', { numeric: true, sensitivity: 'base' });
+
 function kindLabel(c) {
   if (c.kind === 'cloud') return 'Public Cloud';
   if (c.kind === 'onprem') return 'On-premise';
@@ -120,6 +128,7 @@ async function call(cmd, args) {
 
 async function loadCustomers() {
   state.customers = await call('musteriler');
+  state.customers.forEach((c) => c.systems.sort((a, b) => envOf(a) - envOf(b) || byName(a.name, b.name)));
   state.backups = {};
   state.apps = {};
   render();
@@ -211,7 +220,7 @@ function renderSetup(dir) {
 
 function renderNav() {
   const q = fold(state.query.trim());
-  const match = (c) => !q || fold(`${c.id} ${c.label} ${c.summary}`).includes(q);
+  const match = (c) => !q || fold(`${c.id} ${c.label} ${c.summary} ${c.systems.map((s) => s.name).join(' ')}`).includes(q);
   const item = (c) => {
     const a = aggregate(c);
     const sub = c.kind === 'cloud' ? 'Public Cloud' : `${kindLabel(c)} · ${c.systems.length} sistem`;
@@ -220,7 +229,10 @@ function renderNav() {
         <span class="nav-swatch">${esc(initials(c.id))}</span>
         <span class="nav-text"><div class="nav-title">${esc(c.id)}</div><div class="nav-sub">${c.problems.length ? '<span style="color:var(--bad)">Ayar hatası</span>' : esc(sub)}</div></span>
         <span class="dot ${a.cls}" title="${esc(a.text)}"></span>
-      </button>`;
+      </button>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="--item-c:${esc(c.color)}">${c.systems.map((s) => {
+        const x = systemState(c, s);
+        return `<button class="nav-sys" data-view="${esc(c.id)}" data-sys="${esc(s.name)}" title="${esc(`${x.text} · ${hostOf(s.url)}`)}"><span class="dot ${x.cls}"></span><span>${esc(s.name)}</span></button>`;
+      }).join('')}</div>` : ''}`;
   };
   const own = state.customers.filter((c) => !c.isCustomer && match(c));
   const cust = state.customers.filter((c) => c.isCustomer && match(c));
@@ -467,6 +479,8 @@ function settingsNav() {
     + item(SETTINGS, ICON.gear, 'Ayarlar', !s ? '…' : s.gelistirici || 'Geliştirici adı girilmemiş', s && !s.gelistirici);
 }
 
+const THEMES = [['', 'Windows ile aynı'], ['light', 'Açık'], ['dark', 'Koyu']];
+
 const settingsError = () => (state.settings.hata ? `<div class="note warn" style="margin-bottom:16px">${ICON.err}<div>${esc(state.settings.hata)}</div></div>` : '');
 
 function renderSettings() {
@@ -477,6 +491,8 @@ function renderSettings() {
       <h1 class="page-title">Ayarlar</h1>
       <p class="page-sub">Bu bilgisayardaki tüm müşteriler için geçerlidir.</p>
       ${settingsError()}
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Tema</div><div class="row-desc">Kokpit penceresinin görünümü.</div></div>
+        <div class="actions">${THEMES.map(([v, ad]) => `<button class="btn ${s.tema === v ? 'accent' : ''}" data-theme="${v}" aria-pressed="${s.tema === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
         <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
         <button type="submit" class="btn accent">Kaydet</button>
@@ -695,7 +711,7 @@ function systemCard(c, s) {
   const down = st && !st.systems[s.name]?.ok;
 
   return `
-    <div class="card">
+    <div class="card" data-card="${esc(s.name)}">
       <div class="card-head">
         <span class="row-icon">${ICON.server}</span>
         <span class="card-title">${esc(s.name)}</span>
@@ -1034,7 +1050,8 @@ function renderDetail(c) {
   } else {
     body = c.cloud ? '' : `<div class="tab-bar"><span>${c.systems.length ? `${c.systems.length} bağlantı` : ''}</span><button class="btn" data-sys-add>Bu müşteriye sistem ekle</button></div>`;
     body += c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
-    body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
+    const envs = ENVS.map((ad, i) => [ad, c.systems.filter((s) => envOf(s) === i)]).filter(([, l]) => l.length);
+    body += envs.map(([ad, l]) => (envs.length > 1 ? `<div class="section-title">${ad}</div>` : '') + l.map((s) => systemCard(c, s)).join('')).join('') + (c.cloud ? cloudCard(c) : '');
     if (!c.systems.length && !c.cloud) body += '<div class="empty">Bu klasörde bağlantı tanımı yok.</div>';
     if (c.systems.length && !c.cloud && !isAdt(c)) {
       body += `<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
@@ -1272,7 +1289,7 @@ function readable(hex) {
 
 /** 1. adım: SAP GUI'de kayıtlı sistemlerden seçim. */
 async function addSystemDialog(target = null) {
-  const list = await call('sap_listesi').catch(() => []);
+  const list = (await call('sap_listesi').catch(() => [])).sort((a, b) => byName(a.ad, b.ad));
   if (!list.length) return newSystemForm(null, [], target);
   // Sunucu -> ekli client'lar. Aynı sistem başka bir client ile yeniden eklenebilir.
   const added = new Map();
@@ -1297,7 +1314,7 @@ async function addSystemDialog(target = null) {
         const g = s.grup || 'Diğer';
         groups.set(g, [...(groups.get(g) || []), [s, i]]);
       });
-      d.querySelector('#sys-list').innerHTML = [...groups].sort((a, b) => a[0].localeCompare(b[0], 'tr')).map(([g, items]) =>
+      d.querySelector('#sys-list').innerHTML = [...groups].sort((a, b) => byName(a[0], b[0])).map(([g, items]) =>
         `<div class="sys-group">${esc(g)}</div>${items.map(([s, i]) => {
           const has = added.get(s.host);
           const badge = has ? `Ekli: ${has.join(', ')}` : s.router ? 'SAProuter' : '';
@@ -1330,7 +1347,7 @@ function newSystemForm(s, used = [], target = null) {
     <form id="ns-form">
       <div class="dialog-body scroll">
         <h2>${s ? esc(s.ad) : 'Yeni sistem'}</h2>
-        ${target ? `<p><b>${esc(target.id)}</b> müşterisine eklenecek.</p>` : ''}
+        ${target || s ? `<p>Müşteri: <b id="ns-who">${esc(target?.id ?? s.musteri)}</b></p>` : ''}
         ${s ? '' : name + field('Sunucu', text('ns-host', '', '10.0.0.5 veya https://sunucu:44300'))}
         <div class="form-2">${field('SAP kullanıcısı', text('ns-user', ''))}${field('Client', clientInput('ns-client', CLIENTS.find((x) => !used.includes(x)) ?? ''))}</div>
         ${used.length ? `<div class="addr">Bu sistem client ${esc(used.join(', '))} ile zaten ekli. İkinci bağlantı salt okunur ve kilitli eklenir.</div>` : ''}
@@ -1352,6 +1369,7 @@ function newSystemForm(s, used = [], target = null) {
     const el = (id) => d.querySelector('#ns-' + id);
     const val = (id) => el(id).value.trim();
     d.querySelector('[data-no]').onclick = close;
+    if (s && !target) el('name').addEventListener('input', () => { el('who').textContent = val('name'); });
     el(s ? 'user' : target ? 'host' : 'name').focus();
 
     // Adres arka planda aranır; siz kullanıcı ve şifreyi yazarken biter.
@@ -1438,7 +1456,9 @@ function go(view) {
 
 $('#nav').addEventListener('click', (e) => {
   const b = e.target.closest('[data-view]');
-  if (b) go(b.dataset.view);
+  if (!b) return;
+  go(b.dataset.view);
+  if (b.dataset.sys) $(`#main [data-card="${CSS.escape(b.dataset.sys)}"]`)?.scrollIntoView({ block: 'start' });
 });
 
 $('#main').addEventListener('click', async (e) => {
@@ -1447,6 +1467,10 @@ $('#main').addEventListener('click', async (e) => {
   const c = state.customers.find((x) => x.id === (t.dataset.cust ?? state.view));
 
   if (t.dataset.view) return go(t.dataset.view);
+  if ('theme' in t.dataset) {
+    await call('tema_kaydet', { tema: t.dataset.theme }).catch(() => {});
+    return loadSettings();
+  }
   if ('retry' in t.dataset) return checkAll(true);
   if ('sysAdd' in t.dataset && c) return addSystemDialog(c);
   if (t.dataset.group) {
