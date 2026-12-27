@@ -1,7 +1,7 @@
 //! vsp.exe'yi Windows kasasındaki SAP kullanıcı/şifresiyle başlatır.
 //!
 //! `.mcp.json` içinde:
-//!   "command": "<MCP>\\_kokpit\\bin\\vsp-baslat.exe",
+//!   "command": "C:\\Program Files\\SAP Kokpit\\vsp-baslat.exe",
 //!   "args": ["SAP-Kokpit:<Müşteri>:<Sunucu>", "<vsp.exe yolu>", ...vsp argümanları]
 //!
 //! Şifre yalnızca vsp sürecinin ortam değişkenine (SAP_PASSWORD) verilir, diske yazılmaz.
@@ -30,10 +30,18 @@ extern "system" {
 /// MCP istemcileri sunucunun açılmasını yaklaşık 30 saniye bekler; pencere ondan önce kapanır.
 const ASK_MS: u32 = 25_000;
 
-/// Kokpit'te seçilen dil: `_kokpit\ayarlar.json`, bu exe'nin bir üst klasöründedir.
+/// Kokpit'in ayarları: seçilen proje klasöründeki `_kokpit\ayarlar.json`.
+/// 1.7 ve öncesinin kurulumunda bu exe `_kokpit\bin` içindedir; orada ayar bir üst klasördedir.
+fn settings_file() -> Option<std::path::PathBuf> {
+    let bin = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf()));
+    let old = bin.filter(|b| b.ends_with(r"_kokpit\bin")).and_then(|b| Some(b.parent()?.join("ayarlar.json")));
+    old.or_else(|| Some(kasa::project_dir()?.join("_kokpit").join("ayarlar.json")))
+}
+
+/// Kokpit'te seçilen dil.
 fn language() -> &'static str {
-    let chosen = std::env::current_exe().ok()
-        .and_then(|e| std::fs::read_to_string(e.parent()?.parent()?.join("ayarlar.json")).ok())
+    let chosen = settings_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok());
     kasa::language(chosen.as_ref().and_then(|v| v["language"].as_str()))
 }
@@ -172,10 +180,8 @@ fn adt_command(mut args: impl Iterator<Item = String>) -> Command {
     }
     let mut cmd = Command::new("node");
     cmd.arg(server).env("SAP_ADT_MCP_CONFIG", &config).env("SAP_ADT_MCP_CUSTOMER", &customer);
-    // Başlatıcı _kokpit\bin içindedir; kural ayarları bir üstte durur.
-    // Ajan kiti kendi kopyasını kullanır; Kokpit'in ayarlarını dördüncü argümanla gösterir.
-    let own = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("ayarlar.json"));
-    if let Some(path) = settings.map(Into::into).or_else(own) {
+    // Kural ayarlarının yeri dördüncü argümanla gelir; eski kayıtlarda yoktur, seçilen klasörden bulunur.
+    if let Some(path) = settings.map(Into::into).or_else(settings_file) {
         cmd.env("SAP_ADT_MCP_SETTINGS", path);
     }
     for (k, v) in env {

@@ -1,9 +1,9 @@
 //! Proje klasörünü (kökü) değiştirme: seçilen yeri tarama, taşıma, var olana bağlanma, sıfırdan kurma.
 //!
-//! Kokpit kökünü çalıştığı exe'nin yerinden bulur; geçiş, yeni klasördeki Kokpit'i açmaktır.
+//! Seçilen klasör kullanıcı ayarında durur (`kasa::project_dir`); geçiş, o kaydı değiştirip Kokpit'i yeniden açmaktır.
 //! Eski klasör burada silinmez: yeni Kokpit açılınca kullanıcı onaylarsa Geri Dönüşüm Kutusu'na gider.
 
-use crate::{adt::SERVER_FILE, dosya, duzenle, guncelle, musteri, sistem};
+use crate::{dosya, duzenle, guncelle, kurulum, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -381,6 +381,27 @@ fn fix_files(root: &Path, old: &[String], warn: &mut Vec<String>) -> usize {
     count
 }
 
+/// Ayarlardaki eski program yolunu (`<kök>\_kokpit\bin`) programın şimdiki yerine çevirir.
+pub fn fix_program(root: &Path, program: &Path) {
+    let old = text(&root.join(KOKPIT).join("bin"));
+    // Ajan kiti Kokpit'i göreli yolla çağırıyordu; yeni yolda boşluk olduğu için tırnak gerekir.
+    let call = format!("Bash(\\\"{}/Kokpit.exe\\\" ", text(program).replace('\\', "/"));
+    for f in config_files(root) {
+        let Some(before) = dosya::read_text(&f).filter(|t| t.contains(KOKPIT)) else { continue };
+        let after = replace_root(&before, &old, &text(program)).replace("Bash(../_kokpit/bin/Kokpit.exe ", &call);
+        if after != before {
+            let _ = dosya::write_safe(&f, &after); // yazılamayan dosya sonraki açılışta yeniden denenir
+        }
+    }
+}
+
+/// Eski program dosyalarını hâlâ gösteren müşteriler.
+pub fn program_users(root: &Path) -> Vec<String> {
+    customers(root).into_iter().filter(|c| {
+        fs::read_to_string(root.join(c).join(".mcp.json")).is_ok_and(|t| t.replace("\\\\", "\\").replace('/', "\\").contains(r"_kokpit\bin\"))
+    }).collect()
+}
+
 /// Müşteri bağlantılarının gösterdiği, artık var olmayan kökler: klasör Kokpit dışında taşınmış.
 pub fn stale(root: &Path) -> Vec<String> {
     fn strings(v: &Value, f: &mut impl FnMut(&str)) {
@@ -393,12 +414,13 @@ pub fn stale(root: &Path) -> Vec<String> {
     }
     let mut out: Vec<String> = vec![];
     for c in customers(root) {
-        let Some(v) = dosya::read_text(&root.join(c).join(".mcp.json")).and_then(|t| dosya::parse_jsonc(&t)) else { continue };
+        let Some(v) = dosya::read_text(&root.join(&c).join(".mcp.json")).and_then(|t| dosya::parse_jsonc(&t)) else { continue };
         strings(&v["mcpServers"], &mut |s| {
             let s = s.replace('/', "\\");
-            let Some(i) = s.find(r"\_kokpit\bin\") else { return };
-            let p = &s[..i];
-            if Path::new(p).is_absolute() && !Path::new(p).join(KOKPIT).join("bin").is_dir() && !out.iter().any(|o| o.eq_ignore_ascii_case(p)) {
+            // Kökü gösteren yollar: müşterinin kendi dosyaları ve (1.7 ve öncesinde) kökteki program.
+            let own = [r"\.sap-adt\", r"\tools\vsp\"].iter().find_map(|t| s.find(&format!(r"\{c}{t}"))).map(|i| (&s[..i], c.as_str()));
+            let Some((p, inner)) = own.or_else(|| s.find(r"\_kokpit\bin\").map(|i| (&s[..i], KOKPIT))) else { return };
+            if Path::new(p).is_absolute() && !Path::new(p).join(inner).is_dir() && !out.iter().any(|o| o.eq_ignore_ascii_case(p)) {
                 out.push(p.to_string());
             }
         });
@@ -508,7 +530,7 @@ fn verify(list: &[(PathBuf, Kind)], prefix: &Path, to: &Path) -> Result<(), Stri
 /// Aynı sürücüde ad değiştirmek yeter. Bir öğe bile taşınamazsa hepsi geri konur.
 fn move_by_rename(mcp: &Path, target: &Path) -> Result<(), String> {
     let from = mcp.join(KOKPIT);
-    robocopy(&from, &target.join(KOKPIT))?; // çalışan Kokpit burada; klasörü taşınamaz, kopyalanır
+    robocopy(&from, &target.join(KOKPIT))?; // taşıma yarıda kalırsa ayarlar eski yerinde bulunsun
     verify(&tree(&from)?, Path::new(KOKPIT), &target.join(KOKPIT))?;
     let mut names: Vec<_> = fs::read_dir(mcp).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).filter(|n| n != KOKPIT).collect();
     names.sort_by_key(|n| MARKERS.iter().any(|m| n == m)); // işaret dosyaları en son
@@ -592,68 +614,58 @@ fn move_with(mcp: &Path, target: &Path, rename: impl Fn(&Path, &Path) -> bool, s
     Ok(())
 }
 
-/// Kökü yeni yere taşır ve yeni yerdeki Kokpit.exe'yi döner.
+/// Kökü yeni yere taşır ve yeni kökü döner.
 pub fn relocate(mcp: &Path, target: &str, say: Say) -> Result<PathBuf, String> {
     let target = clean(target)?;
     move_with(mcp, &target, same_volume, say)?;
-    Ok(exe_of(&target))
+    Ok(target)
 }
 
+/// 1.7 ve öncesinde programın yeri.
 pub fn exe_of(root: &Path) -> PathBuf {
     root.join(KOKPIT).join("bin").join("Kokpit.exe")
 }
 
 // ---------- Bağlanma ve sıfırdan kurulum ----------
 
-/// Eksik veya eski program dosyalarını şu anki kurulumdan alır; hepsi yerindeyse true.
-fn fill_bin(mcp: &Path, target: &Path, version: &str) -> Result<bool, String> {
-    let bin = |r: &Path| r.join(KOKPIT).join("bin");
-    if !mcp.as_os_str().is_empty() && !same(mcp, target) {
-        guncelle::copy_program(&bin(mcp), &bin(target), version)?;
-    }
-    Ok(guncelle::FILES.into_iter().chain([SERVER_FILE]).all(|f| bin(target).join(f).is_file()))
-}
-
 /// Var olan bir Kokpit klasörüne geçiş. Klasör elle taşındıysa içindeki eski yollar da yenilenir.
-pub fn connect(mcp: &Path, target: &str, version: &str) -> Result<PathBuf, String> {
+pub fn connect(mcp: &Path, target: &str) -> Result<PathBuf, String> {
     let target = clean(target)?;
     if !is_root(&target) {
         return Err("Bu klasörde Kokpit kurulumu bulunamadı.".into());
     }
-    if !fill_bin(mcp, &target, version)? && !exe_of(&target).is_file() {
-        guncelle::setup(&target, version)?;
-    }
+    guncelle::setup(&target)?;
     let mut old = stale(&target);
     if !mcp.as_os_str().is_empty() && !same(mcp, &target) {
         old.push(text(mcp));
     }
     repair_from(&target, &old)?;
-    Ok(exe_of(&target))
+    Ok(target)
 }
 
-/// Boş klasöre yeni kurulum. Program dosyaları şu anki kurulumdan alınır; eksikse indirilir.
-pub fn fresh(mcp: &Path, target: &str, version: &str) -> Result<PathBuf, String> {
+/// Klasörü proje klasörü yapar; içinde duranlara dokunulmaz.
+pub fn fresh(mcp: &Path, target: &str) -> Result<PathBuf, String> {
     let target = clean(target)?;
     check_target(mcp, &target)?;
-    let vsp = (!mcp.as_os_str().is_empty()).then(|| sistem::find_vsp(mcp)).flatten();
-    let (Some(vsp), true) = (vsp, fill_bin(mcp, &target, version)?) else { return guncelle::setup(&target, version) };
-    sistem::copy_vsp(&vsp, &target.join(KOKPIT))?;
-    guncelle::write_rules(&target)?;
-    Ok(exe_of(&target))
+    guncelle::setup(&target)?;
+    Ok(target)
 }
 
 /// Geride kalan eski klasör, uyarılar ve bozuk yollar; Ayarlar'da gösterilir.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct State {
     pub eski: Option<String>,
     pub uyarilar: Vec<String>,
     /// Klasör Kokpit dışında taşınmış: bağlantıların gösterdiği eski yerler.
     pub bozuk: Vec<String>,
+    /// Önceki sürümün `_kokpit` içinde kalan program dosyaları silinebilir.
+    pub eski_program: bool,
 }
 
 pub fn state(mcp: &Path) -> State {
     let r = record(mcp).unwrap_or_default();
-    State { eski: Some(r.eski).filter(|e| !e.is_empty() && Path::new(e).is_dir()), uyarilar: r.uyarilar, bozuk: stale(mcp) }
+    State { eski: Some(r.eski).filter(|e| !e.is_empty() && Path::new(e).is_dir()), uyarilar: r.uyarilar, bozuk: stale(mcp), eski_program: kurulum::has_leftovers(mcp) }
 }
 
 /// Eski klasörü siler (Geri Dönüşüm Kutusu).
@@ -721,7 +733,7 @@ mod tests {
     fn kok(d: &Path) -> PathBuf {
         let k = d.join("Eski Yer");
         let j = text(&k).replace('\\', "\\\\");
-        for f in ["Kokpit.exe", "vsp-baslat.exe", SERVER_FILE] {
+        for f in ["Kokpit.exe", "vsp-baslat.exe"] {
             yaz(k.join("_kokpit").join("bin").join(f), f);
         }
         yaz(k.join("_kokpit/tools/vsp/vsp.exe"), "vsp");
@@ -859,30 +871,29 @@ mod tests {
         assert!(stale(&eski).is_empty());
         fs::rename(&eski, &yeni).unwrap();
         assert_eq!(state(&yeni).bozuk, [text(&eski)]);
-        fs::remove_file(exe_of(&yeni)).unwrap();
-        let program = d.0.join("Program");
-        yaz(exe_of(&program), "Kokpit.exe yeni");
-        assert_eq!(connect(&program, &text(&yeni), "0").unwrap(), exe_of(&yeni));
-        assert_eq!(oku(exe_of(&yeni)), "Kokpit.exe yeni");
-        // Oradaki program eskiyse yenilenir; yerinde olmayan dosya için var olan silinmez.
-        yaz(exe_of(&program), "Kokpit.exe daha yeni");
-        connect(&program, &text(&yeni), "0").unwrap();
-        assert_eq!(oku(exe_of(&yeni)), "Kokpit.exe daha yeni");
-        assert!(exe_of(&yeni).with_file_name("vsp-baslat.exe").is_file());
+        assert_eq!(connect(Path::new(""), &text(&yeni)).unwrap(), yeni);
         assert!(stale(&yeni).is_empty() && oku(yeni.join("A/ortak/kural.md")) == "ortak");
         assert_eq!(repair(&yeni).unwrap().0, 0);
-        assert!(connect(&yeni, &text(&d.0.join("yok")), "0").is_err());
+        assert!(connect(&yeni, &text(&d.0.join("yok"))).is_err());
+        // Program kökün dışındayken de taşınmış klasör, müşterinin kendi yollarından anlaşılır.
+        fix_program(&yeni, Path::new(r"C:\Program Files\SAP Kokpit"));
+        assert!(stale(&yeni).is_empty() && program_users(&yeni).is_empty());
+        let son = d.0.join("Son");
+        fs::rename(&yeni, &son).unwrap();
+        assert_eq!(stale(&son), [text(&yeni)]);
+        repair(&son).unwrap();
+        assert!(stale(&son).is_empty());
     }
 
     #[test]
     fn sifirdan_kurulum_eskisine_dokunmaz() {
         let d = Gecici::new("tasi-sifir");
         let (eski, yeni) = (kok(&d.0), d.0.join("Temiz"));
-        assert_eq!(fresh(&eski, &text(&yeni), "0").unwrap(), exe_of(&yeni));
+        assert_eq!(fresh(&eski, &text(&yeni)).unwrap(), yeni);
         assert!(is_root(&yeni) && customers(&yeni).is_empty() && yeni.join("CLAUDE.md").is_file());
-        assert!(yeni.join("_kokpit/tools/vsp/vsp.exe").is_file() && yeni.join("_kokpit/bin").join(SERVER_FILE).is_file());
+        assert!(yeni.join("_kokpit").is_dir() && !yeni.join("_kokpit/bin").exists(), "program proje klasörüne konmaz");
         assert_eq!(customers(&eski).len(), 2);
-        assert!(fresh(&eski, &text(&yeni), "0").unwrap_err().contains("zaten bir Kokpit"));
+        assert!(fresh(&eski, &text(&yeni)).unwrap_err().contains("zaten bir Kokpit"));
     }
 
     #[test]
@@ -896,7 +907,7 @@ mod tests {
         yaz(p.join("CLAUDE.md"), "benim kuralım");
         let once = customers(&p);
         assert_eq!(once, ["x"], "iç içe Kokpit klasörü müşteri sayılmaz");
-        assert_eq!(fresh(&ic, &text(&p), "0").unwrap(), exe_of(&p));
+        assert_eq!(fresh(&ic, &text(&p)).unwrap(), p);
         assert_eq!((oku(p.join("CLAUDE.md")), customers(&p)), ("benim kuralım".into(), once));
         assert!(is_root(&ic) && customers(&ic).len() == 2);
     }

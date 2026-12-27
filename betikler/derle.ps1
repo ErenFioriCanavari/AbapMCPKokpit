@@ -1,10 +1,10 @@
-﻿# SAP Kokpit'i derler ve çalıştırılabilir dosyaları _kokpit\bin klasörüne koyar.
+﻿# SAP Kokpit'i derler ve kurulum dosyasını (SAP-Kokpit-Setup.exe) üretir.
 # Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\derle.ps1
-# Gerekenler: Rust (rustup) ve Microsoft C++ Build Tools.
-# -Bin: başka bir klasöre kurmak için (ör. deneme).
-# -Sunucu: sap-adt-mcp-tp deposu; içindeki dist\sap-adt-mcp.mjs de kurulur (önce orada: npm run bundle).
+# Gerekenler: Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (winget install JRSoftware.InnoSetup).
+# -Cikti: kurulum dosyasının konacağı klasör.
+# -Sunucu: sap-adt-mcp-tp deposu; içindeki dist\sap-adt-mcp.mjs pakete girer (önce orada: npm run bundle).
 param(
-    [string]$Bin = (Join-Path (Split-Path $PSScriptRoot -Parent) 'bin'),
+    [string]$Cikti = (Join-Path $env:LOCALAPPDATA 'SAP-Kokpit\kurulum'),
     [string]$Sunucu = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'sap-adt-mcp-tp')
 )
 
@@ -20,11 +20,32 @@ $ayar = Join-Path $kok '.cargo\config.toml'
 New-Item -ItemType Directory -Force (Split-Path $ayar) | Out-Null
 [IO.File]::WriteAllText($ayar, "# derle.ps1 tarafından üretilir.`n[build]`ntarget-dir = `"$($target.Replace('\', '/'))`"`n[target.x86_64-pc-windows-msvc]`nrustflags = ['-Ctarget-feature=+crt-static', '--remap-path-prefix=$env:USERPROFILE=~', '--remap-path-prefix=$kok=kokpit']`n")
 
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 6 bulunamadı. Kurmak için: winget install JRSoftware.InnoSetup' }
+
 # sap-adt sunucu paketi ayrı bir depoda üretilir. Kokpit'teki kural listesi onunla aynı olmalı.
 $paket = Join-Path $Sunucu 'dist\sap-adt-mcp.mjs'
-if (Test-Path $paket) {
-    Copy-Item (Join-Path $Sunucu 'dist\rules-catalog.json') (Join-Path $kok 'crates\kokpit\sablon\rules-catalog.json') -Force
-} else { Write-Warning "sap-adt sunucu paketi yok, kurulmayacak: $paket" }
+if (-not (Test-Path $paket)) { throw "sap-adt sunucu paketi yok: $paket (orada: npm run bundle)" }
+Copy-Item (Join-Path $Sunucu 'dist\rules-catalog.json') (Join-Path $kok 'crates\kokpit\sablon\rules-catalog.json') -Force
+
+# vsp.exe kendi sayfasından bir kez indirilir; adresi ve özeti Kokpit'in bildiğiyle aynıdır.
+$kod = [IO.File]::ReadAllText((Join-Path $kok 'crates\kokpit\src\guncelle.rs'))
+$vspUrl = [regex]::Match($kod, 'const VSP_URL: &str = "([^"]+)"').Groups[1].Value
+$vspOzet = [regex]::Match($kod, 'const VSP_SHA256: &str = "([^"]+)"').Groups[1].Value
+$vspSurum = [regex]::Match($vspUrl, '/download/(v[^/]+)/').Groups[1].Value
+if (-not $vspSurum -or $vspOzet.Length -ne 64) { throw 'vsp adresi veya özeti guncelle.rs içinde bulunamadı.' }
+$vsp = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\vsp\$vspSurum"
+New-Item -ItemType Directory -Force $vsp | Out-Null
+$vspExe = Join-Path $vsp 'vsp.exe'
+if (-not (Test-Path $vspExe) -or (Get-FileHash $vspExe).Hash -ne $vspOzet) {
+    & "$env:SystemRoot\System32\curl.exe" -sSfL --proto '=https' --ssl-revoke-best-effort -o $vspExe $vspUrl
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash $vspExe).Hash -ne $vspOzet) { Remove-Item $vspExe -ErrorAction SilentlyContinue; throw 'vsp.exe indirilemedi veya beklenen dosya değil.' }
+}
+if (-not (Test-Path (Join-Path $vsp 'LICENSE'))) {
+    & "$env:SystemRoot\System32\curl.exe" -sSfL --proto '=https' --ssl-revoke-best-effort -o (Join-Path $vsp 'LICENSE') "https://raw.githubusercontent.com/oisee/vibing-steampunk/$vspSurum/LICENSE"
+    if ($LASTEXITCODE -ne 0) { throw 'vsp lisansı indirilemedi.' }
+}
 
 Push-Location $kok
 try {
@@ -32,46 +53,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Derleme başarısız.' }
 } finally { Pop-Location }
 
-New-Item -ItemType Directory -Force $Bin | Out-Null
-$zaman = Get-Date -Format 'yyyyMMdd-HHmmss'
-$kaynak = [ordered]@{ 'Kokpit.exe' = "$target\release\Kokpit.exe"; 'vsp-baslat.exe' = "$target\release\vsp-baslat.exe" }
-if (Test-Path $paket) { $kaynak['sap-adt-mcp.mjs'] = $paket }
-$dosyalar = @($kaynak.Keys)
-
-# Önce hepsini yanına kopyala: kopyalama başarısız olursa çalışan sürüme hiç dokunulmamış olur.
-foreach ($ad in $dosyalar) {
-    Copy-Item $kaynak[$ad] (Join-Path $Bin "$ad.yeni") -Force
-}
-
-foreach ($ad in $dosyalar) {
-    $hedef = Join-Path $Bin $ad
-    $yeni = "$hedef.yeni"
-    if (-not (Test-Path $hedef)) {
-        Rename-Item $yeni $ad
-        Write-Host "Kuruldu: $ad" -ForegroundColor Green
-        continue
-    }
-    if ((Get-FileHash $hedef).Hash -eq (Get-FileHash $yeni).Hash) {
-        Remove-Item $yeni -Force
-        Write-Host "Değişmedi: $ad"
-        continue
-    }
-    # Çalışan bir exe'nin üzerine yazılamaz ama adı değiştirilebilir. Ad zaman damgalıdır:
-    # önceki .eski dosyası hâlâ çalışıyor olabilir.
-    $eskiAd = "$ad.$zaman.eski"
-    Rename-Item $hedef $eskiAd
-    try {
-        Rename-Item $yeni $ad
-    } catch {
-        Rename-Item (Join-Path $Bin $eskiAd) $ad
-        throw "$ad değiştirilemedi, eski sürüm geri kondu: $_"
-    }
-    Write-Host "Güncellendi: $ad (önceki sürüm: $eskiAd)" -ForegroundColor Green
-}
-
-# Her exe'nin son önceki sürümü geri dönüş için kalır; daha eskileri silinir (çalışan varsa sonraki derlemede).
-foreach ($ad in $dosyalar) {
-    Get-ChildItem $Bin -Filter "$ad.*.eski" | Sort-Object Name -Descending | Select-Object -Skip 1 |
-        ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
-}
-Write-Host 'Bitti. Açık Kokpit penceresini kapatıp yeniden açın; açık Claude oturumları eski başlatıcıyla çalışmaya devam eder.'
+$surum = [regex]::Match([IO.File]::ReadAllText((Join-Path $kok 'Cargo.toml')), '(?m)^version = "([^"]+)"').Groups[1].Value
+New-Item -ItemType Directory -Force $Cikti | Out-Null
+& $iscc /Q "/DSurum=$surum" "/DKok=$kok" "/DDerleme=$target\release" "/DSunucu=$(Split-Path $paket)" "/DVsp=$vsp" "/DCikti=$Cikti" (Join-Path $PSScriptRoot 'kurulum.iss')
+if ($LASTEXITCODE -ne 0) { throw 'Kurulum dosyası oluşturulamadı.' }
+Write-Host "Hazır: $(Join-Path $Cikti 'SAP-Kokpit-Setup.exe') ($surum)" -ForegroundColor Green

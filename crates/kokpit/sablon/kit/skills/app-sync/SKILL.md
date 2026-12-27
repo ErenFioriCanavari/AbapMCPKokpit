@@ -9,7 +9,7 @@ model: haiku
 
 Uygulama: `$ARGUMENTS` (boşsa hangi uygulama olduğunu kullanıcıya sor).
 
-Araçlar: `.ai-rules/shared/tools/ui5-sync.mjs` ve (yalnızca adım 4) `../_kokpit/bin/Kokpit.exe`. Git komutu çalıştırma (status, diff, commit yok). Kimlik bilgisi betik tarafından uygulamanın `.env` dosyasından, workspace `.env` dosyasından veya ortam değişkenlerinden okunur; `.env`'i okuma. Betik kimlik bilgisi bulamazsa çıktıdaki talimatı aynen kullanıcıya ilet. Betik hata verirse hata metnini aynen göster; başka yöntem deneme.
+Araçlar: `.ai-rules/shared/tools/ui5-sync.mjs` ve (yalnızca adım 4) `C:/Program Files/SAP Kokpit/Kokpit.exe`. Git komutu çalıştırma (status, diff, commit yok). Kimlik bilgisi betik tarafından uygulamanın `.env` dosyasından, workspace `.env` dosyasından veya ortam değişkenlerinden okunur; `.env`'i okuma. Betik kimlik bilgisi bulamazsa çıktıdaki talimatı aynen kullanıcıya ilet. Betik hata verirse hata metnini aynen göster; başka yöntem deneme.
 
 ## 0. Yeni mi, mevcut mu?
 
@@ -60,7 +60,7 @@ node .ai-rules/shared/tools/ui5-sync.mjs apply <uygulama>
 Workspace adı = workspace klasörünün adı (`AGENTS.md` ilk satırındaki ad). Workspace kökünden:
 
 ```
-../_kokpit/bin/Kokpit.exe --uygulamalar <workspace-adı>
+"C:/Program Files/SAP Kokpit/Kokpit.exe" --uygulamalar <workspace-adı>
 ```
 
 - Bu komut `AGENTS.md` içindeki "Uygulamalar" indeksini yeniler, yeni uygulama için boş "Uygulama notları" bölümü ekler ve `.ai-state/apps/<klasör>.md` ayrıntı dosyalarını (script → backend, deploy hedefi) üretir. Başka dosyaya dokunmaz, soru sormaz.

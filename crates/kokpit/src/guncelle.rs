@@ -1,7 +1,7 @@
 //! Güncelleme ve ilk kurulum. Sürümler GitHub Releases'tan indirilir ve yalnızca yayıncının
 //! imzası doğrulanırsa kurulur. İmzalama tarafı: `yayinla.ps1`.
 
-use crate::{adt::SERVER_FILE, dosya};
+use crate::{dosya, kurulum};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,7 +18,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RELEASES: &str = "https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases";
 const PUBLIC_KEY: &str = include_str!("../imza.pub");
 const MANIFEST: &str = "surum.json";
-pub const FILES: [&str; 2] = ["vsp-baslat.exe", "Kokpit.exe"];
+/// Program Files'a kuran dosya. Güncelleme de onunla yapılır.
+const SETUP: &str = "SAP-Kokpit-Setup.exe";
 
 /// vsp'nin kendi sürüm sayfası; dosyanın özeti sabittir, değişirse kurulmaz.
 const VSP_URL: &str = "https://github.com/oisee/vibing-steampunk/releases/download/v2.61.0/vsp-windows-amd64.exe";
@@ -103,7 +104,7 @@ fn parse_release(text: &[u8], signature: &str) -> Result<Release, String> {
         return Err("Sürümün imzası doğrulanamadı; güvenlik için kurulmadı.".into());
     }
     let r: Release = serde_json::from_slice(text).map_err(|_| "Sürüm bilgisi okunamadı.")?;
-    if version(&r.surum).is_none() || FILES.iter().any(|f| !r.dosyalar.contains_key(*f)) {
+    if version(&r.surum).is_none() || !r.dosyalar.contains_key(SETUP) {
         return Err("Sürüm bilgisi eksik.".into());
     }
     Ok(r)
@@ -183,48 +184,6 @@ fn fetch_file(get: &dyn Fn(&str, &Path) -> Result<bool, String>, name: &str, to:
     Ok(())
 }
 
-/// Bu sürümde kurulacak dosyalar. sap-adt sunucusu 1.2.0 ve öncesinin paketinde yoktur.
-fn files(r: &Release) -> Vec<&'static str> {
-    FILES.into_iter().chain([SERVER_FILE]).filter(|f| r.dosyalar.contains_key(*f)).collect()
-}
-
-/// sap-adt sunucusu yoksa bu sürümün imzalı paketinden kurar: önceki sürümün güncelleyicisi bu dosyayı bilmez.
-pub fn ensure_server(bin: &Path, current: &str) -> Result<(), String> {
-    if bin.join(SERVER_FILE).is_file() {
-        return Ok(());
-    }
-    let base = format!("{RELEASES}/download/v{current}");
-    let r = fetch_release(&base)?.filter(|r| r.surum == current)
-        .ok_or_else(|| format!("{SERVER_FILE} kurulu değil ve sürüm {current} GitHub'da bulunamadı."))?;
-    install_server(bin, &r, &|name, to| download(&format!("{base}/{name}"), to, 600))
-}
-
-fn install_server(bin: &Path, r: &Release, get: &dyn Fn(&str, &Path) -> Result<bool, String>) -> Result<(), String> {
-    let hash = r.dosyalar.get(SERVER_FILE).ok_or_else(|| format!("{SERVER_FILE} bu sürümün paketinde yok."))?;
-    let new = bin.join(format!("{SERVER_FILE}.yeni"));
-    fetch_file(get, SERVER_FILE, &new, hash)?;
-    fs::rename(&new, bin.join(SERVER_FILE)).map_err(|e| format!("{SERVER_FILE} yerine konamadı: {e}"))
-}
-
-/// Değişen dosyaları önce `.yeni` olarak hazırlar, hepsi tamamsa yerlerine koyar.
-fn install(bin: &Path, r: &Release, get: &dyn Fn(&str, &Path) -> Result<bool, String>) -> Result<(), String> {
-    fs::create_dir_all(bin).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-    let mut ready = vec![];
-    let result = files(r).into_iter().try_for_each(|name| {
-        let hash = &r.dosyalar[name];
-        if file_hash(&bin.join(name)).is_ok_and(|h| h == *hash) {
-            return Ok(());
-        }
-        ready.push(name);
-        fetch_file(get, name, &bin.join(format!("{name}.yeni")), hash)
-    });
-    let result = result.and_then(|_| swap(bin, &ready));
-    for name in &ready {
-        let _ = fs::remove_file(bin.join(format!("{name}.yeni")));
-    }
-    result
-}
-
 /// Çalışan exe'nin üzerine yazılamaz ama adı değiştirilebilir. Biri olmazsa hepsi eski haline döner.
 fn swap(bin: &Path, names: &[&str]) -> Result<(), String> {
     let time = dosya::timestamp();
@@ -264,50 +223,66 @@ fn swap(bin: &Path, names: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// exe'nin dosya özelliklerindeki sürüm: 1.5.0
-fn exe_version(exe: &Path) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
-    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+/// Kurulum başladığını bu adla bildirir (`betikler\kurulum.iss`).
+const SETUP_MUTEX: &str = "SAP-Kokpit-Kurulum";
+
+/// Kurulum dosyası yönetici izniyle çalışmaya başladı mı?
+fn setup_running() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, PROCESS_SYNCHRONIZE};
+    let name: Vec<u16> = SETUP_MUTEX.encode_utf16().chain([0]).collect();
+    // SAFETY: ad sıfırla biter; açılan tanıtıcı kapatılır.
     unsafe {
-        let len = GetFileVersionInfoSizeW(path.as_ptr(), ptr::null_mut());
-        let mut data = vec![0u8; len as usize];
-        if len == 0 || GetFileVersionInfoW(path.as_ptr(), 0, len, data.as_mut_ptr().cast()) == 0 {
-            return None;
+        let h = OpenMutexW(PROCESS_SYNCHRONIZE, 0, name.as_ptr());
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED; // yöneticinin açtığı kilit vardır ama okunamaz
         }
-        let (mut info, mut size) = (ptr::null_mut(), 0);
-        if VerQueryValueW(data.as_ptr().cast(), [u16::from(b'\\'), 0].as_ptr(), &mut info, &mut size) == 0 || info.is_null() {
-            return None;
-        }
-        let v = ptr::read_unaligned(info.cast::<VS_FIXEDFILEINFO>());
-        Some(format!("{}.{}.{}", v.dwFileVersionMS >> 16, v.dwFileVersionMS & 0xffff, v.dwFileVersionLS >> 16))
+        CloseHandle(h);
+        true
     }
 }
 
-/// Program dosyalarını başka bir kurulumdan alır. Hedefte daha yeni bir Kokpit varsa dokunmaz.
-pub fn copy_program(from: &Path, to: &Path, current: &str) -> Result<(), String> {
-    if exe_version(&to.join("Kokpit.exe")).is_some_and(|v| newer(&v, current)) {
-        return Ok(());
+/// Kurulumu başlatır ve kullanıcı Windows'un izin sorusunu yanıtlayana kadar bekler.
+fn launch_setup(setup: &Path, args: &[String], running: impl Fn() -> bool) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt as _;
+    // Özeti doğrulanan dosya, izin sorusu ekrandayken başkasıyla değiştirilemesin: yalnızca okumaya açık tutulur.
+    let _held = fs::OpenOptions::new().read(true).share_mode(1).open(setup).map_err(|e| format!("Kurulum dosyası açılamadı: {e}"))?;
+    let mut cmd = Command::new(setup);
+    for a in args {
+        cmd.raw_arg(a);
     }
-    fs::create_dir_all(to).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-    let mut ready = vec![];
-    for name in FILES.into_iter().chain([SERVER_FILE]) {
-        let source = from.join(name);
-        if source.is_file() && file_hash(&source)? != file_hash(&to.join(name)).unwrap_or_default() {
-            fs::copy(&source, to.join(format!("{name}.yeni"))).map_err(|e| format!("{name} kopyalanamadı: {e}"))?;
-            ready.push(name);
+    let mut child = cmd.spawn().map_err(|e| format!("Kurulum başlatılamadı: {e}"))?;
+    loop {
+        if running() {
+            return Ok(());
         }
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Err("Kurulum başlamadı; Windows'un izin sorusuna Evet denmesi gerekir. Hiçbir şey değişmedi.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    swap(to, &ready)
 }
 
-/// Son sürümü kurar; kurulan sürümü döndürür.
-pub fn apply(bin: &Path, current: &str) -> Result<String, String> {
-    let r = newest(current)?.ok_or("Kokpit zaten güncel.")?;
-    // "latest" bu sırada değişebilir; dosyalar imzası doğrulanan sürümün kendi adresinden alınır.
+/// Son sürümün (yoksa bu sürümün) kurulum dosyasını indirir, imzasını doğrular ve başlatır.
+/// Proje klasörü kurulumda yeniden sorulmaz. Başarılıysa Kokpit kapanmalıdır; kurulum bitince yeniden açılır.
+pub fn install(mcp: &Path, current: &str) -> Result<(), String> {
+    let r = match newest(current)? {
+        Some(r) => r,
+        None => fetch_release(&format!("{RELEASES}/download/v{current}"))?.filter(|r| r.surum == current)
+            .ok_or_else(|| format!("Sürüm {current} GitHub'da bulunamadı."))?,
+    };
+    // Kurulum bizden uzun yaşar: dosyası sonraki güncellemede silinir.
+    let dir = std::env::temp_dir().join("SAP-Kokpit-kurulum");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| format!("Geçici klasör oluşturulamadı: {e}"))?;
+    let setup = dir.join(SETUP);
+    // "latest" bu sırada değişebilir; dosya imzası doğrulanan sürümün kendi adresinden alınır.
     let base = format!("{RELEASES}/download/v{}", r.surum);
-    install(bin, &r, &|name, to| download(&format!("{base}/{name}"), to, 600))?;
-    Ok(r.surum)
+    fetch_file(&|name, to| download(&format!("{base}/{name}"), to, 600), SETUP, &setup, &r.dosyalar[SETUP])?;
+    let mut args: Vec<String> = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"].map(String::from).into();
+    args.push(format!("/PROJE=\"{}\"", mcp.display()));
+    launch_setup(&setup, &args, setup_running)
 }
 
 /// Boş bilgisayarda önerilen klasör. Masaüstü ve Belgeler OneDrive'a eşitlenebildiği için kullanılmaz.
@@ -315,30 +290,10 @@ pub fn default_dir() -> String {
     std::env::var("USERPROFILE").map(|p| format!("{p}\\MCP")).unwrap_or_else(|_| r"C:\MCP".into())
 }
 
-fn check_dir(mcp: &Path) -> Result<(), String> {
-    if !mcp.is_absolute() {
-        return Err(r"Klasörün tam yolunu yazın (ör. C:\MCP).".into());
-    }
-    Ok(())
-}
-
-/// İlk kurulum: `self_exe` bu sürümün kendisidir. Var olan dosyalara (kurallar, müşteriler) dokunulmaz.
-fn setup_with(mcp: &Path, self_exe: &Path, r: &Release, get: &dyn Fn(&str, &Path) -> Result<bool, String>, vsp_hash: &str) -> Result<PathBuf, String> {
-    check_dir(mcp)?;
-    let kokpit = mcp.join("_kokpit");
-    let bin = kokpit.join("bin");
-    let vsp = kokpit.join("tools").join("vsp").join("vsp.exe");
-    fs::create_dir_all(vsp.parent().unwrap_or(&kokpit)).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-    install(&bin, r, &|name, to| {
-        if name == "Kokpit.exe" { fs::copy(self_exe, to).map(|_| true).map_err(|e| e.to_string()) } else { get(name, to) }
-    })?;
-    if !file_hash(&vsp).is_ok_and(|h| h == vsp_hash) {
-        let new = vsp.with_extension("yeni");
-        fetch_file(get, "vsp.exe", &new, vsp_hash)?;
-        fs::rename(&new, &vsp).map_err(|e| format!("vsp.exe yerine konamadı: {e}"))?;
-    }
-    write_rules(mcp)?;
-    Ok(bin.join("Kokpit.exe"))
+/// Klasörü proje klasörü yapar. Var olan dosyalara (kurallar, müşteriler) dokunulmaz.
+pub fn setup(mcp: &Path) -> Result<(), String> {
+    fs::create_dir_all(mcp.join("_kokpit")).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+    write_rules(mcp)
 }
 
 /// Önceki sürümlerin GENEL_KURALLAR.md şablonları (satır sonu LF iken SHA-256).
@@ -394,19 +349,6 @@ pub fn write_rules(mcp: &Path) -> Result<(), String> {
         _ => AGENTS.to_string(),
     };
     dosya::write_safe(&p, &new).map_err(|e| format!("AGENTS.md yazılamadı: {e}"))
-}
-
-/// Kokpit'i verilen klasöre kurar ve kurulan exe'nin yolunu döndürür.
-pub fn setup(mcp: &Path, current: &str) -> Result<PathBuf, String> {
-    check_dir(mcp)?;
-    let base = format!("{RELEASES}/download/v{current}");
-    let r = fetch_release(&base)?.filter(|r| r.surum == current)
-        .ok_or_else(|| format!("Sürüm {current} GitHub'da bulunamadı. Son sürümü indirip yeniden deneyin."))?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    setup_with(mcp, &exe, &r, &|name, to| {
-        let url = if name == "vsp.exe" { VSP_URL.to_string() } else { format!("{base}/{name}") };
-        download(&url, to, 600)
-    }, VSP_SHA256)
 }
 
 /// Kokpit'in denenmiş vsp sürümü ve klasörlerdeki sürümler.
@@ -480,7 +422,10 @@ fn update_vsp_with(mcp: &Path, hash: &str, ask: &dyn Fn(&Path) -> Option<String>
 
 /// Eski vsp.exe'leri günceller; açık oturumlar kapanana kadar eskisiyle çalışır. Güncellenen klasörleri döner.
 pub fn update_vsp(mcp: &Path) -> Result<Vec<String>, String> {
-    update_vsp_with(mcp, VSP_SHA256, &ask_vsp, &|_, to| download(VSP_URL, to, 600))
+    let own = kurulum::program_dir(&mcp.join("_kokpit")).join("tools").join("vsp").join("vsp.exe");
+    update_vsp_with(mcp, VSP_SHA256, &ask_vsp, &|_, to| {
+        if fs::copy(&own, to).is_ok() { Ok(true) } else { download(VSP_URL, to, 600) }
+    })
 }
 
 /// Masaüstüne "SAP Kokpit" kısayolu koyar.
@@ -543,18 +488,6 @@ mod tests {
     /// "deneme" metninin yayıncı anahtarıyla atılmış imzası.
     const IMZA: &str = "07a79afce367222b1bbbb1434c1b789a50d0086ba03a1f5293706fe599e2622e93db7c727be6a80a8bb57f7194a1406fbda85e9a72f9b98ca33c225d8035c249";
 
-    fn surum(kokpit: &str, baslat: &str) -> Release {
-        let h = |s: &str| hex(&sha256(s.as_bytes()).unwrap());
-        Release {
-            surum: "9.0.0".into(), notlar: String::new(),
-            dosyalar: [("Kokpit.exe".into(), h(kokpit)), ("vsp-baslat.exe".into(), h(baslat))].into(),
-        }
-    }
-
-    fn eskiler(bin: &Path) -> usize {
-        fs::read_dir(bin).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".eski")).count()
-    }
-
     #[test]
     fn imza_yalniz_ozgun_metni_kabul_eder() {
         assert_eq!(hex(&sha256(b"abc").unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -568,24 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn exe_surumu_okunur() {
-        assert!(newer(&exe_version(Path::new(r"C:\Windows\explorer.exe")).unwrap(), "6.0.0"));
-        let d = Gecici::new("exe-surum");
-        fs::write(d.0.join("x.exe"), "x").unwrap();
-        assert!(exe_version(&d.0.join("x.exe")).is_none() && exe_version(&d.0.join("yok.exe")).is_none());
-        // Daha yeni kurulum eskisiyle ezilmez.
-        let (eski, yeni) = (d.0.join("eski"), d.0.join("yeni"));
-        fs::create_dir_all(&eski).unwrap();
-        fs::create_dir_all(&yeni).unwrap();
-        fs::write(eski.join("Kokpit.exe"), "eski").unwrap();
-        fs::copy(r"C:\Windows\explorer.exe", yeni.join("Kokpit.exe")).unwrap();
-        copy_program(&eski, &yeni, "1.5.0").unwrap();
-        assert!(exe_version(&yeni.join("Kokpit.exe")).is_some());
-        copy_program(&eski, &yeni, "9999.0.0").unwrap();
-        assert_eq!(fs::read_to_string(yeni.join("Kokpit.exe")).unwrap(), "eski");
-    }
-
-    #[test]
     fn surum_karsilastirma() {
         assert!(newer("1.10.0", "1.9.9") && newer("2.0.0", "1.99.99"));
         for (a, b) in [("1.0.0", "1.0.0"), ("1.0.0", "1.0.1"), ("x", "1.0.0"), ("1.2", "1.0.0"), ("1.2.3.4", "1.0.0")] {
@@ -594,87 +509,51 @@ mod tests {
     }
 
     #[test]
-    fn guncelleme_yalniz_degiseni_indirir_eskisini_saklar() {
-        let d = Gecici::new("gun");
-        for (ad, m) in [("Kokpit.exe", "k1"), ("vsp-baslat.exe", "b1"), ("Kokpit.exe.20200101-000000.eski", "k0")] {
-            fs::write(d.0.join(ad), m).unwrap();
-        }
-        install(&d.0, &surum("k2", "b1"), &|ad, to| {
-            assert_eq!(ad, "Kokpit.exe");
-            fs::write(to, "k2").unwrap();
-            Ok(true)
-        }).unwrap();
-        assert_eq!(fs::read_to_string(d.0.join("Kokpit.exe")).unwrap(), "k2");
-        assert_eq!((eskiler(&d.0), fs::read_dir(&d.0).unwrap().count()), (1, 3));
-    }
-
-    #[test]
-    fn sunucu_paketi_imzali_ozetle_kurulur() {
-        let d = Gecici::new("sunucu");
-        let mut s = surum("k1", "b1");
-        assert!(install_server(&d.0, &s, &|_, _| Ok(true)).is_err());
-        s.dosyalar.insert(SERVER_FILE.into(), hex(&sha256(b"s1").unwrap()));
-        assert_eq!(files(&s).len(), 3);
-        let get = |m: &'static str| move |_: &str, to: &Path| fs::write(to, m).map(|_| true).map_err(|e| e.to_string());
-        assert!(install_server(&d.0, &s, &get("virus")).is_err());
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
-        install_server(&d.0, &s, &get("s1")).unwrap();
-        assert_eq!(fs::read_to_string(d.0.join(SERVER_FILE)).unwrap(), "s1");
-        ensure_server(&d.0, "0.0.0").unwrap(); // kuruluysa indirme denenmez
-    }
-
-    #[test]
-    fn bozuk_veya_eksik_dosya_kurulmaz() {
+    fn bozuk_veya_eksik_dosya_calistirilmaz() {
         let d = Gecici::new("bozuk");
-        fs::write(d.0.join("Kokpit.exe"), "k1").unwrap();
-        fs::write(d.0.join("vsp-baslat.exe"), "b1").unwrap();
-        let s = surum("k2", "b2");
-        let e = install(&d.0, &s, &|ad, to| {
-            fs::write(to, if ad == "Kokpit.exe" { "virus" } else { "b2" }).unwrap();
-            Ok(true)
-        }).unwrap_err();
-        assert!(e.contains("beklenen dosya değil"), "{e}");
-        assert!(install(&d.0, &s, &|_, _| Ok(false)).is_err());
-        assert!(install(&d.0, &s, &|_, _| Err("ağ yok".into())).is_err());
-        assert_eq!(fs::read_to_string(d.0.join("Kokpit.exe")).unwrap(), "k1");
-        assert_eq!(fs::read_to_string(d.0.join("vsp-baslat.exe")).unwrap(), "b1");
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+        let (f, hash) = (d.0.join(SETUP), hex(&sha256(b"s1").unwrap()));
+        let get = |m: &'static str| move |_: &str, to: &Path| fs::write(to, m).map(|_| true).map_err(|e| e.to_string());
+        assert!(fetch_file(&get("virus"), SETUP, &f, &hash).unwrap_err().contains("beklenen dosya değil"));
+        assert!(!f.exists());
+        assert!(fetch_file(&|_, _| Ok(false), SETUP, &f, &hash).is_err());
+        fetch_file(&get("s1"), SETUP, &f, &hash).unwrap();
     }
 
     #[test]
-    fn ikinci_dosya_degismezse_ilki_geri_alinir() {
+    fn izin_verilmezse_kokpit_kapanmaz() {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap());
+        let args = |s: &str| vec!["/d".to_string(), "/c".into(), s.into()];
+        assert!(launch_setup(&cmd, &args("exit 1"), || false).unwrap_err().contains("izin sorusuna"));
+        launch_setup(&cmd, &args("exit 0"), || true).unwrap();
+        assert!(!setup_running());
+    }
+
+    #[test]
+    fn dosya_degisimi_yarim_kalmaz() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = Gecici::new("geri");
-        fs::write(d.0.join("Kokpit.exe"), "k1").unwrap();
-        fs::write(d.0.join("vsp-baslat.exe"), "b1").unwrap();
-        let kilit = fs::OpenOptions::new().read(true).share_mode(1).open(d.0.join("Kokpit.exe")).unwrap();
-        let e = install(&d.0, &surum("k2", "b2"), &|ad, to| {
-            fs::write(to, if ad == "Kokpit.exe" { "k2" } else { "b2" }).unwrap();
-            Ok(true)
-        }).unwrap_err();
+        let oku = |f: &str| fs::read_to_string(d.0.join(f)).unwrap();
+        for f in ["a.exe", "b.exe"] {
+            fs::write(d.0.join(f), "1").unwrap();
+            fs::write(d.0.join(format!("{f}.yeni")), "2").unwrap();
+        }
+        let kilit = fs::OpenOptions::new().read(true).share_mode(1).open(d.0.join("b.exe")).unwrap();
+        assert!(swap(&d.0, &["a.exe", "b.exe"]).unwrap_err().contains("geri kondu"));
+        assert_eq!((oku("a.exe"), oku("b.exe")), ("1".into(), "1".into()));
         drop(kilit);
-        assert!(e.contains("geri kondu"), "{e}");
-        assert_eq!(fs::read_to_string(d.0.join("vsp-baslat.exe")).unwrap(), "b1");
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+        fs::write(d.0.join("a.exe.yeni"), "2").unwrap();
+        fs::write(d.0.join("a.exe.20200101-000000.eski"), "0").unwrap();
+        swap(&d.0, &["a.exe", "b.exe"]).unwrap();
+        assert_eq!((oku("a.exe"), oku("b.exe")), ("2".into(), "2".into()));
+        let eski = fs::read_dir(&d.0).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".eski")).count();
+        assert_eq!(eski, 2, "her dosyanın yalnızca bir önceki sürümü kalır");
     }
 
     #[test]
     fn ilk_kurulum_ve_tekrari() {
         let d = Gecici::new("kurulum");
-        let inen = d.0.join("indirilen.exe");
-        fs::write(&inen, "k1").unwrap();
-        let (mcp, s) = (d.0.join("MCP"), surum("k1", "b1"));
-        let vsp = hex(&sha256(b"vsp").unwrap());
-        // Yarıda kalan kurulum klasörü "kurulu" saymaz, yeniden denenebilir.
-        assert!(setup_with(&mcp, &inen, &s, &|_, _| Err("ağ yok".into()), &vsp).is_err());
-        assert!(!is_marked(&mcp));
-        let get = |ad: &str, to: &Path| {
-            fs::write(to, if ad == "vsp.exe" { "vsp" } else { "b1" }).unwrap();
-            Ok(true)
-        };
-        let exe = setup_with(&mcp, &inen, &s, &get, &vsp).unwrap();
-        assert_eq!(exe, mcp.join("_kokpit").join("bin").join("Kokpit.exe"));
-        assert_eq!(fs::read_to_string(&exe).unwrap(), "k1");
+        let mcp = d.0.join("MCP");
+        setup(&mcp).unwrap();
         assert!(is_marked(&mcp) && !mcp.join(OLD_FILE).exists() && fs::read_to_string(mcp.join("CLAUDE.md")).unwrap().contains("@AGENTS.md"));
         assert!(crate::musteri::scan(&mcp).is_empty());
 
@@ -684,7 +563,10 @@ mod tests {
         assert_eq!(fs::read_to_string(mcp.join(OLD_FILE)).unwrap(), "# benim\n");
         fs::remove_file(mcp.join(OLD_FILE)).unwrap();
 
-        // Yeni kurulumda hiç müşteri yokken sistem eklenebilir (vsp.exe _kokpit\tools'tan gelir).
+        // Yeni kurulumda hiç müşteri yokken sistem eklenebilir (vsp.exe programla gelir).
+        let vsp = kurulum::program_dir(&mcp.join("_kokpit")).join("tools").join("vsp");
+        fs::create_dir_all(&vsp).unwrap();
+        fs::write(vsp.join("vsp.exe"), "vsp").unwrap();
         let yeni = crate::sistem::NewSystem {
             musteri: "Ilk".into(), ad: String::new(), rol: "Dev".into(), url: "https://10.0.0.1:44300".into(), sid: "ABC".into(),
             client: "100".into(), kullanici: "KUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()],
@@ -693,18 +575,11 @@ mod tests {
         assert_eq!(fs::read_to_string(mcp.join("Ilk/tools/vsp/vsp.exe")).unwrap(), "vsp");
         assert!(crate::musteri::find(&mcp, "Ilk").unwrap().problems.is_empty());
 
-        // Yeniden kurulumda kullanıcının dosyaları kalır, hiçbir şey indirilmez.
+        // Yeniden kurulumda kullanıcının dosyaları kalır.
         let benim = format!("benim\n\n{ROOT_MARK} -->\n");
         fs::write(mcp.join("AGENTS.md"), &benim).unwrap();
-        setup_with(&mcp, &inen, &s, &|ad, _| panic!("indirilmemeli: {ad}"), &vsp).unwrap();
+        setup(&mcp).unwrap();
         assert_eq!(fs::read_to_string(mcp.join("AGENTS.md")).unwrap(), benim);
-
-        // Dolu klasör de kök olabilir; içindekilere dokunulmaz.
-        fs::create_dir_all(d.0.join("Musteri")).unwrap();
-        fs::write(d.0.join("Musteri").join("x"), "1").unwrap();
-        setup_with(&d.0, &inen, &s, &get, &vsp).unwrap();
-        assert_eq!(fs::read_to_string(d.0.join("Musteri").join("x")).unwrap(), "1");
-        assert!(setup_with(Path::new("MCP"), &inen, &s, &get, &vsp).is_err());
     }
 
     #[test]
@@ -723,9 +598,13 @@ mod tests {
         let oku = |ad: &str| fs::read(paket.join(ad)).unwrap();
         let r = parse_release(&oku(MANIFEST), &String::from_utf8(oku("surum.json.imza")).unwrap()).unwrap();
         assert_eq!(r.surum, env!("CARGO_PKG_VERSION"));
-        let d = Gecici::new("paket");
-        install(&d.0, &r, &|ad, to| fs::copy(paket.join(ad), to).map(|_| true).map_err(|e| e.to_string())).unwrap();
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), FILES.len() + 1, "Kokpit.exe, vsp-baslat.exe ve {SERVER_FILE}");
+        for (ad, ozet) in &r.dosyalar {
+            assert_eq!(&file_hash(&paket.join(ad)).unwrap(), ozet, "{ad}");
+        }
+        // 1.7 ve öncesi yalnızca bu dosyaları tanır; onlarla güncellenip kurulumu tamamlamayı önerir.
+        for ad in ["Kokpit.exe", "vsp-baslat.exe", crate::adt::SERVER_FILE] {
+            assert!(r.dosyalar.contains_key(ad), "{ad}");
+        }
     }
 
     #[test]

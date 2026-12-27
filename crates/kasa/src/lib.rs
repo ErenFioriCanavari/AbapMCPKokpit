@@ -43,6 +43,38 @@ fn default_language(langid: u16) -> &'static str {
     if langid & 0x3FF == 0x1F { "tr" } else { "en" }
 }
 
+const SETTINGS_KEY: &str = r"Software\SAP Kokpit";
+const PROJECT: &str = "ProjeKlasoru";
+
+/// Kurulumda veya Ayarlar'da seçilen proje klasörü. Program dosyalarından bağımsız tek kayıt budur;
+/// geri kalan her şey o klasörün içindedir. Deneme için `SAP_KOKPIT_MCP` ortam değişkeni önceliklidir.
+pub fn project_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("SAP_KOKPIT_MCP").map(Into::into).or_else(|| read_setting(PROJECT).map(Into::into))
+}
+
+pub fn set_project_dir(dir: &std::path::Path) -> Result<(), String> {
+    write_setting(PROJECT, &dir.to_string_lossy())
+}
+
+fn read_setting(name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let (key, name) = (wide(SETTINGS_KEY), wide(name));
+    let mut buf = vec![0u16; 32_768];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: tampon ve boyutu birlikte verilir; adlar sıfırla biter.
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    let text = String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]);
+    (r == 0 && !text.is_empty()).then_some(text)
+}
+
+fn write_setting(name: &str, value: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let (key, name, value) = (wide(SETTINGS_KEY), wide(name), wide(value));
+    // SAFETY: değer sıfırla biten metindir, boyutu bayt olarak verilir.
+    let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
+    if r == 0 { Ok(()) } else { Err(format!("Seçilen klasör kaydedilemedi ({r}).")) }
+}
+
 pub struct Credential {
     pub user: String,
     pub password: String,

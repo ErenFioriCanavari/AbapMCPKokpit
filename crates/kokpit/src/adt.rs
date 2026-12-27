@@ -1,7 +1,7 @@
 //! sap-adt sunucusuyla bağlanan müşteriler: `<müşteri>\.sap-adt\config.json` yönetimi ve vsp'den geçiş.
 //! Müşteri başına tek MCP sunucusu vardır; sistemleri config.json'dadır. Şifreyi vsp-baslat.exe kasadan verir.
 
-use crate::{arsiv, bilgi, dosya, musteri};
+use crate::{arsiv, bilgi, dosya, kurulum, musteri};
 use musteri::{Customer, System, Vault};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -248,7 +248,7 @@ pub fn pin(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) -> Result<
     if s.launcher != LAUNCHER {
         return Err("Sertifika yalnızca sap-adt ile bağlanan sistemlerde saklanır.".into());
     }
-    let cert = fetch_cert(&kokpit_dir.join("bin").join(SERVER_FILE), &s.url)?;
+    let cert = fetch_cert(&kurulum::program_dir(kokpit_dir).join(SERVER_FILE), &s.url)?;
     let file = pem_path(&mcp_dir.join(id), system);
     if let Some(c) = &cert {
         write(&file, &c.pem)?;
@@ -464,7 +464,7 @@ fn merge_settings(v: &mut Value) {
 /// `.mcp.json` en son yazılır: önceki bir adım başarısız olursa müşteri vsp ile çalışmaya devam eder.
 /// Geri dönüş: Yedekler sayfasından eski `.mcp.json`.
 pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> Result<Vec<String>, String> {
-    let server = kokpit_dir.join("bin").join(SERVER_FILE);
+    let server = kurulum::program_dir(kokpit_dir).join(SERVER_FILE);
     migrate_with(mcp_dir, kokpit_dir, id, req, |url| fetch_cert(&server, url))
 }
 
@@ -472,7 +472,7 @@ pub(crate) fn migrate_with(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Mi
     let c = musteri::find(mcp_dir, id)?;
     let dir = mcp_dir.join(id);
     let mut plan = plan(&dir, &c, req)?;
-    let server = kokpit_dir.join("bin").join(SERVER_FILE);
+    let server = kurulum::program_dir(kokpit_dir).join(SERVER_FILE);
     if !server.is_file() {
         return Err(format!("{SERVER_FILE} kurulu değil."));
     }
@@ -534,8 +534,8 @@ pub(crate) fn migrate_with(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Mi
         servers.shift_remove(&s.name);
     }
     servers.insert(SERVER.into(), json!({
-        "command": path(&kokpit_dir.join("bin").join("vsp-baslat.exe")),
-        "args": ["--sap-adt", id, path(&server), path(&config)],
+        "command": path(&kurulum::program_dir(kokpit_dir).join("vsp-baslat.exe")),
+        "args": ["--sap-adt", id, path(&server), path(&config), path(&kokpit_dir.join("ayarlar.json"))],
     }));
     dosya::backup(kokpit_dir, id, &mcp_path)?;
     if !agents.is_empty() {

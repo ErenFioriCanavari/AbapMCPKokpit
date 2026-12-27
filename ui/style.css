@@ -399,10 +399,13 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
   animation: pop .18s cubic-bezier(.2, .9, .3, 1.2);
 }
 @keyframes pop { from { opacity: 0; transform: scale(.96); } }
-.dialog-body { padding: 26px 26px 18px; }
+/* Uzun içerik pencerenin içinde kayar; başlık çubuğu ve butonlar hep görünür kalır */
+.dialog, .dialog > form { display: flex; flex-direction: column; min-height: 0; }
+.dialog { max-height: calc(100vh - 48px); }
+.dialog-body { padding: 26px 26px 18px; min-height: 0; overflow-y: auto; }
 .dialog h2 { font: 700 21px/28px var(--font); margin: 0 0 12px; }
 .dialog p { margin: 0 0 14px; color: var(--text-2); }
-.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 26px 24px; }
+.dialog-foot { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 26px 24px; }
 .dialog-foot .btn { min-width: 110px; }
 .field { display: block; margin-bottom: 14px; }
 .field span { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }

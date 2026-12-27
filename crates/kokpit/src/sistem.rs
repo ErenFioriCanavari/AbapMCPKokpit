@@ -1,6 +1,6 @@
 //! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
 
-use crate::{adt, dosya, musteri};
+use crate::{adt, dosya, kurulum, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -104,12 +104,14 @@ pub fn normalize_url(url: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{host}:{port}"))
 }
 
-/// Klasörlerdeki vsp.exe'lerden en yenisi.
+/// Programla gelen ve klasörlerdeki vsp.exe'lerden en yenisi.
 pub fn find_vsp(mcp_dir: &Path) -> Option<PathBuf> {
     fs::read_dir(mcp_dir)
         .ok()?
         .flatten()
-        .map(|e| e.path().join("tools").join("vsp").join("vsp.exe"))
+        .map(|e| e.path())
+        .chain([kurulum::program_dir(&mcp_dir.join("_kokpit"))])
+        .map(|p| p.join("tools").join("vsp").join("vsp.exe"))
         .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
         .max()
         .map(|(_, p)| p)
@@ -221,7 +223,7 @@ fn server_entry(kokpit_dir: &Path, dir: &Path, target: &str, r: &NewSystem, own:
         add(&["--expect", &format!("{}.{}", r.sid, r.client)]);
     }
     add(&["--language", "TR"]);
-    json!({ "command": p(kokpit_dir.join("bin").join("vsp-baslat.exe")), "args": args })
+    json!({ "command": p(kurulum::program_dir(kokpit_dir).join("vsp-baslat.exe")), "args": args })
 }
 
 fn env_values(r: &NewSystem) -> [(&'static str, String); 3] {

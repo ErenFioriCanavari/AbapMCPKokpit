@@ -23,10 +23,20 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
 **İçindekiler:** [Kurulum](#kurulum) · [Çalışma](#çalışma) · [Müşteri sayfası](#müşteri-sayfası) · [Canlı sistemler](#canlı-sistemler) · [Belgeler](#belgeler) · [Fiori uygulamaları](#fiori-uygulamaları) · [Kurallar](#kurallar) · [Ayarlar](#ayarlar) · [Güncelleme](#güncelleme) · [Gizlilik](#gizlilik) · [Geliştirme](#geliştirme)
 
 ## Kurulum
-1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) yalnızca **`Kokpit.exe`** dosyasını indirip açın.
-   Windows "bilgisayarınızı korudu" uyarısı gösterirse: **Ek bilgi → Yine de çalıştır**. Uygulamanın Microsoft onaylı sertifikası olmadığı için çıkar.
-2. Klasörü onaylayıp **Kur** deyin. Gerekli dosyalar iner, masaüstüne **SAP Kokpit** kısayolu konur ve Kokpit yeniden açılır.
+1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) **`SAP-Kokpit-Setup.exe`** dosyasını indirip açın.
+   Windows "bilgisayarınızı korudu" uyarısı gösterirse: **Ek bilgi → Yine de çalıştır**. Uygulamanın Microsoft onaylı sertifikası olmadığı için çıkar. Ardından gelen izin sorusuna **Evet** deyin.
+2. **Proje klasörünü** seçin, SAP'deki **geliştirici adınızı** yazın ve **Kur** deyin. Masaüstüne ve Başlat menüsüne **SAP Kokpit** kısayolu konur.
 3. **+** (Sistem ekle) ile SAP sisteminizi seçin, kendi kullanıcınızı ve şifrenizi girin. Liste SAP GUI'deki klasörlere göre gruplanır; klasör adı müşteri adı olur, aynı klasördeki sistemler aynı müşteride toplanır. Aynı sistemde client'lar farklı amaçlıysa (ör. 100 geliştirme, 200 test) hepsini aynı formda türüyle ekleyin; her biri ayrı bağlantı olur.
+
+| Nerede | Ne durur |
+|---|---|
+| `C:\Program Files\SAP Kokpit` | Yalnızca programın kendisi; herkeste aynıdır |
+| Seçtiğiniz proje klasörü | Size, müşterilerinize ve bu bilgisayara özel her şey: müşteri klasörleri, kurallar; `_kokpit` içinde ayarlar, yedekler ve kullanım geçmişi |
+| Windows kasası | SAP şifreleri |
+
+Program Windows'un **Yüklü uygulamalar** listesinden kaldırılır; proje klasörüne ve kasadaki şifrelere dokunulmaz.
+
+**1.7 veya öncesini kullanıyorsanız:** Güncelleyince Kokpit bir kez **Kurulumu tamamla** der ve kendini Program Files'a kurar. Müşteriler ve ayarlar yerinde kalır; bağlantılar yeni yere göre düzeltilir. `_kokpit` içinde kalan eski program dosyalarını **Ayarlar > Genel** sayfasından silebilirsiniz.
 
 Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude Code](https://claude.com/claude-code). Müşteri sistemlerine erişim için VPN gerekebilir.
 
@@ -118,13 +128,13 @@ Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfa
 - **Aylar:** günlük toplamlar saklanır, her ay Excel'e aktarılabilir.
 
 ## Güncelleme
-Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
+Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Windows izin isteyince **Evet** deyin; Kokpit kapanıp yeni sürümle açılır. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
 
 ## Gizlilik
 Müşteri bilgileri, ayarlar ve şifreler yalnızca sizin bilgisayarınızda durur. Şifreler Windows kasasında saklanır, dosyaya yazılmaz.
 
 ## Geliştirme
-Rust (rustup) ve Microsoft C++ Build Tools gerekir. Komutlar deponun ana klasöründe çalıştırılır.
+Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (`winget install JRSoftware.InnoSetup`) gerekir. Komutlar deponun ana klasöründe çalıştırılır.
 
 | Klasör | İçerik |
 |---|---|
@@ -132,14 +142,13 @@ Rust (rustup) ve Microsoft C++ Build Tools gerekir. Komutlar deponun ana klasör
 | `crates/vsp-baslat` | vsp.exe'yi veya sap-adt sunucusunu Windows kasasındaki şifreyle başlatan küçük program |
 | `crates/kasa` | Windows kasasına erişim; diğer ikisi kullanır |
 | `ui` | Arayüz (HTML, CSS, JavaScript) |
-| `betikler` | Derleme, yayın ve simge üretme betikleri |
-
-Derleme `bin` klasörünü oluşturur; `bin`, `tools` ve `yedek` git'e girmez.
+| `betikler` | Derleme, yayın ve simge üretme betikleri; kurulum sihirbazı (`kurulum.iss`) |
 
 - Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
+  Kurulum dosyasını `%LOCALAPPDATA%\SAP-Kokpit\kurulum` klasörüne koyar.
 - Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
-  Derler, test eder, imzalar ve GitHub'a yüklenecek 5 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
+  Derler, test eder, imzalar ve GitHub'a yüklenecek 6 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
 - Testler: `cargo test --release --locked`. Her PR'da GitHub'da da çalışır (`.github/workflows/test.yml`).
 - Dil: Yeni bir metin eklenince İngilizcesi `crates/kokpit/sablon/en.json` dosyasına yazılır; `node betikler/dil-denetle.mjs` eksikleri listeler.
 
-SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) sağlar; kurulum sırasında kendi sayfasından indirilir.
+SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) veya sap-adt sunucusu sağlar; ikisi de kurulum dosyasının içindedir.

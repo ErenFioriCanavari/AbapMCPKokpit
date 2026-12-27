@@ -4,7 +4,7 @@
 //! Şifre pakete standart girişten verilir; komut satırına veya ortam değişkenine girmez. SAP'ye yazılmaz.
 
 use crate::musteri::System;
-use crate::{adt, bilgi, uygulama};
+use crate::{adt, bilgi, kurulum, uygulama};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn run(mcp: &Path, kokpit: &Path, id: &str, s: &System, mut req: Value) -> Result<Value, String> {
-    let server = kokpit.join("bin").join(adt::SERVER_FILE);
+    let server = kurulum::program_dir(kokpit).join(adt::SERVER_FILE);
     if !server.is_file() {
         return Err(format!("{} kurulu değil.", adt::SERVER_FILE));
     }

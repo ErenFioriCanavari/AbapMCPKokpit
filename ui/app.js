@@ -211,17 +211,18 @@ async function checkUpdate() {
   } catch (e) {
     $('#version').title = T`Güncelleme denetlenemedi: ${e}`;
   }
-  $('#btn-update').hidden = !state.update;
-  if (state.update) $('#btn-update').textContent = T`Güncelle (${state.update.surum})`;
+  $('#btn-update').hidden = !state.update && !state.oldLayout;
+  $('#btn-update').textContent = state.update ? T`Güncelle (${state.update.surum})` : T('Kurulumu tamamla');
 }
 
 async function installUpdate() {
   const u = state.update;
   const ok = await confirmDialog({
-    title: T`Sürüm ${u.surum} kurulsun mu?`,
-    text: T('Kokpit kapanıp yeni sürümle yeniden açılır. Müşterileriniz, ayarlarınız ve şifreleriniz değişmez.'),
-    extra: u.notlar ? `<div class="md">${markdown(u.notlar)}</div>` : '',
-    ok: T('Güncelle'),
+    title: u ? T`Sürüm ${u.surum} kurulsun mu?` : T('Kokpit Program Files klasörüne kurulsun mu?'),
+    text: (state.oldLayout ? T('Program artık proje klasörünüzün içinde değil, <code>C:\\Program Files\\SAP Kokpit</code> altında duracak. Müşterileriniz, ayarlarınız ve yedekleriniz bugünkü klasörde kalır.') + '</p><p>' : '')
+      + T('Windows izin isteyince <b>Evet</b> deyin; Kokpit kapanıp yeniden açılır. Müşterileriniz, ayarlarınız ve şifreleriniz değişmez.'),
+    extra: u?.notlar ? `<div class="md">${markdown(u.notlar)}</div>` : '',
+    ok: u ? T('Güncelle') : T('Kur'),
   });
   if (!ok) return;
   const b = $('#btn-update');
@@ -235,12 +236,13 @@ function renderSetup(dir) {
   document.body.classList.add('setup');
   $('#main').innerHTML = T`
     <form id="setup-form" class="setup-box">
-      <h1>SAP Kokpit'i kuralım</h1>
-      <p>Bu klasör oluşturulur, gerekli dosyalar indirilir (yaklaşık 30 MB) ve masaüstüne kısayol konur. Sonra SAP sistemlerinizi ekleyebilirsiniz.</p>
+      <h1>Proje klasörünü seçin</h1>
+      <p>Size, müşterilerinize ve bu bilgisayara özel her şey bu klasörde durur: müşteri klasörleri, kurallar, ayarlar ve yedekler.</p>
       <p>Klasörünüz zaten varsa onu seçin; içindeki müşterilerle açılır.</p>
       <label class="field"><span>Klasör</span><div class="input"><input id="setup-dir" value="${esc(dir)}" autocomplete="off" spellcheck="false"><button type="button" id="setup-pick" class="btn">Seç…</button></div></label>
+      <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="setup-dev" maxlength="12" autocomplete="off" spellcheck="false"></div></label>
       <div class="error" id="setup-err"></div>
-      <button type="submit" class="btn accent">Kur</button>
+      <button type="submit" class="btn accent">Başla</button>
     </form>`;
   $('#setup-pick').onclick = async () => {
     try { $('#setup-dir').value = await invoke('klasor_sec', { baslangic: $('#setup-dir').value }) || $('#setup-dir').value; } catch (x) { $('#setup-err').textContent = String(x); }
@@ -249,18 +251,18 @@ function renderSetup(dir) {
     e.preventDefault();
     const b = $('#setup-form [type=submit]');
     b.disabled = true;
-    b.textContent = T('İndiriliyor, birkaç dakika sürebilir…');
+    b.textContent = T('Hazırlanıyor…');
     $('#setup-err').textContent = '';
     try {
       const r = await invoke('klasor_tara', { yol: $('#setup-dir').value });
       if (r.kokler.length > 1) throw T`Burada ${r.kokler.length} Kokpit klasörü var; birini seçin: ${r.kokler.map((k) => k.yol).join(', ')}`;
       if (!r.kokler.length && r.engel) throw r.engel;
       if (!r.kokler.length && r.klasorler.length && !await confirmDialog({ title: T('Bu klasör proje klasörü olsun mu?'), text: folderUse(r.klasorler), ok: T('Kur') })) throw '';
-      await invoke('klasor_degistir', r.kokler.length ? { islem: 'baglan', yol: r.kokler[0].yol } : { islem: 'kur', yol: r.yol });
+      await invoke('klasor_degistir', { ...(r.kokler.length ? { islem: 'baglan', yol: r.kokler[0].yol } : { islem: 'kur', yol: r.yol }), gelistirici: $('#setup-dev').value });
     } catch (err) {
       $('#setup-err').textContent = String(err);
       b.disabled = false;
-      b.textContent = T('Kur');
+      b.textContent = T('Başla');
     }
   };
 }
@@ -528,7 +530,7 @@ function weeklyShares(t) {
 const customerShares = (id) => (state.usage || []).map((t) => [t, weeklyShares(t)[id]]).filter(([, s]) => s);
 
 /** Müşterinin haftalık uyarı sınırı (yüzde); yoksa 0. Yalnızca uyarır, kullanımı durdurmaz. */
-const customerLimit = (id) => Number(localStorage.getItem(`sinir:${id}`)) || 0;
+const customerLimit = (id) => state.settings?.limits?.[id] || 0;
 
 /** Eşik aşılınca bir kez Windows bildirimi gönderir. Aynı dönem ve eşik için yinelenmez. */
 function checkAlerts() {
@@ -725,6 +727,19 @@ const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettin
 
 const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
 
+/** Haftalık sınırlar eskiden tarayıcı verisindeydi; proje klasöründeki ayarlara geçer. */
+async function moveLimits() {
+  const old = Object.keys(localStorage).filter((k) => k.startsWith('sinir:'));
+  for (const k of old) {
+    const id = k.slice(6);
+    try {
+      if (!state.settings?.limits?.[id]) await invoke('sinir_kaydet', { id, yuzde: Number(localStorage.getItem(k)) });
+      localStorage.removeItem(k);
+    } catch {}
+  }
+  if (old.length) await loadSettings();
+}
+
 async function loadSettings() {
   try {
     state.settings = await call('ayarlar');
@@ -777,10 +792,12 @@ function folderCard() {
   return T`
       ${folderNote()}
       <div class="card"><div class="rows">
-        <div class="row"><div class="row-main"><div class="row-label">Proje klasörü</div><div class="row-desc">Bütün müşteriler ve Kokpit burada durur: <code>${esc(state.root)}</code></div></div>
+        <div class="row"><div class="row-main"><div class="row-label">Proje klasörü</div><div class="row-desc">Müşteriler, kurallar, ayarlar ve yedekler burada durur: <code>${esc(state.root)}</code></div></div>
           <div class="actions"><button class="btn" data-folder="ac">Aç</button><button class="btn" data-folder="degistir">Değiştir…</button></div></div>
         ${f?.eski ? T`<div class="row"><div class="row-main"><div class="row-label">Eski klasör duruyor</div><div class="row-desc"><code>${esc(f.eski)}</code> Müşterileriniz burada düzgün açılıyorsa silebilirsiniz.</div></div>
           <div class="actions"><button class="btn" data-folder="birak">Kalsın</button><button class="btn" data-folder="sil">Sil…</button></div></div>` : ''}
+        ${f?.eskiProgram ? T`<div class="row"><div class="row-main"><div class="row-label">Eski program dosyaları duruyor</div><div class="row-desc">Program artık Program Files altında; <code>_kokpit</code> içindeki <code>bin</code> ve <code>tools</code> klasörlerine gerek kalmadı. Ayarlar ve yedekler silinmez.</div></div>
+          <div class="actions"><button class="btn" data-folder="program">Sil…</button></div></div>` : ''}
         ${f?.uyarilar.length ? T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main"><div class="row-label">Taşımada elle bakılması gerekenler</div><div class="row-desc">${f.uyarilar.map(esc).join('<br>')}</div></div></div>` : ''}
       </div></div>`;
 }
@@ -820,7 +837,7 @@ async function changeFolder() {
       <div class="dialog-body scroll"><h2>Proje klasörü değişsin mi?</h2>
         ${choices.map((c, i) => `<label class="choice"><input type="radio" name="folder" value="${i}" ${i ? '' : 'checked'}><span><b>${c.ad}</b><code>${esc(c.yol)}</code><small>${c.metin}</small>${c.uyari ? `<small class="warn-text">${c.uyari}</small>` : ''}</span></label>`).join('')}
         ${r.uyari ? `<div class="note warn">${ICON.err}<div>${esc(r.uyari)}</div></div>` : ''}
-        <p class="choice-foot">Kokpit kapanıp yeni klasörden yeniden açılır. Şifreler Windows kasasında kalır.</p>
+        <p class="choice-foot">Kokpit kapanıp yeni klasörle yeniden açılır. Şifreler Windows kasasında kalır.</p>
       </div>
       <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">${choices[0].ok}</button></div>
     </form>`,
@@ -851,6 +868,10 @@ async function folderAction(act) {
       const [n, uyarilar] = (await call('klasor_onar')).map((x) => (Array.isArray(x) ? x.map(TR) : x));
       toast(uyarilar.length ? uyarilar.join(' ') : T`${n} dosyadaki yol düzeltildi. Açık Claude oturumlarını yeniden başlatın.`, uyarilar.length ? 'err' : undefined);
       await loadCustomers();
+    } else if (act === 'program') {
+      if (!await confirmDialog({ title: T('Eski program dosyaları silinsin mi?'), text: T('<code>_kokpit</code> içindeki <code>bin</code> ve <code>tools</code> klasörleri Geri Dönüşüm Kutusu\'na taşınır. Önce açık Claude oturumlarını kapatın.'), ok: T('Sil'), danger: true })) return;
+      await call('eski_program_sil');
+      toast(T('Eski program dosyaları Geri Dönüşüm Kutusu\'nda.'));
     } else {
       const sil = act === 'sil';
       if (sil && !await confirmDialog({ title: T('Eski klasör silinsin mi?'), text: T`<b>${esc(state.folder.eski)}</b> Geri Dönüşüm Kutusu'na taşınır. Taşımadan sonra o klasörde yaptığınız değişiklik varsa yenisinde yoktur.`, ok: T('Sil'), danger: true })) return;
@@ -2306,7 +2327,8 @@ function limitDialog(c) {
   async (el) => {
     const v = el('li-val').value.trim();
     if (v && !(/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 100)) throw T('1 ile 100 arasında bir tam sayı yazın.');
-    if (v) localStorage.setItem(`sinir:${c.id}`, v); else localStorage.removeItem(`sinir:${c.id}`);
+    await invoke('sinir_kaydet', { id: c.id, yuzde: v ? Number(v) : null });
+    await loadSettings();
     return async () => { toast(v ? T`${c.id}: sınır %${v}.` : T`${c.id}: sınır kaldırıldı.`); checkAlerts(); render(); };
   });
 }
@@ -2433,9 +2455,7 @@ function editCustomerDialog(c) {
     ${c.cloud ? T`<div class="note warn">${ICON.err}<div>Bu bir Public Cloud müşterisi. Adını değiştirirseniz <b>claude mcp add</b> komutunu yeni klasörde yeniden çalıştırmanız gerekir.</div></div>` : ''}`,
   async (el) => {
     const r = await invoke('musteri_duzenle', { id: c.id, bilgi: { ad: el('ec-name').value.trim() } });
-    const limit = localStorage.getItem(`sinir:${c.id}`);
-    if (r.id !== c.id && limit) { localStorage.setItem(`sinir:${r.id}`, limit); localStorage.removeItem(`sinir:${c.id}`); }
-    if (r.id !== c.id) loadUsage();
+    if (r.id !== c.id) { loadUsage(); loadSettings(); }
     return () => afterChange(r, T`${r.id} kaydedildi.`);
   });
 }
@@ -3092,11 +3112,12 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     if (!o.kurulu) return renderSetup(o.kurulumYeri);
     start = o.baslangic;
     state.palette = o.renkler;
+    state.oldLayout = o.eskiDuzen;
   } catch {}
   renderFooter();
-  checkUpdate();
+  checkUpdate().then(() => { if (state.oldLayout && !$('#modal-root').children.length) installUpdate(); });
   loadUsage().then(() => usageStale() && loadUsage(true));
-  loadSettings();
+  loadSettings().then(moveLimits);
   loadFolder();
   loadLast();
   await loadCustomers();

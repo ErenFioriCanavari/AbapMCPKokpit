@@ -19,6 +19,7 @@ mod islem;
 mod kit;
 mod kullanim;
 mod kural;
+mod kurulum;
 mod md;
 mod musteri;
 mod paylas;
@@ -47,7 +48,9 @@ struct Paths {
 struct Ortam {
     mcp_dir: String,
     version: String,
-    /// MCP klasörü bulundu mu? false ise arayüz ilk kurulumu gösterir.
+    /// Program hâlâ proje klasörünün içinde: kurulum tamamlanmalı.
+    eski_duzen: bool,
+    /// Proje klasörü bulundu mu? false ise arayüz ilk kurulumu gösterir.
     kurulu: bool,
     kurulum_yeri: String,
     /// Komut satırında verilen müşteri (ör. `Kokpit.exe Ornek`): açılışta o sayfa gösterilir.
@@ -68,21 +71,12 @@ fn arg_customer(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
-/// MCP ana klasörü: Kokpit'in işaretini taşıyan ilk üst klasör (exe'nin yanından aranır; geliştirme derlemesinde kaynak koddan da).
+/// Proje klasörü: seçilen klasör. 1.7 ve öncesinin düzeninde Kokpit o klasörün içindedir; işaretli ilk üst klasör alınır.
 fn find_mcp_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("SAP_KOKPIT_MCP") {
-        return Some(PathBuf::from(p));
-    }
-    let from = |start: &Path| start.ancestors().find(|d| guncelle::is_marked(d)).map(Path::to_path_buf);
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| from(&e))
-        .or_else(|| {
-            #[cfg(debug_assertions)]
-            return from(Path::new(env!("CARGO_MANIFEST_DIR")));
-            #[cfg(not(debug_assertions))]
-            None
-        })
+    let exe = std::env::current_exe().ok();
+    let near = exe.iter().flat_map(|e| e.ancestors()).find(|d| guncelle::is_marked(d)).map(Path::to_path_buf);
+    let near = near.filter(|_| std::env::var_os("SAP_KOKPIT_MCP").is_none());
+    near.or_else(kasa::project_dir).filter(|d| guncelle::is_marked(d))
 }
 
 #[tauri::command]
@@ -90,8 +84,10 @@ fn ortam(p: State<'_, Paths>) -> Ortam {
     Ortam {
         mcp_dir: p.mcp.to_string_lossy().to_string(),
         version: VERSION.into(),
+        eski_duzen: kurulum::old_layout(&p.mcp),
         kurulu: !p.mcp.as_os_str().is_empty(),
-        kurulum_yeri: guncelle::default_dir(),
+        // Seçilmiş klasör bulunamıyorsa (ör. takılı olmayan disk) o yol gösterilir.
+        kurulum_yeri: kasa::project_dir().map_or_else(guncelle::default_dir, |d| d.to_string_lossy().to_string()),
         baslangic: arg_customer(&std::env::args().collect::<Vec<_>>()),
         renkler: sistem::COLORS.to_vec(),
     }
@@ -261,22 +257,29 @@ async fn guncelleme_bak() -> Result<Option<guncelle::Update>, String> {
     arka_planda(|| guncelle::check(VERSION)).await
 }
 
-/// Son sürümü kurar ve Kokpit'i yeniden açar.
+/// Son sürümün kurulumunu başlatır; kurulum bitince Kokpit'i yeniden açar.
 #[tauri::command]
 async fn guncelle_kur(app: tauri::AppHandle, p: State<'_, Paths>) -> Result<(), String> {
-    let bin = p.kokpit.join("bin");
-    // Başka yerden çalışan bir kopya (ör. deneme derlemesi) kurulu olanın yerine geçmez.
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if exe.parent().and_then(|d| d.canonicalize().ok()) != bin.canonicalize().ok() {
-        return Err("Kokpit kurulu olduğu klasörden çalışmıyor; masaüstündeki kısayoldan açıp yeniden deneyin.".into());
+    // Deneme klasörüyle açılan kopya, kurulu olanın yerine geçmez.
+    if std::env::var_os("SAP_KOKPIT_MCP").is_some() {
+        return Err("Kokpit deneme klasörüyle açılmış; Başlat menüsünden açıp yeniden deneyin.".into());
     }
-    arka_planda(move || {
-        guncelle::apply(&bin, VERSION)?;
-        guncelle::start_after_exit(&bin.join("Kokpit.exe"))
-    })
-    .await?;
+    let mcp = p.mcp.clone();
+    arka_planda(move || guncelle::install(&mcp, VERSION)).await?;
     app.exit(0);
     Ok(())
+}
+
+/// Önceki sürümün proje klasöründe kalan program dosyalarını Geri Dönüşüm Kutusu'na gönderir.
+#[tauri::command]
+async fn eski_program_sil(p: State<'_, Paths>) -> Result<(), String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || kurulum::recycle_leftovers(&mcp)).await
+}
+
+#[tauri::command]
+fn sinir_kaydet(p: State<'_, Paths>, id: String, yuzde: Option<u8>) -> Result<(), String> {
+    ayar::set_limit(&p.kokpit, &id, yuzde)
 }
 
 /// Windows'un klasör seçme penceresini açar.
@@ -299,36 +302,39 @@ async fn klasor_durumu(p: State<'_, Paths>) -> Result<tasi::State, String> {
     arka_planda(move || Ok(tasi::state(&mcp))).await
 }
 
-/// Proje klasörünü değiştirir ve yeni klasördeki Kokpit'i açar. `islem`: tasi, baglan veya kur.
+/// Proje klasörünü değiştirir ve Kokpit'i yeniden açar. `islem`: tasi, baglan veya kur.
 #[tauri::command]
-async fn klasor_degistir(app: tauri::AppHandle, p: State<'_, Paths>, islem: String, yol: String) -> Result<(), String> {
-    let (mcp, pencere) = (p.mcp.clone(), app.clone());
+async fn klasor_degistir(app: tauri::AppHandle, p: State<'_, Paths>, islem: String, yol: String, gelistirici: Option<String>) -> Result<(), String> {
+    let (mcp, kokpit, pencere) = (p.mcp.clone(), p.kokpit.clone(), app.clone());
+    if kurulum::old_layout(&mcp) {
+        return Err("Önce kurulumu tamamlayın: sol üstteki butonla Kokpit Program Files klasörüne kurulur.".into());
+    }
     arka_planda(move || {
-        let exe = match islem.as_str() {
+        let kok = match islem.as_str() {
             "tasi" => tasi::relocate(&mcp, &yol, &|m| {
                 let _ = pencere.emit("tasima", m);
             })?,
-            "baglan" => tasi::connect(&mcp, &yol, VERSION)?,
-            "kur" => tasi::fresh(&mcp, &yol, VERSION)?,
+            "baglan" => tasi::connect(&mcp, &yol)?,
+            "kur" => tasi::fresh(&mcp, &yol)?,
             _ => return Err(format!("Bilinmeyen işlem: {islem}")),
         };
-        // Deneme klasörüyle açılan Kokpit yeni klasörde de deneme olarak kalır; kısayollara dokunmaz.
-        if std::env::var_os("SAP_KOKPIT_MCP").is_some() {
-            if let Some(kok) = exe.ancestors().nth(3) {
-                std::env::set_var("SAP_KOKPIT_MCP", kok);
-            }
-        } else {
-            if !mcp.as_os_str().is_empty() {
-                guncelle::retarget_shortcuts(&tasi::exe_of(&mcp), &exe);
-            }
-            if islem != "tasi" {
-                let _ = guncelle::desktop_shortcut(&exe);
-            }
+        let yeni = kok.join("_kokpit");
+        if let Some(ad) = gelistirici.filter(|a| !a.trim().is_empty()) {
+            ayar::set_developer(&yeni, &ad)?;
         }
         if !mcp.as_os_str().is_empty() {
-            let _ = gecmis::add_root(&gecmis::data_dir(), &mcp); // olmazsa yalnızca eski kullanım "Diğer klasörler"e yazılır
+            let veri = gecmis::data_dir(&yeni);
+            let _ = kurulum::copy_history(&gecmis::data_dir(&kokpit), &veri);
+            let _ = gecmis::add_root(&veri, &mcp); // olmazsa yalnızca eski kullanım "Diğer klasörler"e yazılır
         }
-        guncelle::start_after_exit(&exe).map_err(|e| format!("Klasör hazır ama {e} ({})", exe.display()))
+        // Deneme klasörüyle açılan Kokpit yeni klasörde de deneme olarak kalır.
+        if std::env::var_os("SAP_KOKPIT_MCP").is_some() {
+            std::env::set_var("SAP_KOKPIT_MCP", &kok);
+        } else {
+            kasa::set_project_dir(&kok)?;
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        guncelle::start_after_exit(&exe).map_err(|e| format!("Klasör hazır ama {e}"))
     })
     .await?;
     app.exit(0);
@@ -351,9 +357,8 @@ async fn eski_klasor(p: State<'_, Paths>, sil: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn kullanim_oku(p: State<'_, Paths>) -> Result<Kullanim, String> {
-    let mcp = p.mcp.clone();
+    let (mcp, dir) = (p.mcp.clone(), gecmis::data_dir(&p.kokpit));
     arka_planda(move || {
-        let dir = gecmis::data_dir();
         let kayit = gecmis::load(&dir).unwrap_or_default();
         let kokler: Vec<_> = std::iter::once(mcp).chain(kayit.kokler).collect();
         let araclar = kullanim::read(&kokler, &kayit.adlar);
@@ -369,8 +374,8 @@ async fn kullanim_oku(p: State<'_, Paths>) -> Result<Kullanim, String> {
 
 /// Aylık kullanım raporunu İndirilenler klasörüne yazar ve Gezgin'de gösterir.
 #[tauri::command]
-fn kullanim_raporu(ay: String) -> Result<String, String> {
-    let path = gecmis::report(&gecmis::data_dir(), &ay, &indirilenler())?;
+fn kullanim_raporu(p: State<'_, Paths>, ay: String) -> Result<String, String> {
+    let path = gecmis::report(&gecmis::data_dir(&p.kokpit), &ay, &indirilenler())?;
     goster(&path);
     Ok(path.file_name().unwrap_or_default().to_string_lossy().to_string())
 }
@@ -462,7 +467,7 @@ async fn musteri_duzenle(p: State<'_, Paths>, id: String, bilgi: duzenle::EditCu
     arka_planda(move || {
         let mut done = duzenle::update_customer(&mcp, &kokpit, &id, &bilgi, &kasa_kayitlari(), kasa::rename)?;
         if done.id != id {
-            if let Err(e) = gecmis::rename(&gecmis::data_dir(), &id, &done.id) {
+            if let Err(e) = gecmis::rename(&gecmis::data_dir(&kokpit), &id, &done.id) {
                 done.uyari = Some([done.uyari.unwrap_or_default(), e].join(" ").trim().to_string());
             }
         }
@@ -686,7 +691,6 @@ fn yeni_kurulum(mcp: &Path, kokpit: &Path, a: &sistem::Added) -> Result<Vec<Stri
     adt::check_node()?;
     // Eski sürümler (ECC) sap-adt ile çalışmaz; sürüm okunmadan geçilmez.
     bilgi::read(mcp, kokpit, &a.id, &s)?;
-    guncelle::ensure_server(&kokpit.join("bin"), VERSION)?;
     let notlar = adt::migrate(mcp, kokpit, &a.id, &adt::Migration { sid: String::new() })?;
     // Az önce Kokpit yazdı; ajan kitinin şablonundan yeniden kurulur.
     let _ = std::fs::remove_file(mcp.join(&a.id).join("CLAUDE.md"));
@@ -699,13 +703,12 @@ fn uygulamalari_yenile(mcp: &Path, kokpit: &Path, id: &str) -> Result<(), String
     uygulama::write_table(&mcp.join(&musteri::find(mcp, id)?.id))
 }
 
-/// Müşteriyi vsp'den sap-adt sunucusuna geçirir; sunucu dosyası yoksa önce bu sürümünkini indirir.
+/// Müşteriyi vsp'den sap-adt sunucusuna geçirir.
 #[tauri::command]
 async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Result<Vec<String>, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
         adt::check_node()?;
-        guncelle::ensure_server(&kokpit.join("bin"), VERSION)?;
         let c = musteri::find(&mcp, &id)?;
         // SID ve sürüm bilinmiyorsa SAP'den okunur; reddedilmiş şifre yeniden denenmez.
         let main = adt::main_system(&mcp.join(&id), &c).filter(|s| s.bilgi.is_none() && s.cred_saved && !s.giris_red && bilgi.sid.trim().is_empty());
@@ -812,9 +815,14 @@ fn kullanim_goster(p: State<'_, Paths>, anahtar: String, goster: bool) -> Result
 
 fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
+    let args: Vec<String> = std::env::args().collect();
+    // Kurulum sihirbazı çağırır: seçilen klasörü ve geliştirici adını kaydeder.
+    if let Some(i) = args.iter().position(|a| a == "--kur") {
+        let r = kurulum::prepare(args.get(i + 1).map_or("", String::as_str), args.get(i + 2).map(String::as_str));
+        std::process::exit(r.is_err().into());
+    }
     let mcp = find_mcp_dir().unwrap_or_default();
     let kokpit = mcp.join("_kokpit");
-    let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--uygulamalar") {
         let r = args.get(i + 1).ok_or("Müşteri adı yok.".to_string()).and_then(|id| uygulamalari_yenile(&mcp, &kokpit, id));
         if let Err(e) = &r {
@@ -823,7 +831,8 @@ fn main() {
         std::process::exit(r.is_err().into());
     }
     let tema = ayar::read(&kokpit).tema;
-    if kokpit.is_dir() {
+    if !mcp.as_os_str().is_empty() {
+        kurulum::adopt(&mcp, &kokpit);
         guncelle::upgrade_rules(&mcp);
         kural::sync_all(&mcp, &kokpit);
     }
@@ -856,6 +865,8 @@ fn main() {
             klasor_durumu,
             klasor_degistir,
             klasor_onar,
+            eski_program_sil,
+            sinir_kaydet,
             eski_klasor,
             kullanim_oku,
             kullanim_tazele,

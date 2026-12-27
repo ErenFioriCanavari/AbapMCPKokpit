@@ -44,12 +44,9 @@ pub struct Month {
     pub agirlik: f64,
 }
 
-/// Bu bilgisayara özel veri klasörü. Deneme klasörüyle açılan Kokpit gerçek geçmişe karışmaz.
-pub fn data_dir() -> PathBuf {
-    match std::env::var("SAP_KOKPIT_MCP") {
-        Ok(p) => PathBuf::from(p).join("_kokpit").join("veri"),
-        Err(_) => PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("SAP-Kokpit"),
-    }
+/// Kullanım geçmişinin klasörü; proje klasörünün içindedir.
+pub fn data_dir(kokpit: &Path) -> PathBuf {
+    kokpit.join("veri")
 }
 
 fn file(dir: &Path) -> PathBuf {

@@ -31,6 +31,8 @@ elseif ([IO.File]::ReadAllText($pub).Trim() -ne $acik) { throw 'crates\kokpit\im
 if ($YalnizAnahtar) { return }
 
 # --- Sürüm numarası ---
+# 1.7.0 ve öncesinde güncelleme penceresi kaydırılamıyor: uzun not, Güncelle butonunu ekranın dışına iter.
+if ($Not.Length -gt 600 -or ($Not -split "`n").Count -gt 10) { throw '-Not en çok 10 satır ve 600 karakter olmalı; ayrıntıyı GitHub sürüm sayfasına yazın.' }
 if ($Surum -notmatch '^\d+\.\d+\.\d+$') { throw 'Sürüm 1.2.0 biçiminde olmalı.' }
 $cargo = Join-Path $kok 'Cargo.toml'
 $metin = [IO.File]::ReadAllText($cargo)
@@ -46,7 +48,7 @@ if ($Surum -ne $eski) {
     [IO.File]::WriteAllText($kilit, $k, $utf8)
 }
 
-# --- Test ve derleme --- (aynı dosyalar bu bilgisayardaki bin klasörüne de kurulur)
+# --- Test ve derleme ---
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 if (-not (Test-Path (Join-Path $Sunucu 'package.json'))) { throw "sap-adt sunucu deposu bulunamadı: $Sunucu" }
 Push-Location $Sunucu
@@ -57,7 +59,9 @@ try {
     npm run -s bundle
     if ($LASTEXITCODE -ne 0) { throw 'sap-adt sunucu paketi oluşturulamadı.' }
 } finally { Pop-Location }
-& (Join-Path $PSScriptRoot 'derle.ps1') -Sunucu $Sunucu
+$cikti = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\surum\v$Surum"
+New-Item -ItemType Directory -Force $cikti | Out-Null
+& (Join-Path $PSScriptRoot 'derle.ps1') -Sunucu $Sunucu -Cikti $cikti
 Push-Location $kok
 try {
     cargo test --release --locked
@@ -65,13 +69,13 @@ try {
 } finally { Pop-Location }
 
 # --- Paket ---
-$cikti = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\surum\v$Surum"
-New-Item -ItemType Directory -Force $cikti | Out-Null
+# Kurulum dosyası yeni kullanıcılar ve 1.8.0 sonrası içindir. Diğer üçünü 1.7 ve öncesinin güncelleyicisi ister;
+# o Kokpit yenilenince kurulumu tamamlamayı önerir.
 $dosyalar = [ordered]@{}
-foreach ($d in 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs') {
+foreach ($d in 'SAP-Kokpit-Setup.exe', 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs') {
     $hedef = Join-Path $cikti $d
     $kaynak = if ($d -like '*.mjs') { Join-Path $Sunucu "dist\$d" } else { Join-Path $env:LOCALAPPDATA "SAP-Kokpit\target\release\$d" }
-    Copy-Item $kaynak $hedef -Force
+    if ($d -ne 'SAP-Kokpit-Setup.exe') { Copy-Item $kaynak $hedef -Force }
     # Kişisel klasör yolu herkese açık dosyaya girmesin.
     $icerik = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($hedef))
     if ($icerik.Contains($env:USERPROFILE) -or $icerik.Contains($env:USERPROFILE.Replace('\', '/'))) { throw "$d içinde kişisel klasör yolu var, yayınlanmamalı." }
@@ -99,7 +103,7 @@ Write-Host "1. Değişiklikleri commit'leyip GitHub'a gönderin."
 if (-not $SayfaAcma -and (Get-Command gh -ErrorAction SilentlyContinue)) {
     $notDosya = Join-Path $env:TEMP "kokpit-not-$Surum.txt"
     [IO.File]::WriteAllText($notDosya, $Not, $utf8)
-    $yuklenecek = 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs', 'surum.json', 'surum.json.imza' | ForEach-Object { Join-Path $cikti $_ }
+    $yuklenecek = 'SAP-Kokpit-Setup.exe', 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs', 'surum.json', 'surum.json.imza' | ForEach-Object { Join-Path $cikti $_ }
     gh release create "v$Surum" @yuklenecek --repo ($depo -replace '^https://github.com/', '') --target main --title $Surum --notes-file $notDosya --draft
     $yuklendi = $LASTEXITCODE -eq 0
     Remove-Item $notDosya
@@ -110,7 +114,7 @@ if (-not $SayfaAcma -and (Get-Command gh -ErrorAction SilentlyContinue)) {
     }
     Write-Host 'gh ile yüklenemedi; elle yükleyin.' -ForegroundColor Yellow
 }
-Write-Host "2. Açılan sayfaya klasördeki 5 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
+Write-Host "2. Açılan sayfaya klasördeki 6 dosyanın hepsini sürükleyin ve 'Publish release' deyin. Etiket (v$Surum) değişmemeli."
 if (-not $SayfaAcma) {
     Start-Process "$depo/releases/new?tag=v$Surum&title=$Surum&body=$([Uri]::EscapeDataString($Not))"
     Start-Process explorer.exe $cikti

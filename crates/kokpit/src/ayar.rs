@@ -34,6 +34,8 @@ pub struct Settings {
     pub usage_hidden: Vec<String>,
     /// `{ "<müşteri>": { "rulesOff": [], "rulesOn": [] } }`
     pub customers: Value,
+    /// Haftalık kullanım uyarısı: `{ "<müşteri>": yüzde }`
+    pub limits: Value,
     /// Dosya okunamadıysa nedeni; sunucu bu durumda bütün kuralları açık sayar.
     pub hata: Option<String>,
 }
@@ -92,6 +94,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
         rules_off: ids(&v["rulesOff"]),
         usage_hidden: ids(&v["usageHidden"]),
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
+        limits: if v["limits"].is_object() { v["limits"].clone() } else { json!({}) },
         hata,
     }
 }
@@ -106,6 +109,27 @@ pub fn set_developer(kokpit_dir: &Path, name: &str) -> Result<String, String> {
     v["developer"] = json!(name);
     save(kokpit_dir, &v)?;
     Ok(name)
+}
+
+/// Müşterinin haftalık kullanım uyarısı (yüzde); `None` kaldırır.
+pub fn set_limit(kokpit_dir: &Path, customer: &str, percent: Option<u8>) -> Result<(), String> {
+    if percent.is_some_and(|p| !(1..=100).contains(&p)) {
+        return Err("1 ile 100 arasında bir tam sayı yazın.".into());
+    }
+    let mut v = load(kokpit_dir)?;
+    if !v["limits"].is_object() {
+        v["limits"] = json!({});
+    }
+    if let Some(m) = v["limits"].as_object_mut() {
+        match percent {
+            Some(p) => m.insert(customer.into(), json!(p)),
+            None => m.shift_remove(customer),
+        };
+    }
+    if v["limits"].as_object().is_some_and(Map::is_empty) {
+        v.as_object_mut().map(|o| o.shift_remove("limits"));
+    }
+    save(kokpit_dir, &v)
 }
 
 /// Seçilen dil ("tr" | "en"); seçilmemişse Windows'un dili.
@@ -271,6 +295,13 @@ fn prune(root: &mut Map<String, Value>) {
 /// Müşterinin kural istisnalarını yeni ada taşır; `new` yoksa siler.
 pub fn move_customer(kokpit_dir: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
     let mut v = load(kokpit_dir)?;
+    if let Some(p) = v["limits"][old].as_u64() {
+        set_limit(kokpit_dir, old, None)?;
+        if let Some(n) = new {
+            set_limit(kokpit_dir, n, u8::try_from(p).ok())?;
+        }
+        v = load(kokpit_dir)?;
+    }
     let Some(root) = v.as_object_mut() else { return Ok(()) };
     let Some(m) = root.get_mut("customers").and_then(Value::as_object_mut) else { return Ok(()) };
     let own = m.remove(old);
@@ -311,6 +342,18 @@ pub fn reset_rules(kokpit_dir: &Path, customer: Option<&str>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn haftalik_sinir_musteriyle_tasinir() {
+        let d = crate::dosya::tests::Gecici::new("sinir");
+        assert!(set_limit(&d.0, "A", Some(0)).is_err() && set_limit(&d.0, "A", Some(101)).is_err());
+        set_limit(&d.0, "A", Some(40)).unwrap();
+        set_developer(&d.0, "ALI").unwrap();
+        move_customer(&d.0, "A", Some("B")).unwrap();
+        assert_eq!(read(&d.0).limits, json!({ "B": 40 }));
+        move_customer(&d.0, "B", None).unwrap();
+        assert_eq!((read(&d.0).limits, read(&d.0).gelistirici), (json!({}), "ALI".into()));
+    }
     use crate::dosya::tests::Gecici;
 
     fn dosya_json(d: &Gecici) -> Value {

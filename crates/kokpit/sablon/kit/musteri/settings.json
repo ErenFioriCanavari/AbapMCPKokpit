@@ -32,7 +32,7 @@
       "Bash(npm --prefix * run lint*)",
       "Bash(npm --prefix * run build*)",
       "Bash(node .ai-rules/shared/tools/ui5-sync.mjs *)",
-      "Bash(../_kokpit/bin/Kokpit.exe --uygulamalar *)",
+      "Bash(\"C:/Program Files/SAP Kokpit/Kokpit.exe\" --uygulamalar *)",
       "Read(//**/.ai-rules/**)",
       "Skill(deploy)",
       "Skill(deploy *)",
