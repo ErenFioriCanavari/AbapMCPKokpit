@@ -17,7 +17,7 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
 - **Güvenli şifre:** Şifreler dosyada değil, Windows kasasında durur.
 - **Türkçe ve İngilizce arayüz,** açık ve koyu tema.
 
-> Görüntülerdeki müşteriler, adresler ve kodlar örnektir. Görüntüler `main` dalındaki son hâli gösterir; yayımlanmış sürüm daha eski olabilir.
+> Görüntülerdeki müşteriler, adresler ve kodlar örnektir.
 
 **İçindekiler:** [Kurulum](#kurulum) · [Çalışma](#çalışma) · [Müşteri sayfası](#müşteri-sayfası) · [Canlı sistemler](#canlı-sistemler) · [Belgeler](#belgeler) · [Fiori uygulamaları](#fiori-uygulamaları) · [Kurallar](#kurallar) · [Ayarlar](#ayarlar) · [Güncelleme](#güncelleme) · [Gizlilik](#gizlilik) · [Geliştirme](#geliştirme)
 

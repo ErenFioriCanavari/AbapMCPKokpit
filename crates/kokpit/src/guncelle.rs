@@ -492,7 +492,7 @@ mod tests {
     use crate::dosya::tests::Gecici;
 
     /// "deneme" metninin yayıncı anahtarıyla atılmış imzası.
-    const IMZA: &str = "88fcea8aded41c87a337ec1e8229c9726b20d1d32c9feba4eaf18eba525f3a8828c394b76a546e35bad10a220e0e51af701b172fc36014f07c14c7ec18c9d8d8";
+    const IMZA: &str = "07a79afce367222b1bbbb1434c1b789a50d0086ba03a1f5293706fe599e2622e93db7c727be6a80a8bb57f7194a1406fbda85e9a72f9b98ca33c225d8035c249";
 
     fn surum(kokpit: &str, baslat: &str) -> Release {
         let h = |s: &str| hex(&sha256(s.as_bytes()).unwrap());
@@ -511,7 +511,8 @@ mod tests {
         assert_eq!(hex(&sha256(b"abc").unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert!(signed(b"deneme", IMZA) && signed(b"deneme", &format!("{IMZA}\r\n")));
         assert!(!signed(b"deneme2", IMZA));
-        for bozuk in ["", "zz", "şş", &IMZA[2..], &IMZA.replacen("88", "89", 1)] {
+        let degisik = format!("{}{}", if IMZA.starts_with('0') { "1" } else { "0" }, &IMZA[1..]);
+        for bozuk in ["", "zz", "şş", &IMZA[2..], &degisik] {
             assert!(!signed(b"deneme", bozuk), "{bozuk}");
         }
         assert!(parse_release(b"{}", IMZA).unwrap_err().contains("imzası"));
