@@ -13,3 +13,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked --workspace --no-fail-fast
       - run: node --check ui/app.js
+      - run: node --check ui/dil.js
+      - run: node betikler/dil-denetle.mjs

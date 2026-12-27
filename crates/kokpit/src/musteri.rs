@@ -1,6 +1,6 @@
 //! Müşteri klasörlerini okuma ve yönetilebilir ayarları (paketler, salt okunur) değiştirme.
 
-use crate::{adt, dosya};
+use crate::{adt, bilgi, dosya};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ pub struct Customer {
     pub workspace: String,
     pub systems: Vec<System>,
     pub cloud: Option<Cloud>,
+    /// ABAP FS VS Code eklentisinin sunucusuyla kurulan bağlantılar (ör. "Dev · client 200"). Kokpit bunları yönetmez.
+    pub eklenti: Vec<String>,
     /// Süreli yazma izninin bitişi (Unix ms). Dolmuşsa veya süresizse yok.
     pub yazma_bitis: Option<i64>,
     /// Kullanıcıya gösterilecek ayar hataları (bozuk JSON, eksik dosya...).
@@ -57,6 +59,12 @@ pub struct System {
     pub live: bool,
     /// sap-adt sistemlerinde sertifika dosyası (config.json `caFile`).
     pub ca_file: String,
+    /// `ca_file` sunucudan alındıysa o sertifikanın açık anahtar özeti (config.json `caPin`).
+    pub ca_pin: String,
+    /// SAP'den okunan sistem özellikleri; henüz bağlanılmadıysa yok.
+    pub bilgi: Option<bilgi::Info>,
+    /// Son girişi SAP reddetti: şifre değişene kadar kendiliğinden bağlanılmaz.
+    pub giris_red: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -128,6 +136,12 @@ fn split_launcher(command: &str, args: &[String]) -> Option<(Option<String>, Vec
     None
 }
 
+/// ABAP FS eklentisi: sunucuyu VS Code bu bilgisayarda açar, .mcp.json yalnızca adresini verir.
+fn is_extension(srv: &Value) -> bool {
+    let url = srv["url"].as_str().unwrap_or("");
+    srv["command"].is_null() && ["http://localhost:", "http://127.0.0.1:"].iter().any(|p| url.starts_with(p))
+}
+
 pub fn workspace_file(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir)
         .ok()?
@@ -141,6 +155,11 @@ fn is_customer_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with(['_', '.']) && !name.contains(['/', '\\', ':'])
 }
 
+/// Kökteki bu klasör müşteri mi? İçinde kendi `_kokpit`i olan klasör ayrı bir Kokpit kurulumudur.
+pub fn is_customer_dir(p: &Path) -> bool {
+    p.is_dir() && p.file_name().is_some_and(|n| is_customer_name(&n.to_string_lossy())) && !p.join("_kokpit").is_dir()
+}
+
 fn vault_users() -> HashMap<String, String> {
     kasa::list(&format!("{}*", kasa::PREFIX)).into_iter().collect()
 }
@@ -150,9 +169,8 @@ pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
     let Ok(entries) = fs::read_dir(mcp_dir) else { return Vec::new() };
     let mut list: Vec<Customer> = entries
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| is_customer_dir(&e.path()))
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| is_customer_name(n))
         .map(|n| read_customer(mcp_dir, &n, &vault))
         .collect();
     list.sort_by_key(|c| c.id.to_lowercase());
@@ -198,6 +216,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
         workspace: ws_path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         systems: vec![],
         cloud: None,
+        eklenti: vec![],
         yazma_bitis: None,
         problems,
     };
@@ -247,6 +266,20 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     c.systems.extend(list);
                     continue;
                 }
+                if is_extension(srv) {
+                    let remotes = s["abapfs.remote"].as_object();
+                    for (conn, r) in remotes.into_iter().flatten() {
+                        let client = r["client"].as_str().unwrap_or("");
+                        c.eklenti.push(if client.is_empty() { conn.clone() } else { format!("{conn} · client {client}") });
+                        if kasa::is_live_system(name, conn) {
+                            c.problems.push(format!("{conn}: canlı sistem ama VS Code eklentisiyle bağlanırken onay sorulamıyor. Workspace dosyasından kaldırın."));
+                        }
+                    }
+                    if c.eklenti.is_empty() {
+                        c.eklenti.push(sname.clone());
+                    }
+                    continue;
+                }
                 let Some((cred_target, args, launcher)) = split_launcher(command, &raw_args) else {
                     c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp veya sap-adt ile başlamıyor)."));
                     continue;
@@ -285,6 +318,9 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                     launcher: launcher.into(),
                     live: false,
                     ca_file: String::new(),
+            ca_pin: String::new(),
+                    bilgi: None,
+                    giris_red: false,
                 });
             }
         }
@@ -294,6 +330,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                 c.problems.push(format!("{}: canlı sistem ama bağlanırken onay sorulamıyor. .mcp.json kaydı vsp-baslat.exe ile başlamalı.", s.name));
             }
         }
+        bilgi::attach(&dir, &mut c.systems, &mut c.problems);
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
             for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
                 c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
@@ -478,6 +515,9 @@ pub(crate) mod tests {
             launcher: "exe".into(),
             live: true,
             ca_file: String::new(),
+            ca_pin: String::new(),
+            bilgi: None,
+            giris_red: false,
         }
     }
 
@@ -531,6 +571,21 @@ pub(crate) mod tests {
         assert!(s("Url").read_only && s("Url").read_only_source == "env");
         assert_eq!(s("Prod").read_only_source, "flag");
         assert!(s("Url").insecure && !s("Dev").insecure && s("Dev").transportable);
+    }
+
+    #[test]
+    fn vscode_eklentisi_hata_sayilmaz() {
+        let d = Gecici::new("eklenti");
+        let ws = |ad: &str| format!(r#"{{"settings":{{"abapfs.remote":{{"{ad}":{{"client":"200"}}}}}}}}"#);
+        let mcp = |url: &str| format!(r#"{{"mcpServers":{{"abap-remote-fs":{{"type":"http","url":"{url}"}}}}}}"#);
+        let yerel = mcp("http://localhost:4852/mcp");
+        let c = kur(&d, "A", Some(&ws("Firma_Dev")), Some(&yerel), None);
+        assert!(c.problems.is_empty() && c.systems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.eklenti, ["Firma_Dev · client 200"]);
+        assert_eq!(kur(&d, "B", Some(WS), Some(&yerel), None).eklenti, ["abap-remote-fs"]);
+        // Canlı bağlantı ve bilinmeyen adres hâlâ uyarı verir.
+        assert!(kur(&d, "C", Some(&ws("Firma_Canli")), Some(&yerel), None).problems[0].contains("canlı sistem"));
+        assert_eq!(kur(&d, "D", Some(WS), Some(&mcp("https://sap.example/mcp")), None).problems.len(), 1);
     }
 
     #[test]

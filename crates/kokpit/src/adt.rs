@@ -1,7 +1,7 @@
 //! sap-adt sunucusuyla bağlanan müşteriler: `<müşteri>\.sap-adt\config.json` yönetimi ve vsp'den geçiş.
 //! Müşteri başına tek MCP sunucusu vardır; sistemleri config.json'dadır. Şifreyi vsp-baslat.exe kasadan verir.
 
-use crate::{dosya, musteri};
+use crate::{arsiv, bilgi, dosya, musteri};
 use musteri::{Customer, System};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -90,6 +90,9 @@ pub fn systems(dir: &Path, customer: &str, vault: &HashMap<String, String>, prob
             launcher: LAUNCHER.into(),
             live: false,
             ca_file: ca,
+            ca_pin: text(&s["caPin"]),
+            bilgi: None,
+            giris_red: false,
         }
     }).collect()
 }
@@ -159,6 +162,10 @@ fn set_connection(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, key
     edit(mcp_dir, kokpit_dir, id, |c| {
         main = is_main(c, system);
         c["systems"][system][key] = json!(value);
+        // Sabitlenen sertifika eski sunucunundu.
+        if key == "host" && c["systems"][system]["caPin"].is_string() {
+            unpin(&mut c["systems"][system], true);
+        }
         Ok(())
     })?;
     let path = mcp_dir.join(id).join("AGENTS.md");
@@ -175,14 +182,91 @@ pub fn set_ca(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, file: &
     let file = check_ca(file)?;
     musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
     edit(mcp_dir, kokpit_dir, id, |c| {
-        let s = c["systems"][system].as_object_mut().ok_or("Sistem bulunamadı.")?;
-        if file.is_empty() {
-            s.remove("caFile");
-        } else {
-            s.insert("caFile".into(), json!(file));
+        let s = &mut c["systems"][system];
+        unpin(s, true);
+        if !file.is_empty() {
+            s["caFile"] = json!(file);
         }
         Ok(())
     })
+}
+
+fn unpin(s: &mut Value, file: bool) {
+    if let Some(o) = s.as_object_mut() {
+        o.shift_remove("caPin");
+        if file {
+            o.shift_remove("caFile");
+        }
+    }
+}
+
+/// Sunucudan alınan sertifika.
+#[derive(Deserialize, Clone)]
+pub struct Cert {
+    pem: String,
+    pin: String,
+    ad: String,
+    /// YYYY-MM-DD
+    bitis: String,
+}
+
+impl Cert {
+    fn text(&self) -> String {
+        let date = self.bitis.split('-').rev().collect::<Vec<_>>().join(".");
+        format!("{}, {date} tarihine kadar geçerli", if self.ad.is_empty() { "adsız" } else { &self.ad })
+    }
+}
+
+/// Sunucunun sertifikası; genel olarak tanınıyorsa None. Yalnızca TLS bağlantısı kurulur, şifre gönderilmez.
+fn fetch_cert(server: &Path, url: &str) -> Result<Option<Cert>, String> {
+    let r = arsiv::call(server, server.parent().unwrap_or(Path::new(".")), &json!({ "islem": "sertifika", "url": url }))?;
+    if let Some(e) = r["hata"].as_str() {
+        return Err(e.into());
+    }
+    if r["guvenilir"] == true {
+        return Ok(None);
+    }
+    let c: Cert = serde_json::from_value(r).map_err(|_| "Sunucunun sertifikası okunamadı.")?;
+    // Özet curl ayarına, metin dosyaya girer.
+    let ok = c.pin.len() == 44 && c.pin.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) && c.pem.starts_with("-----BEGIN CERTIFICATE-----");
+    if ok { Ok(Some(c)) } else { Err("Sunucunun sertifikası okunamadı.".into()) }
+}
+
+fn pem_path(dir: &Path, system: &str) -> PathBuf {
+    let name: String = system.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    dir.join(".sap-adt").join(format!("sertifika-{name}.pem"))
+}
+
+/// Sunucunun sertifikasını alıp sabitler; kullanıcıya gösterilecek sonucu döndürür.
+pub fn pin(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) -> Result<String, String> {
+    let s = musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
+    if s.launcher != LAUNCHER {
+        return Err("Sertifika yalnızca sap-adt ile bağlanan sistemlerde saklanır.".into());
+    }
+    let cert = fetch_cert(&kokpit_dir.join("bin").join(SERVER_FILE), &s.url)?;
+    let file = pem_path(&mcp_dir.join(id), system);
+    if let Some(c) = &cert {
+        write(&file, &c.pem)?;
+    }
+    edit(mcp_dir, kokpit_dir, id, |v| {
+        let s = &mut v["systems"][system];
+        unpin(s, true);
+        if let Some(c) = &cert {
+            s["caFile"] = json!(file);
+            s["caPin"] = json!(c.pin);
+        }
+        Ok(())
+    })?;
+    Ok(cert.map_or("Sertifika genel olarak tanınıyor; dosya gerekmiyor.".into(), |c| format!("Sertifika kaydedildi: {}.", c.text())))
+}
+
+/// Sertifikası olmayan sap-adt sisteminde sertifikayı almayı dener. Olmazsa bağlantı kurulurken açık hata çıkar.
+pub fn pin_if_missing(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) {
+    let missing = musteri::find(mcp_dir, id).and_then(|c| musteri::find_system(&c, system))
+        .is_ok_and(|s| s.launcher == LAUNCHER && !s.live && s.ca_file.is_empty() && s.url.starts_with("https://"));
+    if missing {
+        let _ = pin(mcp_dir, kokpit_dir, id, system);
+    }
 }
 
 /// Sertifika dosyası: tam yol, PEM biçimi ve içinde özel anahtar olmaması.
@@ -209,15 +293,11 @@ fn env_name(system: &str) -> String {
     format!("SAP_ADT_{mid}_PASSWORD")
 }
 
-fn system_entry(name: &str, url: &str, client: &str, user: &str, ca: &str, read_only: bool) -> Value {
-    let mut s = json!({
+fn system_entry(name: &str, url: &str, client: &str, user: &str, read_only: bool) -> Value {
+    json!({
         "host": url, "client": client, "language": "TR", "user": user,
         "password": format!("env:{}", env_name(name)), "readOnly": read_only,
-    });
-    if !ca.is_empty() {
-        s["caFile"] = json!(ca);
-    }
-    s
+    })
 }
 
 /// Geçmiş bir müşteriye salt okunur sistem ekler; sistemin adını döndürür.
@@ -239,7 +319,7 @@ pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: 
             name = format!("{base}-{n}");
             n += 1;
         }
-        systems.insert(name.clone(), system_entry(&name, url, client, user, "", true));
+        systems.insert(name.clone(), system_entry(&name, url, client, user, true));
         Ok(())
     })?;
     Ok(name)
@@ -270,13 +350,73 @@ fn node_ok(version: &str) -> bool {
     matches!((p.next().flatten(), p.next().flatten()), (Some(a), Some(b)) if (a, b) >= NODE_MIN)
 }
 
+/// `| etiket | değer |` satırının değerini değiştirir; satır yoksa None.
+fn set_cell(text: &str, label: &str, value: &str) -> Option<String> {
+    let mut done = false;
+    let out = text.split_inclusive('\n').map(|l| {
+        if done || l.trim_start().split('|').nth(1).is_none_or(|c| c.trim() != label) {
+            return l.to_string();
+        }
+        done = true;
+        format!("| {label} | {value} |{}", if l.ends_with("\r\n") { "\r\n" } else if l.ends_with('\n') { "\n" } else { "" })
+    }).collect();
+    done.then_some(out)
+}
+
+/// AGENTS.md'ye bağlantı tablosunu ekler. Tablo zaten varsa yerinde tamamlanır; başka bir sistemi gösteriyorsa durur.
+fn agents_text(old: &str, id: &str, main: &System, sid: &str) -> Result<String, String> {
+    const KEY: &str = "MCP bağlantı kimliği";
+    let own = bilgi::without_block(old);
+    if set_cell(&own, KEY, "").is_none() {
+        let title = if old.is_empty() { format!("# {id}\n\n") } else { old.trim_end().to_string() + "\n\n" };
+        return Ok(title + &agents_section(main, sid));
+    }
+    let host = |u: &str| bilgi::address(u);
+    let conflict = |label: &str, was: &str, now: &str| Err(format!("AGENTS.md'de {label} {was} yazıyor, {} sisteminde {now}. AGENTS.md'yi düzeltip yeniden deneyin.", main.name));
+    let url = bilgi::cell(&own, "ADT URL");
+    if !url.is_empty() && host(&url) != host(&main.url) {
+        return conflict("ADT URL", &url, &main.url);
+    }
+    let client = bilgi::cell(&own, "Client / dil");
+    if !client.is_empty() && client.get(..3) != Some(main.client.as_str()) {
+        return conflict("client", &client, &main.client);
+    }
+    let old_sid = bilgi::cell(&own, "SID");
+    if !old_sid.is_empty() && !old_sid.eq_ignore_ascii_case(sid) {
+        return conflict("SID", &old_sid, sid);
+    }
+    let mut text = old.to_string();
+    let conn = Some(bilgi::cell(&own, KEY)).filter(|c| !c.is_empty()).unwrap_or(main.name.to_lowercase());
+    // Eksik satırlar bağlantı kimliğinin altına eklenir.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut rows = conn.clone();
+    for (label, now, value) in [("SID", &old_sid, sid.to_string()), ("Client / dil", &client, format!("{} / TR", main.client)), ("ADT URL", &url, main.url.clone())] {
+        if now.is_empty() {
+            match set_cell(&text, label, &value) {
+                Some(t) => text = t,
+                None => rows += &format!(" |{eol}| {label} | {value}"),
+            }
+        }
+    }
+    text = set_cell(&text, KEY, &rows).unwrap_or(text);
+    Ok(set_cell(&text, "MCP sunucusu", &format!("`{SERVER}` (SAP Kokpit)")).unwrap_or(text))
+}
+
 #[derive(Deserialize)]
 pub struct Migration {
-    /// Geliştirme sisteminin SID'si; sunucu bağlandığı sistemle karşılaştırır.
-    pub sid: String,
-    /// Sistem adı -> sertifika dosyası (boş olabilir).
+    /// Geliştirme sisteminin SID'si; boşsa SAP'den okunan bilgi kullanılır.
     #[serde(default)]
-    pub sertifikalar: HashMap<String, String>,
+    pub sid: String,
+}
+
+/// Yazılabilecek ana sistem: `.env`'deki, yoksa AGENTS.md'de tanımlı olan, yoksa adında Dev geçen, yoksa ilki.
+pub fn main_system(dir: &Path, c: &Customer) -> Option<System> {
+    let agents = bilgi::without_block(&dosya::read_text(&dir.join("AGENTS.md")).unwrap_or_default());
+    let (url, client) = (bilgi::cell(&agents, "ADT URL"), bilgi::cell(&agents, "Client / dil"));
+    let listed: Vec<&System> = c.systems.iter().filter(|s| !s.live).collect();
+    let named = |s: &&&System| !url.is_empty() && bilgi::address(&s.url) == bilgi::address(&url) && client.starts_with(&s.client);
+    listed.iter().find(|s| s.read_only_source == "env").or(listed.iter().find(named))
+        .or(listed.iter().find(|s| s.name.to_lowercase().contains("dev"))).or(listed.first()).map(|s| (*s).clone())
 }
 
 fn agents_section(main: &System, sid: &str) -> String {
@@ -319,9 +459,14 @@ fn merge_settings(v: &mut Value) {
 /// `.mcp.json` en son yazılır: önceki bir adım başarısız olursa müşteri vsp ile çalışmaya devam eder.
 /// Geri dönüş: Yedekler sayfasından eski `.mcp.json`.
 pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> Result<Vec<String>, String> {
+    let server = kokpit_dir.join("bin").join(SERVER_FILE);
+    migrate_with(mcp_dir, kokpit_dir, id, req, |url| fetch_cert(&server, url))
+}
+
+pub(crate) fn migrate_with(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration, cert: impl Fn(&str) -> Result<Option<Cert>, String>) -> Result<Vec<String>, String> {
     let c = musteri::find(mcp_dir, id)?;
-    let plan = plan(&c, req)?;
     let dir = mcp_dir.join(id);
+    let mut plan = plan(&dir, &c, req)?;
     let server = kokpit_dir.join("bin").join(SERVER_FILE);
     if !server.is_file() {
         return Err(format!("{SERVER_FILE} kurulu değil."));
@@ -336,8 +481,24 @@ pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> 
     };
     let agents_path = dir.join("AGENTS.md");
     let agents = dosya::read_text(&agents_path).unwrap_or_default();
-    if agents.contains("MCP bağlantı kimliği") {
-        return Err("AGENTS.md dosyasında zaten bir bağlantı tablosu var. Onu kaldırıp yeniden deneyin.".into());
+    if agents.is_empty() && agents_path.exists() {
+        return Err("AGENTS.md okunamadı.".into());
+    }
+    let new_agents = agents_text(&agents, id, &plan.main, &plan.sid)?;
+    let mut certs = vec![];
+    for s in plan.moved.iter().filter(|s| s.url.to_lowercase().starts_with("https://")) {
+        match cert(&s.url) {
+            Ok(Some(c)) => {
+                let file = pem_path(&dir, &s.name);
+                plan.config["systems"][&s.name]["caFile"] = json!(file);
+                plan.config["systems"][&s.name]["caPin"] = json!(c.pin);
+                plan.notes.push(format!("{}: sunucunun sertifikası kaydedildi ({}). Sunucu bundan sonra başka bir sertifika gösterirse bağlanılmaz.", s.name, c.text()));
+                certs.push((file, c.pem));
+            }
+            Ok(None) => {}
+            Err(e) if s.name == plan.main.name => return Err(format!("{}: {e}", s.name)),
+            Err(e) => plan.notes.push(format!("{}: sertifikası alınamadı ({e}) Bağlantılar sekmesinden sonra alabilirsiniz.", s.name)),
+        }
     }
 
     let config = config_path(&dir);
@@ -346,6 +507,9 @@ pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> 
     }
     fs::create_dir_all(dir.join(".sap-adt")).and_then(|_| fs::create_dir_all(dir.join(".claude")))
         .map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+    for (file, pem) in &certs {
+        write(file, pem)?;
+    }
     write(&config, &pretty(&plan.config))?;
     merge_settings(&mut settings);
     write(&settings_path, &pretty(&settings))?;
@@ -369,8 +533,11 @@ pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> 
         "args": ["--sap-adt", id, path(&server), path(&config)],
     }));
     dosya::backup(kokpit_dir, id, &mcp_path)?;
-    let title = if agents.is_empty() { format!("# {id}\n\n") } else { agents.trim_end().to_string() + "\n\n" };
-    write(&agents_path, &(title + &agents_section(&plan.main, &plan.sid)))?;
+    if !agents.is_empty() {
+        dosya::backup(kokpit_dir, id, &agents_path)?;
+    }
+    let other = mcp["mcpServers"]["abap-remote-fs"].is_object();
+    write(&agents_path, &new_agents)?;
     if let Err(e) = write(&mcp_path, &pretty(&mcp)) {
         // Tablo kalırsa yeniden deneme reddedilirdi.
         let _ = if agents.is_empty() { fs::remove_file(&agents_path).map_err(|e| e.to_string()) } else { write(&agents_path, &agents) };
@@ -378,6 +545,9 @@ pub fn migrate(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Migration) -> 
     }
 
     let mut notes = plan.notes;
+    if other {
+        notes.push("VS Code eklentisinin bağlantısı (abap-remote-fs) olduğu gibi duruyor. Ayarlar'daki kurallar onunla yapılan yazmalarda uygulanmaz.".into());
+    }
     let rules = dir.join("CLAUDE.md");
     if let Some(md) = dosya::read_text(&rules).filter(|t| !t.contains("set_work_plan")) {
         let new = md.trim_end().to_string() + "\n\n## Yazma onayı (sap-adt sunucusu)\n\
@@ -399,16 +569,21 @@ struct Plan {
     notes: Vec<String>,
 }
 
-fn plan(c: &Customer, req: &Migration) -> Result<Plan, String> {
+fn plan(dir: &Path, c: &Customer, req: &Migration) -> Result<Plan, String> {
     if c.systems.iter().any(|s| s.launcher == LAUNCHER) {
         return Err(format!("{} zaten sap-adt sunucusunu kullanıyor.", c.id));
     }
     if c.cloud.is_some() || c.systems.is_empty() {
         return Err("Yalnızca vsp ile bağlanan on-premise müşteriler geçirilebilir.".into());
     }
-    let sid = req.sid.trim().to_uppercase();
+    let main = main_system(dir, c).ok_or("Geçirilecek geliştirme veya test sistemi yok.")?;
+    if let Some(i) = main.bilgi.as_ref().filter(|i| i.urun.starts_with("ECC")) {
+        return Err(format!("{} eski bir SAP sürümü ({}); sap-adt ile çalışmaz, vsp'de kalmalı.", main.name, i.urun));
+    }
+    let read = main.bilgi.as_ref().map_or("", |i| i.sid.as_str());
+    let sid = if req.sid.trim().is_empty() { read } else { req.sid.trim() }.to_uppercase();
     if sid.len() != 3 || !sid.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("Geliştirme sisteminin SID'si üç karakter olmalı (ör. S4D).".into());
+        return Err(format!("{} sisteminin SID'si bilinmiyor; üç karakterlik SID'yi yazın (ör. S4D).", main.name));
     }
     // Canlı sistemler sunucunun kapsamı dışında. Salt okunuru kilitliyse vsp'de kalabilir, değilse kurallar vsp üzerinden aşılabilirdi.
     let (prod, moved): (Vec<System>, Vec<System>) = c.systems.iter().cloned().partition(|s| s.live);
@@ -419,8 +594,6 @@ fn plan(c: &Customer, req: &Migration) -> Result<Plan, String> {
         }
         notes.push(format!("{} canlı sistem olduğu için vsp'de salt okunur kaldı.", s.name));
     }
-    let main = moved.iter().find(|s| s.read_only_source == "env").or(moved.first()).cloned()
-        .ok_or("Geçirilecek geliştirme veya test sistemi yok.")?;
     let mut systems = serde_json::Map::new();
     let mut names: Vec<String> = vec![];
     for s in &moved {
@@ -434,11 +607,7 @@ fn plan(c: &Customer, req: &Migration) -> Result<Plan, String> {
             return Err(format!("{}: adı başka bir sistemle çakışıyor.", s.name));
         }
         names.push(env_name(&s.name));
-        let ca = check_ca(req.sertifikalar.get(&s.name).map_or("", String::as_str)).map_err(|e| format!("{}: {e}", s.name))?;
-        if ca.is_empty() && s.insecure {
-            notes.push(format!("{}: sertifika artık doğrulanıyor. Bağlantı sertifika hatası verirse sertifika dosyasını seçin.", s.name));
-        }
-        systems.insert(s.name.clone(), system_entry(&s.name, &s.url, &s.client, &s.user, &ca, s.name != main.name || s.read_only));
+        systems.insert(s.name.clone(), system_entry(&s.name, &s.url, &s.client, &s.user, s.name != main.name || s.read_only));
     }
     if main.packages.is_empty() {
         notes.push("İzinli paket yok; paket eklenene kadar yazma kapalı.".into());
@@ -448,7 +617,7 @@ fn plan(c: &Customer, req: &Migration) -> Result<Plan, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::dosya::tests::Gecici;
 
@@ -477,9 +646,17 @@ mod tests {
         (d, k, a)
     }
 
-    fn istek(d: &Gecici) -> Migration {
-        let ca = d.0.join("ca.pem").to_string_lossy().to_string();
-        Migration { sid: "abc".into(), sertifikalar: [("SAP-Dev".to_string(), ca)].into() }
+    fn istek() -> Migration {
+        Migration { sid: "abc".into() }
+    }
+
+    pub(crate) fn sert() -> Cert {
+        Cert { pem: "-----BEGIN CERTIFICATE-----\nx\n".into(), pin: "P".into(), ad: "*.ornek.local".into(), bitis: "2038-01-31".into() }
+    }
+
+    /// Geliştirme sunucusunun kendi sertifikası var, testinki genel olarak tanınıyor.
+    fn migrate(m: &Path, k: &Path, id: &str, r: &Migration) -> Result<Vec<String>, String> {
+        migrate_with(m, k, id, r, |url| Ok(url.contains("//d").then(sert)))
     }
 
     fn oku(p: PathBuf) -> Value {
@@ -489,8 +666,8 @@ mod tests {
     #[test]
     fn gecis_sistemleri_tasir_vsp_kaydini_kaldirir() {
         let (d, k, a) = kur("gecis");
-        let notes = migrate(&d.0, &k, "A", &istek(&d)).unwrap();
-        assert!(notes.iter().any(|n| n.contains("SAP-Prod")) && notes.iter().any(|n| n.starts_with("SAP-Test: sertifika")), "{notes:?}");
+        let notes = migrate(&d.0, &k, "A", &istek()).unwrap();
+        assert!(notes.iter().any(|n| n.contains("SAP-Prod")) && notes.iter().any(|n| n.contains("31.01.2038") && n.starts_with("SAP-Dev:")), "{notes:?}");
 
         let mcp = oku(a.join(".mcp.json"));
         let ad: Vec<&String> = mcp["mcpServers"].as_object().unwrap().keys().collect();
@@ -505,6 +682,8 @@ mod tests {
         assert_eq!(cfg["systems"]["SAP-Dev"]["readOnly"], false);
         assert_eq!(cfg["systems"]["SAP-Dev"]["password"], "env:SAP_ADT_SAP_DEV_PASSWORD");
         assert_eq!((&cfg["systems"]["SAP-Test"]["readOnly"], &cfg["systems"]["SAP-Test"]["user"]), (&json!(true), &json!("U2")));
+        assert_eq!(cfg["systems"]["SAP-Dev"]["caPin"], "P");
+        assert_eq!(fs::read_to_string(cfg["systems"]["SAP-Dev"]["caFile"].as_str().unwrap()).unwrap(), sert().pem);
         assert!(cfg["systems"]["SAP-Prod"].is_null() && cfg["systems"]["SAP-Test"]["caFile"].is_null());
 
         let s = oku(a.join(".claude/settings.local.json"));
@@ -519,7 +698,7 @@ mod tests {
         assert_eq!((dev.launcher.as_str(), dev.read_only, dev.insecure, dev.read_only_source.as_str()), (LAUNCHER, false, false, "config"));
         assert_eq!(c.systems.len(), 3);
         assert_eq!(c.problems.len(), 1, "{:?}", c.problems); // yalnızca "baska"
-        assert!(migrate(&d.0, &k, "A", &istek(&d)).unwrap_err().contains("zaten"));
+        assert!(migrate(&d.0, &k, "A", &istek()).unwrap_err().contains("zaten"));
     }
 
     #[test]
@@ -530,24 +709,24 @@ mod tests {
             assert_eq!(fs::read_to_string(a.join(".mcp.json")).unwrap(), MCP);
             assert!(!config_path(&a).exists() && !a.join("AGENTS.md").exists());
         };
-        dene(&Migration { sid: "".into(), ..istek(&d) });
-        dene(&Migration { sertifikalar: [("SAP-Dev".into(), r"C:\yok.pem".into())].into(), ..istek(&d) });
-        fs::write(d.0.join("ca.pem"), "-----BEGIN PRIVATE KEY-----").unwrap();
-        dene(&istek(&d));
+        dene(&Migration { sid: "".into() });
+        // Ana sistemin sunucusuna ulaşılamazsa geçilmez.
+        assert!(migrate_with(&d.0, &k, "A", &istek(), |_| Err("ulaşılamadı".into())).is_err());
+        assert_eq!(fs::read_to_string(a.join(".mcp.json")).unwrap(), MCP);
         fs::write(a.join(".env"), format!("{ENV}SAP_PASSWORD=x\n")).unwrap();
-        dene(&Migration { sertifikalar: HashMap::new(), ..istek(&d) });
+        dene(&istek());
         fs::write(a.join(".env"), ENV).unwrap();
         fs::write(a.join(".mcp.json"), MCP.replace(r#""U3","--read-only""#, r#""U3""#)).unwrap();
-        assert!(migrate(&d.0, &k, "A", &Migration { sertifikalar: HashMap::new(), ..istek(&d) }).unwrap_err().contains("kilitli değil"));
+        assert!(migrate(&d.0, &k, "A", &istek()).unwrap_err().contains("kilitli değil"));
         fs::write(a.join(".mcp.json"), MCP).unwrap();
         fs::remove_file(k.join("bin").join(SERVER_FILE)).unwrap();
-        dene(&Migration { sertifikalar: HashMap::new(), ..istek(&d) });
+        dene(&istek());
     }
 
     #[test]
     fn ayarlar_config_ve_agents_dosyasinda_degisir() {
         let (d, k, a) = kur("ayarla");
-        migrate(&d.0, &k, "A", &istek(&d)).unwrap();
+        migrate(&d.0, &k, "A", &istek()).unwrap();
         musteri::set_packages(&d.0, &k, "A", "SAP-Dev", &["zsd*".into()]).unwrap();
         musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true, None).unwrap();
         assert!(musteri::set_read_only(&d.0, &k, "A", "SAP-Test", false, None).is_err());
@@ -572,9 +751,35 @@ mod tests {
     }
 
     #[test]
+    fn sid_okunan_bilgiden_agents_tablosu_yerinde() {
+        let (d, k, a) = kur("tablo");
+        fs::create_dir_all(a.join(".kokpit")).unwrap();
+        fs::write(a.join(".kokpit/sistemler.json"), r#"{"sistemler":[{"url":"https://d:44300","client":"100","sid":"ABC","urun":"S/4HANA 2023"}]}"#).unwrap();
+        let t = "# A\r\n\r\n| Alan | Değer |\r\n|---|---|\r\n| MCP bağlantı kimliği | a_dev |\r\n| ADT URL | https://D:44300/ |\r\n| Client / dil | <client> |\r\n| MCP sunucusu | `abap-remote-fs` |\r\n\r\nson\r\n";
+        let bos = Migration { sid: String::new() };
+        for (bad, why) in [(t.replace("https://D:44300/", "https://x"), "ADT URL"), (t.replace("<client>", "200 / TR"), "client"), (t.replace("| ADT URL", "| SID | XYZ |\r\n| ADT URL"), "SID")] {
+            fs::write(a.join("AGENTS.md"), &bad).unwrap();
+            assert!(migrate(&d.0, &k, "A", &bos).unwrap_err().contains(why));
+            assert_eq!(fs::read_to_string(a.join("AGENTS.md")).unwrap(), bad);
+        }
+        fs::write(a.join("AGENTS.md"), t).unwrap();
+        migrate(&d.0, &k, "A", &bos).unwrap();
+        let once = fs::read_to_string(a.join("AGENTS.md")).unwrap();
+        assert_eq!(once, "# A\r\n\r\n| Alan | Değer |\r\n|---|---|\r\n| MCP bağlantı kimliği | a_dev |\r\n| SID | ABC |\r\n| ADT URL | https://D:44300/ |\r\n| Client / dil | 100 / TR |\r\n| MCP sunucusu | `sap-adt` (SAP Kokpit) |\r\n\r\nson\r\n");
+        // Geri dönüp yeniden geçilebilir.
+        fs::write(a.join(".mcp.json"), MCP).unwrap();
+        migrate(&d.0, &k, "A", &bos).unwrap();
+        assert_eq!(fs::read_to_string(a.join("AGENTS.md")).unwrap(), once);
+        // Adres değişince eski sunucunun sertifikası bırakılır.
+        set_address(&d.0, &k, "A", "SAP-Dev", "https://yeni").unwrap();
+        let s = &oku(config_path(&a))["systems"]["SAP-Dev"];
+        assert!(s["caPin"].is_null() && s["caFile"].is_null());
+    }
+
+    #[test]
     fn yedekten_geri_donulur() {
         let (d, k, a) = kur("don");
-        migrate(&d.0, &k, "A", &istek(&d)).unwrap();
+        migrate(&d.0, &k, "A", &istek()).unwrap();
         musteri::set_read_only(&d.0, &k, "A", "SAP-Dev", true, None).unwrap();
         let bul = |f: &str| crate::yedek::list(&k, "A").into_iter().find(|b| b.dosya == f).unwrap().ad;
         let f = crate::yedek::diff(&d.0, &k, "A", &bul("config.json")).unwrap();

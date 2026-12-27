@@ -2,10 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adt;
+mod arsiv;
 mod ayar;
 mod baglanti;
+mod belge;
+mod bilgi;
 mod bildirim;
 mod cloud;
+mod dil;
 mod dosya;
 mod duzenle;
 mod gecmis;
@@ -14,9 +18,11 @@ mod islem;
 mod kullanim;
 mod musteri;
 mod paylas;
+mod gui;
 mod sapgui;
 mod sistem;
 mod son;
+mod tasi;
 mod uygulama;
 mod yedek;
 
@@ -134,6 +140,58 @@ fn kurallar(p: State<'_, Paths>, id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn belgeler(p: State<'_, Paths>, id: String) -> Result<Vec<belge::Doc>, String> {
+    musteri::find(&p.mcp, &id)?;
+    let dir = p.mcp.join(&id);
+    arka_planda(move || Ok(belge::list(&dir))).await
+}
+
+#[tauri::command]
+async fn belge_ara(p: State<'_, Paths>, id: String, metin: String) -> Result<Vec<belge::Hit>, String> {
+    musteri::find(&p.mcp, &id)?;
+    let dir = p.mcp.join(&id);
+    arka_planda(move || Ok(belge::search(&dir, &metin))).await
+}
+
+#[tauri::command]
+async fn belge_oku(p: State<'_, Paths>, id: String, yol: String) -> Result<String, String> {
+    musteri::find(&p.mcp, &id)?;
+    let dir = p.mcp.join(&id);
+    arka_planda(move || belge::read(&dir, &yol)).await
+}
+
+/// Arşive alınacak nesneleri SAP'de arar.
+#[tauri::command]
+async fn arsiv_ara(p: State<'_, Paths>, id: String, sistem: String, onay: bool, metin: String) -> Result<serde_json::Value, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || arsiv::search(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, &metin)).await
+}
+
+#[tauri::command]
+async fn arsiv_kaydet(p: State<'_, Paths>, id: String, sistem: String, onay: bool, nesneler: serde_json::Value, request: String) -> Result<serde_json::Value, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || arsiv::save(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, nesneler, &request)).await
+}
+
+/// Belgeyi Gezgin'de seçili gösterir.
+#[tauri::command]
+fn belge_goster(p: State<'_, Paths>, id: String, yol: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    musteri::find(&p.mcp, &id)?;
+    let dir = p.mcp.join(&id);
+    belge::check(&dir, &yol)?;
+    // Windows dosya adında tırnak olamaz; yol tırnak içinde güvenle verilir.
+    let file = dir.join(yol.replace('/', "\\"));
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn not_kaydet(p: State<'_, Paths>, id: String, yol: String, eski: String, baslik: String, metin: String) -> Result<String, String> {
+    musteri::find(&p.mcp, &id)?;
+    belge::save_note(&p.mcp.join(&id), &yol, &eski, &baslik, &metin)
+}
+
+#[tauri::command]
 fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: String, sifre: String) -> Result<(), String> {
     let c = musteri::find(&p.mcp, &id)?;
     let s = musteri::find_system(&c, &sistem)?;
@@ -145,8 +203,12 @@ fn sifre_kaydet(p: State<'_, Paths>, id: String, sistem: String, kullanici: Stri
     if s.launcher == adt::LAUNCHER {
         adt::set_user(&p.mcp, &p.kokpit, &id, &sistem, kullanici)?;
     }
-    let target = s.cred_target.ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
-    kasa::write(&target, kullanici, &sifre)
+    let target = s.cred_target.clone().ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
+    kasa::write(&target, kullanici, &sifre)?;
+    for x in c.systems.iter().filter(|x| x.cred_target.as_ref() == Some(&target)) {
+        bilgi::set_rejected(&p.mcp.join(&id), x, false);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -199,18 +261,74 @@ async fn guncelle_kur(app: tauri::AppHandle, p: State<'_, Paths>) -> Result<(), 
     Ok(())
 }
 
-/// İlk kurulum: klasörü hazırlar, kısayolu koyar ve kurulan Kokpit'i açar.
+/// Windows'un klasör seçme penceresini açar.
 #[tauri::command]
-async fn kur(app: tauri::AppHandle, klasor: String) -> Result<(), String> {
+async fn klasor_sec(w: tauri::WebviewWindow, baslangic: String) -> Result<Option<String>, String> {
+    let sahip = w.hwnd().map_or(0, |h| h.0 as isize);
+    arka_planda(move || tasi::pick(sahip, &baslangic)).await
+}
+
+/// Seçilen klasörün durumu: boş mu, içinde taşınmış bir Kokpit klasörü var mı?
+#[tauri::command]
+async fn klasor_tara(p: State<'_, Paths>, yol: String) -> Result<tasi::Scan, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || tasi::scan(&mcp, &yol)).await
+}
+
+#[tauri::command]
+async fn klasor_durumu(p: State<'_, Paths>) -> Result<tasi::State, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || Ok(tasi::state(&mcp))).await
+}
+
+/// Proje klasörünü değiştirir ve yeni klasördeki Kokpit'i açar. `islem`: tasi, baglan veya kur.
+#[tauri::command]
+async fn klasor_degistir(app: tauri::AppHandle, p: State<'_, Paths>, islem: String, yol: String) -> Result<(), String> {
+    let (mcp, pencere) = (p.mcp.clone(), app.clone());
     arka_planda(move || {
-        let exe = guncelle::setup(Path::new(klasor.trim()), VERSION)?;
-        // Kısayol olmasa da kurulum geçerlidir.
-        let _ = guncelle::desktop_shortcut(&exe);
-        guncelle::start_after_exit(&exe)
+        let exe = match islem.as_str() {
+            "tasi" => tasi::relocate(&mcp, &yol, &|m| {
+                let _ = pencere.emit("tasima", m);
+            })?,
+            "baglan" => tasi::connect(&mcp, &yol, VERSION)?,
+            "kur" => tasi::fresh(&mcp, &yol, VERSION)?,
+            _ => return Err(format!("Bilinmeyen işlem: {islem}")),
+        };
+        // Deneme klasörüyle açılan Kokpit yeni klasörde de deneme olarak kalır; kısayollara dokunmaz.
+        if std::env::var_os("SAP_KOKPIT_MCP").is_some() {
+            if let Some(kok) = exe.ancestors().nth(3) {
+                std::env::set_var("SAP_KOKPIT_MCP", kok);
+            }
+        } else {
+            if !mcp.as_os_str().is_empty() {
+                guncelle::retarget_shortcuts(&tasi::exe_of(&mcp), &exe);
+            }
+            if islem != "tasi" {
+                let _ = guncelle::desktop_shortcut(&exe);
+            }
+        }
+        if !mcp.as_os_str().is_empty() {
+            let _ = gecmis::add_root(&gecmis::data_dir(), &mcp); // olmazsa yalnızca eski kullanım "Diğer klasörler"e yazılır
+        }
+        guncelle::start_after_exit(&exe).map_err(|e| format!("Klasör hazır ama {e} ({})", exe.display()))
     })
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// Kokpit dışında taşınmış klasördeki eski yolları yeniler.
+#[tauri::command]
+async fn klasor_onar(p: State<'_, Paths>) -> Result<(usize, Vec<String>), String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || tasi::repair(&mcp)).await
+}
+
+/// Taşımadan kalan eski klasör: Geri Dönüşüm Kutusu'na gönderir veya olduğu yerde bırakıp hatırlatmayı kapatır.
+#[tauri::command]
+async fn eski_klasor(p: State<'_, Paths>, sil: bool) -> Result<(), String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || if sil { tasi::recycle_old(&mcp) } else { tasi::forget(&mcp) }).await
 }
 
 #[tauri::command]
@@ -218,7 +336,9 @@ async fn kullanim_oku(p: State<'_, Paths>) -> Result<Kullanim, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || {
         let dir = gecmis::data_dir();
-        let araclar = kullanim::read(&mcp, &gecmis::load(&dir).map(|s| s.adlar).unwrap_or_default());
+        let kayit = gecmis::load(&dir).unwrap_or_default();
+        let kokler: Vec<_> = std::iter::once(mcp).chain(kayit.kokler).collect();
+        let araclar = kullanim::read(&kokler, &kayit.adlar);
         // Geçmiş yazılamazsa güncel kullanım yine gösterilir.
         let (aylar, uyari) = match gecmis::update(&dir, &araclar) {
             Ok(a) => (a, None),
@@ -282,23 +402,35 @@ async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String, onay: boo
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
         canli_onayi(&mcp, &id, &sistem, onay)?;
-        sistem::refresh_address(&mcp, &kokpit, &id, &sistem)
+        let r = sistem::refresh_address(&mcp, &kokpit, &id, &sistem)?;
+        adt::pin_if_missing(&mcp, &kokpit, &id, &sistem);
+        Ok(r)
     }).await
 }
 
 #[tauri::command]
 fn client_degistir(p: State<'_, Paths>, id: String, sistem: String, client: String) -> Result<(), String> {
-    sistem::set_client(&p.mcp, &p.kokpit, &id, &sistem, &client)
+    sistem::set_client(&p.mcp, &p.kokpit, &id, &sistem, &client)?;
+    let _ = bilgi::sync(&p.mcp, &p.kokpit, &id); // eski client'ın bilgisi kurallarda kalmasın
+    Ok(())
 }
 
 #[tauri::command]
-fn sistem_duzenle(p: State<'_, Paths>, id: String, sistem: String, bilgi: duzenle::EditSystem) -> Result<duzenle::Done, String> {
-    duzenle::update_system(&p.mcp, &p.kokpit, &id, &sistem, &bilgi, kasa::rename)
+async fn sistem_duzenle(p: State<'_, Paths>, id: String, sistem: String, bilgi: duzenle::EditSystem) -> Result<duzenle::Done, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        let done = duzenle::update_system(&mcp, &kokpit, &id, &sistem, &bilgi, kasa::rename)?;
+        let _ = bilgi::sync(&mcp, &kokpit, &id);
+        adt::pin_if_missing(&mcp, &kokpit, &id, &sistem);
+        Ok(done)
+    }).await
 }
 
 #[tauri::command]
 fn sistem_sil(p: State<'_, Paths>, id: String, sistem: String) -> Result<duzenle::Done, String> {
-    duzenle::delete_system(&p.mcp, &p.kokpit, &id, &sistem, kasa::delete)
+    let done = duzenle::delete_system(&p.mcp, &p.kokpit, &id, &sistem, kasa::delete)?;
+    let _ = bilgi::sync(&p.mcp, &p.kokpit, &id);
+    Ok(done)
 }
 
 /// Kokpit'in kasadaki kayıtlarının adları (şifreler okunmaz).
@@ -330,7 +462,33 @@ async fn musteri_sil(p: State<'_, Paths>, id: String) -> Result<duzenle::Done, S
 #[tauri::command]
 async fn baglanti_dene(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<baglanti::Outcome, String> {
     let mcp = p.mcp.clone();
-    arka_planda(move || baglanti::test(&canli_onayi(&mcp, &id, &sistem, onay)?)).await
+    arka_planda(move || {
+        let s = canli_onayi(&mcp, &id, &sistem, onay)?;
+        let r = baglanti::test(&s)?;
+        if r.ok || r.giris_hatasi {
+            bilgi::set_rejected(&mcp.join(&id), &s, r.giris_hatasi);
+        }
+        Ok(r)
+    })
+    .await
+}
+
+/// Sistemi SAP GUI'de açar. Canlı sistemde ve kayıt belirsizse önce ne gerektiğini döndürür.
+#[tauri::command]
+async fn sap_gui_ac(p: State<'_, Paths>, id: String, sistem: String, onay: bool, kayit: Option<String>) -> Result<gui::Outcome, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || {
+        let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
+        gui::open(&mcp.join(&id), &s, onay, kayit.as_deref())
+    })
+    .await
+}
+
+/// Sistem özelliklerini SAP'den okur, müşterinin kurallarına yazar.
+#[tauri::command]
+async fn sistem_bilgisi_oku(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<bilgi::Done, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || bilgi::read(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?)).await
 }
 
 #[tauri::command]
@@ -395,7 +553,11 @@ fn renk_degistir(p: State<'_, Paths>, id: String, renk: String) -> Result<(), St
 #[tauri::command]
 async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || sistem::add(&mcp, &kokpit, &bilgi, kasa::write)).await
+    arka_planda(move || {
+        let a = sistem::add(&mcp, &kokpit, &bilgi, kasa::write)?;
+        adt::pin_if_missing(&mcp, &kokpit, &a.id, &a.sistem);
+        Ok(a)
+    }).await
 }
 
 #[tauri::command]
@@ -434,6 +596,12 @@ fn gelistirici_kaydet(p: State<'_, Paths>, ad: String) -> Result<String, String>
     ayar::set_developer(&p.kokpit, &ad)
 }
 
+/// Boş `kalip` varsayılana döner.
+#[tauri::command]
+fn request_kalibi_kaydet(p: State<'_, Paths>, kalip: String) -> Result<String, String> {
+    ayar::set_request_pattern(&p.kokpit, &kalip)
+}
+
 /// `musteri` boşsa bütün müşteriler için.
 #[tauri::command]
 fn kural_degistir(p: State<'_, Paths>, musteri: Option<String>, kural: String, acik: bool) -> Result<(), String> {
@@ -453,6 +621,17 @@ fn sertifika_kaydet(p: State<'_, Paths>, id: String, sistem: String, dosya: Stri
     adt::set_ca(&p.mcp, &p.kokpit, &id, &sistem, &dosya)
 }
 
+/// Sunucunun sertifikasını alıp saklar.
+#[tauri::command]
+async fn sertifika_al(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<String, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        canli_onayi(&mcp, &id, &sistem, onay)?;
+        adt::check_node()?;
+        adt::pin(&mcp, &kokpit, &id, &sistem)
+    }).await
+}
+
 /// Müşteriyi vsp'den sap-adt sunucusuna geçirir; sunucu dosyası yoksa önce bu sürümünkini indirir.
 #[tauri::command]
 async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Result<Vec<String>, String> {
@@ -460,6 +639,12 @@ async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Re
     arka_planda(move || {
         adt::check_node()?;
         guncelle::ensure_server(&kokpit.join("bin"), VERSION)?;
+        let c = musteri::find(&mcp, &id)?;
+        // SID ve sürüm bilinmiyorsa SAP'den okunur; reddedilmiş şifre yeniden denenmez.
+        let main = adt::main_system(&mcp.join(&id), &c).filter(|s| s.bilgi.is_none() && s.cred_saved && !s.giris_red && bilgi.sid.trim().is_empty());
+        if let Some(s) = main {
+            bilgi::read(&mcp, &kokpit, &id, &s).map_err(|e| format!("{} sisteminin bilgileri okunamadı: {e}", s.name))?;
+        }
         adt::migrate(&mcp, &kokpit, &id, &bilgi)
     })
     .await
@@ -520,6 +705,18 @@ fn apply_theme(w: &tauri::WebviewWindow, theme: &str) -> Result<(), String> {
     w.set_theme(t).map_err(|e| e.to_string())
 }
 
+/// Arayüzün dili; İngilizceyse sözlükle birlikte.
+#[tauri::command]
+fn dil(p: State<'_, Paths>) -> serde_json::Value {
+    dil::set(ayar::language(&p.kokpit));
+    dil::json()
+}
+
+#[tauri::command]
+fn dil_kaydet(p: State<'_, Paths>, dil: String) -> Result<(), String> {
+    ayar::set_language(&p.kokpit, &dil)
+}
+
 #[tauri::command]
 fn tema_kaydet(p: State<'_, Paths>, w: tauri::WebviewWindow, tema: String) -> Result<(), String> {
     ayar::set_theme(&p.kokpit, &tema)?;
@@ -560,7 +757,12 @@ fn main() {
             ortam,
             guncelleme_bak,
             guncelle_kur,
-            kur,
+            klasor_sec,
+            klasor_tara,
+            klasor_durumu,
+            klasor_degistir,
+            klasor_onar,
+            eski_klasor,
             kullanim_oku,
             kullanim_tazele,
             kullanim_sayfasi,
@@ -582,6 +784,15 @@ fn main() {
             client_degistir,
             sistem_duzenle,
             baglanti_dene,
+            sistem_bilgisi_oku,
+            sap_gui_ac,
+            belgeler,
+            belge_ara,
+            arsiv_ara,
+            arsiv_kaydet,
+            belge_oku,
+            belge_goster,
+            not_kaydet,
             cloud_duzenle,
             cloud_yeniden_baslat,
             cloud_denetle,
@@ -602,11 +813,15 @@ fn main() {
             salt_okunur,
             ayarlar,
             gelistirici_kaydet,
+            request_kalibi_kaydet,
+            dil,
+            dil_kaydet,
             tema_kaydet,
             kullanim_goster,
             kural_degistir,
             kurallari_sifirla,
             sertifika_kaydet,
+            sertifika_al,
             adt_gecir,
             uygulamalar,
             bsp_listesi,

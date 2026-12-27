@@ -1,5 +1,5 @@
-//! `_kokpit\ayarlar.json`: geliştirici adı ve kapatılan kurallar. sap-adt sunucusu bu dosyayı okur.
-//! Kokpit'in görünümü (`theme`) de buradadır; sunucu onu kullanmaz.
+//! `_kokpit\ayarlar.json`: geliştirici adı, request kalıbı ve kapatılan kurallar. sap-adt sunucusu bu dosyayı okur.
+//! Kokpit'in görünümü (`theme`) ve dili (`language`) de buradadır; sunucu onları kullanmaz.
 //! Yalnızca varsayılandan (bütün kurallar açık) farklı seçimler yazılır; dosya yoksa hepsi açıktır.
 
 use crate::dosya;
@@ -11,10 +11,20 @@ use std::path::{Path, PathBuf};
 /// Sunucu paketindeki kural listesinin kopyası (`derle.ps1` tazeler).
 const CATALOG: &str = include_str!("../sablon/rules-catalog.json");
 
+/// Request açıklamasının kalıbı. Alanlar ve denetim sunucudaki `src/policy/request-pattern.js` ile aynı olmalı.
+const DEFAULT_PATTERN: &str = "<XX>:<GELİŞTİRİCİ>:<GG.AA.YYYY>:<AÇIKLAMA>";
+const DEV: &str = "<GELİŞTİRİCİ>";
+const TEXT: &str = "<AÇIKLAMA>";
+/// Alan ve açıklamada kaplayacağı yer.
+const FIELDS: [(&str, usize); 6] = [("<XX>", 2), (DEV, 12), ("<GG.AA.YYYY>", 10), ("<YYYYMMDD>", 8), ("<NO>", 6), (TEXT, 10)];
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub gelistirici: String,
+    /// Geçerli request kalıbı; girilmemişse varsayılan.
+    pub request_kalibi: String,
+    pub varsayilan_kalip: &'static str,
     /// "light" | "dark"; boşsa Windows'un teması.
     pub tema: String,
     /// rules-catalog.json içeriği: `categories` ve `rules`.
@@ -64,6 +74,8 @@ pub fn read(kokpit_dir: &Path) -> Settings {
     };
     Settings {
         gelistirici: v["developer"].as_str().unwrap_or("").to_string(),
+        request_kalibi: v["requestPattern"].as_str().and_then(|p| check_pattern(p).ok()).unwrap_or_else(|| DEFAULT_PATTERN.into()),
+        varsayilan_kalip: DEFAULT_PATTERN,
         tema: v["theme"].as_str().filter(|t| ["light", "dark"].contains(t)).unwrap_or("").to_string(),
         katalog: catalog(),
         rules_off: ids(&v["rulesOff"]),
@@ -73,7 +85,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
     }
 }
 
-/// Request açıklamasında `:<ad>:` olarak geçen ad. Boş verilirse silinir.
+/// Request açıklamasında, kalıptaki yerinde geçen ad. Boş verilirse silinir.
 pub fn set_developer(kokpit_dir: &Path, name: &str) -> Result<String, String> {
     let name = name.trim().to_ascii_uppercase();
     if name.len() > 12 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
@@ -83,6 +95,89 @@ pub fn set_developer(kokpit_dir: &Path, name: &str) -> Result<String, String> {
     v["developer"] = json!(name);
     save(kokpit_dir, &v)?;
     Ok(name)
+}
+
+/// Seçilen dil ("tr" | "en"); seçilmemişse Windows'un dili.
+pub fn language(kokpit_dir: &Path) -> &'static str {
+    let v = load(kokpit_dir).unwrap_or_default();
+    kasa::language(v["language"].as_str())
+}
+
+pub fn set_language(kokpit_dir: &Path, lang: &str) -> Result<(), String> {
+    if !["tr", "en"].contains(&lang) {
+        return Err(format!("Bilinmeyen dil: {lang}"));
+    }
+    let mut v = load(kokpit_dir)?;
+    v["language"] = json!(lang);
+    save(kokpit_dir, &v)
+}
+
+/// Türkçe harf ve büyük/küçük farkını yok sayar: `<Geliştirici>` ile `<GELISTIRICI>` aynı alandır.
+fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'i' | 'ı' | 'İ' => 'I',
+            'ş' | 'Ş' => 'S',
+            'ç' | 'Ç' => 'C',
+            c => c.to_ascii_uppercase(),
+        })
+        .collect()
+}
+
+/// Kalıbı denetler; alan adlarını sunucunun beklediği yazıma çevirip döndürür.
+fn check_pattern(raw: &str) -> Result<String, String> {
+    // (metin, alan uzunluğu); alan değilse uzunluk yok.
+    let mut parts: Vec<(String, Option<usize>)> = Vec::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        if rest.starts_with('<') {
+            let end = rest.find('>').ok_or("Kapanmamış \"<\" var.")? + 1;
+            let name = &rest[..end];
+            let (field, len) = FIELDS
+                .iter()
+                .find(|(f, _)| fold(f) == fold(name))
+                .ok_or_else(|| format!("{name} diye bir alan yok. Kullanılabilecek alanlar: {}", FIELDS.map(|(f, _)| f).join(" ")))?;
+            if parts.iter().any(|(p, _)| p == field) {
+                return Err(format!("{field} iki kez geçiyor."));
+            }
+            parts.push((field.to_string(), Some(*len)));
+            rest = &rest[end..];
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            let text = &rest[..end];
+            if let Some(c) = text.chars().find(|c| !c.is_alphanumeric() && !" :.,_/|+()[]#=-".contains(*c)) {
+                return Err(format!("\"{c}\" kalıpta kullanılamaz."));
+            }
+            parts.push((text.to_string(), None));
+            rest = &rest[end..];
+        }
+    }
+    for f in [DEV, TEXT] {
+        if !parts.iter().any(|(p, _)| p == f) {
+            return Err(format!("Kalıpta {f} alanı bulunmalı."));
+        }
+    }
+    let field_pair = |w: &[(String, Option<usize>)]| w.iter().all(|p| p.1.is_some()) && w.iter().any(|p| p.0 == DEV);
+    if parts.windows(2).any(field_pair) {
+        return Err(format!("{DEV} ile yanındaki alan arasına bir ayraç koyun, örneğin iki nokta."));
+    }
+    if parts.iter().map(|(p, len)| len.unwrap_or_else(|| p.encode_utf16().count())).sum::<usize>() > 60 {
+        return Err("Kalıp çok uzun: SAP'de request açıklaması en çok 60 karakter, açıklamaya yer kalmıyor.".into());
+    }
+    Ok(parts.into_iter().map(|(p, _)| p).collect())
+}
+
+/// Boş verilirse varsayılan kalıba döner. Varsayılanla aynıysa dosyaya yazılmaz.
+pub fn set_request_pattern(kokpit_dir: &Path, pattern: &str) -> Result<String, String> {
+    let pattern = if pattern.trim().is_empty() { DEFAULT_PATTERN.to_string() } else { check_pattern(pattern)? };
+    let mut v = load(kokpit_dir)?;
+    let root = v.as_object_mut().ok_or("ayarlar.json geçerli değil.")?;
+    root.remove("requestPattern");
+    if pattern != DEFAULT_PATTERN {
+        root.insert("requestPattern".into(), json!(pattern));
+    }
+    save(kokpit_dir, &v)?;
+    Ok(pattern)
 }
 
 /// Boş verilirse Windows'un teması kullanılır.
@@ -181,7 +276,7 @@ pub fn move_customer(kokpit_dir: &Path, old: &str, new: Option<&str>) -> Result<
 }
 
 /// Varsayılana döner: `customer` boşsa bütün kural seçimleri (müşterilerinki dahil), doluysa yalnızca onunki silinir.
-/// Geliştirici adı kalır. Dosya bozuksa kopyası `ayarlar.json.bozuk` olarak saklanır.
+/// Geliştirici adı ve request kalıbı kalır. Dosya bozuksa kopyası `ayarlar.json.bozuk` olarak saklanır.
 pub fn reset_rules(kokpit_dir: &Path, customer: Option<&str>) -> Result<(), String> {
     let mut v = load(kokpit_dir).or_else(|_| {
         fs::copy(path(kokpit_dir), kokpit_dir.join("ayarlar.json.bozuk")).map(|_| json!({})).map_err(|e| format!("Bozuk dosya saklanamadı: {e}"))
@@ -215,7 +310,7 @@ mod tests {
     fn katalog_eksiksiz() {
         let k = catalog();
         let rules = k["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 43);
+        assert_eq!(rules.len(), 44);
         for r in rules {
             assert!(k["categories"].as_array().unwrap().contains(&r["category"]), "{r}");
             assert!(["id", "title", "description"].iter().all(|a| r[*a].as_str().is_some_and(|s| !s.is_empty())), "{r}");
@@ -244,6 +339,21 @@ mod tests {
     }
 
     #[test]
+    fn dil_saklanir() {
+        let d = Gecici::new("ayar-dil");
+        assert_eq!(language(&d.0), kasa::language(None)); // seçilmediyse Windows'un dili
+        for l in ["en", "tr"] {
+            set_language(&d.0, l).unwrap();
+            assert_eq!(language(&d.0), l);
+        }
+        assert!(set_language(&d.0, "de").is_err());
+        set_language(&d.0, "en").unwrap();
+        set_theme(&d.0, "dark").unwrap();
+        set_theme(&d.0, "").unwrap();
+        assert_eq!(language(&d.0), "en"); // öteki ayarlar dili silmez
+    }
+
+    #[test]
     fn tema_saklanir() {
         let d = Gecici::new("tema");
         assert_eq!(read(&d.0).tema, "");
@@ -266,6 +376,35 @@ mod tests {
         assert_eq!(read(&d.0).usage_hidden.len(), 1);
         set_usage_visible(&d.0, "Claude/Haftalık", true).unwrap();
         assert_eq!(dosya_json(&d), json!({ "developer": "ALI" }));
+    }
+
+    #[test]
+    fn request_kalibi_saklanir_ve_denetlenir() {
+        let d = Gecici::new("kalip");
+        assert_eq!(read(&d.0).request_kalibi, DEFAULT_PATTERN);
+        assert_eq!(set_request_pattern(&d.0, DEFAULT_PATTERN).unwrap(), DEFAULT_PATTERN);
+        assert_eq!(dosya_json(&d), json!({}));
+        let p = "<GELİŞTİRİCİ> | <NO> | <AÇIKLAMA>";
+        assert_eq!(set_request_pattern(&d.0, " <geliştirici> | <no> | <Aciklama> ").unwrap(), p);
+        reset_rules(&d.0, None).unwrap();
+        assert_eq!(read(&d.0).request_kalibi, p);
+        for bad in [
+            "<AÇIKLAMA>",
+            "<GELİŞTİRİCİ>:<NO>",
+            "<XX><GELİŞTİRİCİ>:<AÇIKLAMA>",
+            "<GELİŞTİRİCİ><AÇIKLAMA>",
+            "<XX>:<XX>:<GELİŞTİRİCİ>:<AÇIKLAMA>",
+            "<YOK>:<GELİŞTİRİCİ>:<AÇIKLAMA>",
+            "<GELİŞTİRİCİ:<AÇIKLAMA>",
+            "'<GELİŞTİRİCİ>:<AÇIKLAMA>",
+            "%<GELİŞTİRİCİ>:<AÇIKLAMA>",
+            &format!("{}:<GELİŞTİRİCİ>:<AÇIKLAMA>", "X".repeat(40)),
+        ] {
+            assert!(set_request_pattern(&d.0, bad).is_err(), "{bad}");
+        }
+        assert_eq!(dosya_json(&d), json!({ "requestPattern": p }));
+        set_request_pattern(&d.0, "").unwrap();
+        assert_eq!(dosya_json(&d), json!({}));
     }
 
     #[test]

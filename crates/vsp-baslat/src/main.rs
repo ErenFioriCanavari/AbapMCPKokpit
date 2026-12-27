@@ -30,6 +30,24 @@ extern "system" {
 /// MCP istemcileri sunucunun açılmasını yaklaşık 30 saniye bekler; pencere ondan önce kapanır.
 const ASK_MS: u32 = 25_000;
 
+/// Kokpit'te seçilen dil: `_kokpit\ayarlar.json`, bu exe'nin bir üst klasöründedir.
+fn language() -> &'static str {
+    let chosen = std::env::current_exe().ok()
+        .and_then(|e| std::fs::read_to_string(e.parent()?.parent()?.join("ayarlar.json")).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok());
+    kasa::language(chosen.as_ref().and_then(|v| v["language"].as_str()))
+}
+
+/// Onay penceresinin metni ve başlığı.
+fn ask_text(lang: &str, customer: &str, server: &str) -> (String, &'static str) {
+    let sec = ASK_MS / 1000;
+    if lang == "en" {
+        (format!("{customer} · {server}\n\nThis is a LIVE SAP system. Claude wants to connect.\n\nDo you allow the connection for this session?\n\nIf there is no answer within {sec} seconds, no connection is made."), "SAP Kokpit: live system approval")
+    } else {
+        (format!("{customer} · {server}\n\nBu CANLI bir SAP sistemi. Claude bağlanmak istiyor.\n\nBu oturum için bağlantıya izin veriyor musunuz?\n\n{sec} saniye içinde yanıt verilmezse bağlanılmaz."), "SAP Kokpit: canlı sistem onayı")
+    }
+}
+
 /// Canlı sisteme bağlanma onayı. Yalnızca "Evet" onaydır; yanıt gelmezse veya pencere açılamazsa bağlanılmaz.
 fn ask_live(customer: &str, server: &str) -> bool {
     const YES_NO: u32 = 0x4;
@@ -38,11 +56,8 @@ fn ask_live(customer: &str, server: &str) -> bool {
     const FOREGROUND_TOPMOST: u32 = 0x1_0000 | 0x4_0000;
     const ID_YES: i32 = 6;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let text = wide(&format!(
-        "{customer} · {server}\n\nBu CANLI bir SAP sistemi. Claude bağlanmak istiyor.\n\nBu oturum için bağlantıya izin veriyor musunuz?\n\n{} saniye içinde yanıt verilmezse bağlanılmaz.",
-        ASK_MS / 1000
-    ));
-    let caption = wide("SAP Kokpit: canlı sistem onayı");
+    let (text, caption) = ask_text(language(), customer, server);
+    let (text, caption) = (wide(&text), wide(caption));
     unsafe {
         MessageBoxTimeoutW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), YES_NO | WARNING | DEFAULT_NO | FOREGROUND_TOPMOST, 0, ASK_MS) == ID_YES
     }

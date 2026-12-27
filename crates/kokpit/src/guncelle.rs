@@ -259,6 +259,43 @@ fn swap(bin: &Path, names: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// exe'nin dosya özelliklerindeki sürüm: 1.5.0
+fn exe_version(exe: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let len = GetFileVersionInfoSizeW(path.as_ptr(), ptr::null_mut());
+        let mut data = vec![0u8; len as usize];
+        if len == 0 || GetFileVersionInfoW(path.as_ptr(), 0, len, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let (mut info, mut size) = (ptr::null_mut(), 0);
+        if VerQueryValueW(data.as_ptr().cast(), [u16::from(b'\\'), 0].as_ptr(), &mut info, &mut size) == 0 || info.is_null() {
+            return None;
+        }
+        let v = ptr::read_unaligned(info.cast::<VS_FIXEDFILEINFO>());
+        Some(format!("{}.{}.{}", v.dwFileVersionMS >> 16, v.dwFileVersionMS & 0xffff, v.dwFileVersionLS >> 16))
+    }
+}
+
+/// Program dosyalarını başka bir kurulumdan alır. Hedefte daha yeni bir Kokpit varsa dokunmaz.
+pub fn copy_program(from: &Path, to: &Path, current: &str) -> Result<(), String> {
+    if exe_version(&to.join("Kokpit.exe")).is_some_and(|v| newer(&v, current)) {
+        return Ok(());
+    }
+    fs::create_dir_all(to).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+    let mut ready = vec![];
+    for name in FILES.into_iter().chain([SERVER_FILE]) {
+        let source = from.join(name);
+        if source.is_file() && file_hash(&source)? != file_hash(&to.join(name)).unwrap_or_default() {
+            fs::copy(&source, to.join(format!("{name}.yeni"))).map_err(|e| format!("{name} kopyalanamadı: {e}"))?;
+            ready.push(name);
+        }
+    }
+    swap(to, &ready)
+}
+
 /// Son sürümü kurar; kurulan sürümü döndürür.
 pub fn apply(bin: &Path, current: &str) -> Result<String, String> {
     let r = newest(current)?.ok_or("Kokpit zaten güncel.")?;
@@ -276,10 +313,6 @@ pub fn default_dir() -> String {
 fn check_dir(mcp: &Path) -> Result<(), String> {
     if !mcp.is_absolute() {
         return Err(r"Klasörün tam yolunu yazın (ör. C:\MCP).".into());
-    }
-    let empty = !mcp.exists() || fs::read_dir(mcp).is_ok_and(|mut d| d.next().is_none());
-    if !empty && !mcp.join("GENEL_KURALLAR.md").is_file() && !mcp.join("_kokpit").is_dir() {
-        return Err("Bu klasör boş değil. Boş veya yeni bir klasör yazın.".into());
     }
     Ok(())
 }
@@ -299,14 +332,19 @@ fn setup_with(mcp: &Path, self_exe: &Path, r: &Release, get: &dyn Fn(&str, &Path
         fetch_file(get, "vsp.exe", &new, vsp_hash)?;
         fs::rename(&new, &vsp).map_err(|e| format!("vsp.exe yerine konamadı: {e}"))?;
     }
-    // Kurallar en son yazılır: klasör ancak kurulum tamamsa MCP klasörü sayılır.
+    write_rules(mcp)?;
+    Ok(bin.join("Kokpit.exe"))
+}
+
+/// Kurallar en son yazılır: klasör ancak kurulum tamamsa MCP klasörü sayılır.
+pub fn write_rules(mcp: &Path) -> Result<(), String> {
     for (name, text) in [("CLAUDE.md", CLAUDE), ("GENEL_KURALLAR.md", RULES)] {
         let p = mcp.join(name);
         if !p.exists() {
             dosya::write_safe(&p, text).map_err(|e| format!("{name} yazılamadı: {e}"))?;
         }
     }
-    Ok(bin.join("Kokpit.exe"))
+    Ok(())
 }
 
 /// Kokpit'i verilen klasöre kurar ve kurulan exe'nin yolunu döndürür.
@@ -410,11 +448,28 @@ pub fn desktop_shortcut(exe: &Path) -> Result<(), String> {
     if ok { Ok(()) } else { Err("Masaüstü kısayolu oluşturulamadı.".into()) }
 }
 
+/// Masaüstü, Başlat menüsü ve görev çubuğundaki Kokpit kısayollarını yeni exe'ye çevirir.
+pub fn retarget_shortcuts(old: &Path, new: &Path) {
+    const SCRIPT: &str = "$w = New-Object -ComObject WScript.Shell; \
+        $d = [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'), \
+            (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'); \
+        foreach ($f in Get-ChildItem -LiteralPath $d -Filter *.lnk -ErrorAction SilentlyContinue) { \
+            $s = $w.CreateShortcut($f.FullName); \
+            if ($s.TargetPath -eq $env:KOKPIT_ESKI) { $s.TargetPath = $env:KOKPIT_EXE; $s.WorkingDirectory = Split-Path $env:KOKPIT_EXE; $s.Save() } }";
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("KOKPIT_ESKI", old)
+        .env("KOKPIT_EXE", new)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 const WAIT_ARG: &str = "--bekle=";
 
 /// Yeni exe'yi başlatır; o, bu süreç kapanana kadar bekler (aynı anda tek Kokpit çalışabilir).
 pub fn start_after_exit(exe: &Path) -> Result<(), String> {
-    Command::new(exe).arg(format!("{WAIT_ARG}{}", std::process::id())).spawn().map(|_| ())
+    // Çalışma klasörü exe'nin yanı olur; eski kurulumun klasörünü açık tutmaz.
+    Command::new(exe).arg(format!("{WAIT_ARG}{}", std::process::id())).current_dir(exe.parent().unwrap_or(exe)).spawn().map(|_| ())
         .map_err(|e| format!("Kokpit yeniden başlatılamadı; elle açın: {e}"))
 }
 
@@ -460,6 +515,24 @@ mod tests {
             assert!(!signed(b"deneme", bozuk), "{bozuk}");
         }
         assert!(parse_release(b"{}", IMZA).unwrap_err().contains("imzası"));
+    }
+
+    #[test]
+    fn exe_surumu_okunur() {
+        assert!(newer(&exe_version(Path::new(r"C:\Windows\explorer.exe")).unwrap(), "6.0.0"));
+        let d = Gecici::new("exe-surum");
+        fs::write(d.0.join("x.exe"), "x").unwrap();
+        assert!(exe_version(&d.0.join("x.exe")).is_none() && exe_version(&d.0.join("yok.exe")).is_none());
+        // Daha yeni kurulum eskisiyle ezilmez.
+        let (eski, yeni) = (d.0.join("eski"), d.0.join("yeni"));
+        fs::create_dir_all(&eski).unwrap();
+        fs::create_dir_all(&yeni).unwrap();
+        fs::write(eski.join("Kokpit.exe"), "eski").unwrap();
+        fs::copy(r"C:\Windows\explorer.exe", yeni.join("Kokpit.exe")).unwrap();
+        copy_program(&eski, &yeni, "1.5.0").unwrap();
+        assert!(exe_version(&yeni.join("Kokpit.exe")).is_some());
+        copy_program(&eski, &yeni, "9999.0.0").unwrap();
+        assert_eq!(fs::read_to_string(yeni.join("Kokpit.exe")).unwrap(), "eski");
     }
 
     #[test]
@@ -569,7 +642,11 @@ mod tests {
         setup_with(&mcp, &inen, &s, &|ad, _| panic!("indirilmemeli: {ad}"), &vsp).unwrap();
         assert_eq!(fs::read_to_string(mcp.join("GENEL_KURALLAR.md")).unwrap(), "benim");
 
-        assert!(setup_with(&d.0, &inen, &s, &get, &vsp).unwrap_err().contains("boş değil"));
+        // Dolu klasör de kök olabilir; içindekilere dokunulmaz.
+        fs::create_dir_all(d.0.join("Musteri")).unwrap();
+        fs::write(d.0.join("Musteri").join("x"), "1").unwrap();
+        setup_with(&d.0, &inen, &s, &get, &vsp).unwrap();
+        assert_eq!(fs::read_to_string(d.0.join("Musteri").join("x")).unwrap(), "1");
         assert!(setup_with(Path::new("MCP"), &inen, &s, &get, &vsp).is_err());
     }
 

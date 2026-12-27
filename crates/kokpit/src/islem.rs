@@ -24,7 +24,7 @@ pub struct Status {
     pub cloud: Option<Reach>,
 }
 
-fn tcp_check(host: &str, port: u16, timeout: Duration) -> Reach {
+pub fn tcp_check(host: &str, port: u16, timeout: Duration) -> Reach {
     let start = Instant::now();
     let ok = (host, port)
         .to_socket_addrs()
@@ -35,7 +35,7 @@ fn tcp_check(host: &str, port: u16, timeout: Duration) -> Reach {
     Reach { ok, ms: start.elapsed().as_millis() }
 }
 
-fn host_port(url: &str) -> Option<(String, u16)> {
+pub fn host_port(url: &str) -> Option<(String, u16)> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split('/').next()?;
     let (host, port) = match authority.rsplit_once(':') {

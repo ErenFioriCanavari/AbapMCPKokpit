@@ -1,6 +1,25 @@
 # SAP Kokpit
 
-SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek pencereden yöneten Windows uygulaması: sistem ekleme, müşteri ve bağlantı düzenleme / silme, client, izin verilen paketler, salt okunur ayarı, pencere rengi, kurallar (CLAUDE.md), yedekler ve Windows kasasındaki şifreler.
+**Bütün SAP müşterileriniz tek pencerede; Claude Code her birine doğru sistemle, doğru kurallarla bağlanır.**
+
+SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini yöneten bir Windows uygulamasıdır. Sistemi bir kez eklersiniz; adres, client, paketler, kurallar ve şifre bundan sonra hazırdır.
+
+![Çalışma sayfası: son çalışılan müşteri, sistemleri, uygulamaları ve diğer müşteriler](docs/goruntuler/calisma.png)
+
+## Neler yapar?
+
+- **Tek tıkla işe başlama:** Kaldığınız müşteriyi Claude veya VS Code ile açar.
+- **Canlı sistem koruması:** Adında canlı geçen hiçbir sisteme onayınız olmadan bağlanılmaz.
+- **Kurallar:** Claude'un SAP'de neyi yapıp yapamayacağını 44 kuralla siz belirlersiniz.
+- **Belge arşivi:** Üzerinde çalışılan nesneleri koduyla birlikte Paket > Tip > Nesne düzeninde saklar.
+- **SAP GUI'ye giriş:** Kasadaki şifreyle sistemi SAP GUI'de açar.
+- **Fiori uygulamaları:** Z ve Y uygulamalarını SAP'den müşteri klasörüne indirir.
+- **Güvenli şifre:** Şifreler dosyada değil, Windows kasasında durur.
+- **Türkçe ve İngilizce arayüz,** açık ve koyu tema.
+
+> Görüntülerdeki müşteriler, adresler ve kodlar örnektir. Görüntüler `main` dalındaki son hâli gösterir; yayımlanmış sürüm daha eski olabilir.
+
+**İçindekiler:** [Kurulum](#kurulum) · [Çalışma](#çalışma) · [Müşteri sayfası](#müşteri-sayfası) · [Canlı sistemler](#canlı-sistemler) · [Belgeler](#belgeler) · [Fiori uygulamaları](#fiori-uygulamaları) · [Kurallar](#kurallar) · [Ayarlar](#ayarlar) · [Güncelleme](#güncelleme) · [Gizlilik](#gizlilik) · [Geliştirme](#geliştirme)
 
 ## Kurulum
 1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) yalnızca **`Kokpit.exe`** dosyasını indirip açın.
@@ -10,18 +29,44 @@ SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini tek
 
 Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude Code](https://claude.com/claude-code). Müşteri sistemlerine erişim için VPN gerekebilir.
 
-## Çalışma (açılış)
+## Çalışma
 **Kaldığın yer**, en son çalıştığınız müşteriyi sistemleri, uygulamaları ve **Claude ile devam et** butonuyla gösterir; diğer müşteriler son çalışma sırasıyla altındadır. Eksikler (girilmemiş şifre, ayar hatası, ulaşılamayan sistem) en alttaki satırda özetlenir; **Göster** ile düzelten butonlar açılır.
 
 `Ctrl+F` ile müşteri, sistem veya uygulama aranır. Oklarla seçilir; `Enter` sayfasını açar, `Ctrl+Enter` müşteriyi Claude ile açar. Yeni sistem, müşteri listesinin yanındaki **+** ile veya `Ctrl+N` ile eklenir.
 
 Kırmızı etiket yalnızca canlı sistemdedir. Etiketteki nokta: sarı şifre eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir). Son çalışma zamanı `_kokpit\son.json` dosyasında ve Claude'un bu bilgisayardaki kayıtlarında durur; hiçbir yere gönderilmez.
 
+## Müşteri sayfası
+Bir müşterinin sistemleri, uygulamaları, belgeleri ve yedekleri tek sayfadadır. Her sistem kartında adres, client, kullanıcı, sürüm bilgisi ve izin verilen paketler görünür.
+
+![Müşteri sayfası: geliştirme, test ve canlı bağlantılar](docs/goruntuler/musteri.png)
+
+- **SAP GUI:** Sistemi SAP GUI'de açar ve kasadaki şifreyle giriş yapar. SAP Logon'daki kayıt adresten bulunur; emin olunamazsa bir kez sorulur. Şifre giriş ekranına SAP GUI Scripting ile yazılır (SAP GUI bunun için izin sorar), komut satırına veya dosyaya yazılmaz ve yalnızca bir kez denenir. Sunucuda scripting kapalıysa (`sapgui/user_scripting`) client ve kullanıcısı dolu ekran açılır, şifreyi siz yazarsınız. Canlı sistemde önce onay ister. Salt okunur ayarı ve kurallar SAP GUI'de geçerli değildir.
+- **Bağlantıyı dene:** Kasadaki şifreyle yalnızca bir kez giriş dener, kendiliğinden yinelemez. Canlı sistemde önce onay ister.
+- **Sistem bilgileri:** Bir sisteme ilk bağlanıldığında (şifre girilince, sistem eklenince, bağlantı denenince veya Claude / VS Code açılırken) Kokpit ürünü, ABAP ve SAPUI5 sürümünü, veritabanını, client rolünü ve yüklü dilleri SAP'den okur; yalnızca okuma yapar. Bilgiler sistem kartında görünür ve müşterinin `CLAUDE.md` dosyasında (`CLAUDE.md` içinde `@AGENTS.md` varsa `AGENTS.md` dosyasında) işaretli bir bölüme yazılır; o bölümün dışındaki metne dokunulmaz. **Yeniden oku** ile yenilenir. Canlı sistem yalnızca onayınızla okunur, SAP'nin reddettiği şifre kendiliğinden yeniden denenmez.
+- **Süreli yazma izni:** Yazma izni 1, 2, 4 veya 8 saat için açılabilir. Süre dolunca bağlantı kesilir ve yeniden salt okunur açılır. sap-adt ile bağlanan müşteride izin süresizdir; siz kapatana kadar açık kalır.
+- **Değişiklikler:** Claude'un SAP'de yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç). Kesin durum için SAP sürüm yönetimine bakın.
+- **Paylaş:** Ayarları kullanıcı adı ve şifre olmadan bir dosyaya yazar; ekip arkadaşınız **Sistem ekle → Dosyadan al** ile ekler. Bağlantılar salt okunur gelir. sap-adt'ye geçmiş müşteri paylaşılamaz.
+- **Public Cloud:** Port, destination ve paketler düzenlenir; sunucu yeniden başlatılır, token kaydı denetlenir.
+
 ## Canlı sistemler
 Adında canlı, prod, prd veya live geçen sisteme onaysız bağlanılmaz. Claude bağlanmak istediğinde ekrana bir Windows penceresi gelir; **Evet** denmezse veya 25 saniye yanıt verilmezse bağlantı açılmaz. Onay yalnızca o oturum içindir, saklanmaz. Kokpit de canlı sistemi kendiliğinden kontrol etmez; listeleme, indirme, bağlantı denemesi ve adres arama ayrıca onay ister.
 
+## Belgeler
+Müşteri klasöründeki doküman arşivi. Ellediğiniz nesnenin kodunu, hangi işte değiştiğini ve önceki hâlini SAP'ye bağlanmadan görürsünüz.
+
+![Belgeler sekmesi: paket, tip ve nesne ağacı ile renkli ABAP kodu](docs/goruntuler/belge.png)
+
+- **Düzen:** Nesneler ağaçta **Paket > Tip > Nesne** sırasıyla durur. Paket, iş dosyasındaki "Nesneler" tablosundan veya nesnenin arşiv sayfasından okunur; bulunamazsa nesne "Paketi bilinmeyenler" altında görünür. `docs\kod` altındaki iş dosyaları, notlar, `docs` altındaki diğer konular ve uygulama kartları bunların altındadır.
+- **Nesne sayfası:** Nesnenin geçtiği bütün işleri yeniden eskiye toplar. Sınıfın her metodu ayrı açılır, ABAP kodu renkli gösterilir. Arama kodun içine de bakar.
+- **Kendiliğinden kayıt:** sap-adt ile bağlanan müşteride Claude'un aktive ettiği her nesne `docs\nesne` altına kaydedilir (Kurallar'da kapatılabilir). Başka bir işte değişen nesnenin önceki hâli saklanır.
+- **SAP'den al:** Var olan nesneleri ada veya request numarasına göre arşive kaydeder. SAP'de bir şey değiştirmez, Node.js 22.19 gerektirir.
+- **Not ekle:** Notlar `docs\notlar` altında md dosyası olur. Kokpit diğer belgeleri değiştirmez.
+
 ## Fiori uygulamaları
 Müşteri sayfasındaki **Uygulamalar** sekmesi o müşterinin klasöründeki Fiori uygulamalarını gösterir.
+
+![Uygulamalar sekmesi: müşteri klasöründeki Fiori uygulamaları](docs/goruntuler/uygulama.png)
 
 - **Sistemden indir:** SAP'deki Z ve Y ile başlayan BSP uygulamalarını listeler. Seçilenler `<müşteri>\<uygulama>\webapp` altına iner; `package.json`, `ui5*.yaml` ve `.gitignore` eklenir. SAP'den yalnızca okunur. `test` ve `localService` klasörleri deploy sırasında dışarıda bırakıldıysa sistemden de gelmez.
 - **Klasörden ekle:** Bilgisayardaki uygulamayı müşteri klasörüne kopyalar. `node_modules`, `dist` ve şifre içerebilen `.env` kopyalanmaz.
@@ -30,7 +75,33 @@ VS Code ve Claude müşteri düzeyinde açılır; SAP bağlantısı ve kurallar 
 
 Var olan klasörün üzerine yazılmaz. Uygulama eklenince `AGENTS.md` (yoksa `CLAUDE.md`) içindeki uygulama tablosu yenilenir.
 
-## Ayarlar > Kullanım
+## Kurallar
+Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde açıklamasıyla listelenir. Her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır.
+
+![Kurallar sekmesi: request açıklaması kalıbı ve kural grupları](docs/goruntuler/kurallar.png)
+
+- **Request açıklaması kalıbı:** Sekmenin en üstünde girilir (varsayılan `<XX>:<GELİŞTİRİCİ>:<GG.AA.YYYY>:<AÇIKLAMA>`). Yeni request bu kalıpla açılır; adınızın kalıptaki yerinde geçmediği request'e yazılmaz.
+- **Nerede geçerli:** Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır.
+- **sap-adt'ye geç:** Müşteriyi vsp'den geçiren buton. Bir şey sorulmaz: adres, client, kullanıcı, paketler ve şifre bugünkü bağlantılardan, SID SAP'den okunan bilgiden gelir; sunucunun sertifikası alınıp `.sap-adt` klasöründe saklanır ve sonraki bağlantılarda yalnızca o kabul edilir. Sertifika yenilenirse sistem kartındaki **Sertifika > Değiştir > Sunucudan al** kullanılır. Geçiş için VPN'in açık olması ve [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
+
+## Ayarlar
+![Genel sekmesi: tema, dil, geliştirici adı ve proje klasörü](docs/goruntuler/genel.png)
+
+- **Tema:** Windows ile aynı, açık veya koyu.
+- **Dil:** Türkçe (TR) veya İngilizce (EN) seçilir. Seçim yapılana kadar Windows'un dili geçerlidir: Türkçeyse Türkçe, değilse İngilizce. Claude'a verilen kurallar, MCP sunucusunun mesajları ve belgeler Türkçe kalır.
+- **SAP geliştirici adı:** Request açıklamalarında aranır ve revizyon notlarına yazılır.
+
+Seçimler `_kokpit\ayarlar.json` dosyasında durur.
+
+### Proje klasörü
+**Ayarlar > Genel > Proje klasörü > Değiştir…** ile bütün müşterilerin durduğu klasör değiştirilir. Seçtiğiniz klasör, dolu da olsa, proje klasörünün kendisi olur; içinde alt klasör açılmaz. Seçilen yer taranır ve uygun seçenekler sunulur:
+- **Buradaki klasöre bağlan:** Eski klasörü kendiniz taşıdıysanız Kokpit onu bulur, eksik müşterileri söyler ve içindeki yolları yeni yere göre düzeltir.
+- **Şu anki müşterileri buraya taşı:** Önce VS Code pencerelerini ve Claude oturumlarını kapatın. Bir klasör açıksa veya yeni yerde aynı adlı bir müşteri varsa taşıma yapılmaz, her şey eski yerinde kalır. Eski klasör, siz Ayarlar'dan silene kadar durur.
+- **Burada sıfırdan başla / Bu klasörü proje klasörü yap:** Yeni kurulum yapar; klasörde duran klasörler müşteri olarak görünür, içlerine ve eski klasöre dokunulmaz.
+
+Claude Code eski sohbetleri klasör yoluna göre sakladığı için taşınan müşteride önceki sohbetler `--resume` listesinde görünmez ve araç izinleri bir kez yeniden sorulur.
+
+### Kullanım
 Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
 
 Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfasının üstünde küçük kart olarak görünür.
@@ -38,18 +109,6 @@ Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfa
 - **Müşteri payı:** haftalık hakkın yaklaşık yüzde kaçının hangi müşteriye gittiği. Aynı hesap başka bir bilgisayarda da kullanılıyorsa o kullanım da buradaki müşterilere dağılır.
 - **Tahmin ve uyarı:** hakkın bu hızla ne zaman biteceği; %75 ve %90'da Windows bildirimi. Müşteriye haftalık uyarı sınırı konabilir (kullanımı durdurmaz). Uyarılar Kokpit açıkken gelir.
 - **Aylar:** günlük toplamlar saklanır, her ay Excel'e aktarılabilir.
-
-## Müşteri sayfası
-- **Süreli yazma izni:** Yazma izni 1, 2, 4 veya 8 saat için açılabilir. Süre dolunca bağlantı kesilir ve yeniden salt okunur açılır. sap-adt ile bağlanan müşteride izin süresizdir; siz kapatana kadar açık kalır.
-- **Değişiklikler:** Claude'un SAP'de yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç). Kesin durum için SAP sürüm yönetimine bakın.
-- **Bağlantıyı dene:** Kasadaki şifreyle yalnızca bir kez giriş dener, kendiliğinden yinelemez. Canlı sistemde önce onay ister.
-- **Paylaş:** Ayarları kullanıcı adı ve şifre olmadan bir dosyaya yazar; ekip arkadaşınız **Sistem ekle → Dosyadan al** ile ekler. Bağlantılar salt okunur gelir. sap-adt'ye geçmiş müşteri paylaşılamaz.
-- **Public Cloud:** Port, destination ve paketler düzenlenir; sunucu yeniden başlatılır, token kaydı denetlenir.
-
-## Ayarlar > Genel ve Kurallar
-Claude'un SAP'de neyi yapıp yapamayacağı **Kurallar** sekmesinde açıklamasıyla listelenir; her kural tüm müşteriler veya tek bir müşteri için açılıp kapatılır. Request açıklamalarında aranan geliştirici adı ve Kokpit'in açık / koyu teması **Genel** sekmesindedir. Seçimler `_kokpit\ayarlar.json` dosyasında durur.
-
-Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır. Bir müşteri, sayfasındaki **sap-adt'ye geç** butonuyla vsp'den geçirilir. Geçiş için [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
 
 ## Güncelleme
 Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
@@ -73,7 +132,7 @@ Derleme `bin` klasörünü oluşturur; `bin`, `tools` ve `yedek` git'e girmez.
 - Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
 - Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
   Derler, test eder, imzalar ve GitHub'a yüklenecek 5 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
-
 - Testler: `cargo test --release --locked`. Her PR'da GitHub'da da çalışır (`.github/workflows/test.yml`).
+- Dil: Yeni bir metin eklenince İngilizcesi `crates/kokpit/sablon/en.json` dosyasına yazılır; `node betikler/dil-denetle.mjs` eksikleri listeler.
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) sağlar; kurulum sırasında kendi sayfasından indirilir.

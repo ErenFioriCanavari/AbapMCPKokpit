@@ -26,6 +26,9 @@ pub struct Store {
     /// Yeniden adlandırılan müşteriler: eski ad (küçük harf) -> yeni ad.
     #[serde(default)]
     pub adlar: BTreeMap<String, String>,
+    /// Proje klasörünün önceki yerleri; oradaki eski oturumlar da müşterisine sayılır.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kokler: Vec<PathBuf>,
     #[serde(default)]
     gunler: Vec<Day>,
 }
@@ -163,6 +166,16 @@ pub fn rename(dir: &Path, old: &str, new: &str) -> Result<(), String> {
     save(dir, &s)
 }
 
+/// Proje klasörü değişince eski yerini saklar.
+pub fn add_root(dir: &Path, old: &Path) -> Result<(), String> {
+    let mut s = load(dir)?;
+    if s.kokler.iter().any(|k| k == old) {
+        return Ok(());
+    }
+    s.kokler.push(old.to_path_buf());
+    save(dir, &s)
+}
+
 /// Bir ayın raporu: Türkçe Excel'in doğrudan açtığı, noktalı virgülle ayrılmış CSV.
 fn csv(s: &Store, month: &str) -> String {
     let mut map: BTreeMap<(&str, &str, &str), (u32, u64, f64, Vec<&str>)> = BTreeMap::new();
@@ -178,7 +191,7 @@ fn csv(s: &Store, month: &str) -> String {
         *total.entry(&d.arac).or_default() += d.agirlik;
     }
     let cell = |t: &str| format!("\"{}\"", t.replace('"', "\"\""));
-    let mut out = String::from("\u{feff}Ay;Araç;Müşteri / klasör;Model;Kullanılan gün;Yanıt;Token;Aracın aylık kullanımındaki payı (%)\r\n");
+    let mut out = format!("\u{feff}{}\r\n", crate::dil::tr("Ay;Araç;Müşteri / klasör;Model;Kullanılan gün;Yanıt;Token;Aracın aylık kullanımındaki payı (%)"));
     for ((arac, yer, model), (istek, token, w, days)) in map {
         let share = format!("{:.1}", w / total[arac].max(f64::MIN_POSITIVE) * 100.0).replace('.', ",");
         out += &format!("{month};{};{};{};{};{istek};{token};{share}\r\n", cell(arac), cell(yer), cell(model), days.len());

@@ -28,6 +28,21 @@ pub fn is_live_system(customer: &str, server: &str) -> bool {
     is_live(server) || customer.to_lowercase().contains("canl")
 }
 
+/// Seçilen dil ("tr" | "en"); seçilmemişse Windows'un görüntü dili: Türkçeyse Türkçe, değilse İngilizce.
+pub fn language(chosen: Option<&str>) -> &'static str {
+    match chosen {
+        Some("tr") => "tr",
+        Some("en") => "en",
+        // SAFETY: parametresiz, yan etkisiz bir Windows çağrısı.
+        _ => default_language(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() }),
+    }
+}
+
+/// Dil kodunun alt 10 biti ana dildir; 0x1F Türkçe.
+fn default_language(langid: u16) -> &'static str {
+    if langid & 0x3FF == 0x1F { "tr" } else { "en" }
+}
+
 pub struct Credential {
     pub user: String,
     pub password: String,
@@ -141,6 +156,13 @@ pub fn list(filter: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dil() {
+        assert_eq!((language(Some("tr")), language(Some("en"))), ("tr", "en"));
+        assert_eq!([0x041F, 0x0409, 0x0407].map(default_language), ["tr", "en", "en"]);
+        assert_eq!(language(Some("de")), language(None));
+    }
 
     #[test]
     fn canli_sistem_addan_taninir() {

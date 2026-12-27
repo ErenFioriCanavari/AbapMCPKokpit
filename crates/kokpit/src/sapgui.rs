@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct GuiSystem {
+    /// SAP Logon'daki kaydın değişmeyen kimliği (uuid).
+    pub kimlik: String,
     pub ad: String,
     pub sid: String,
     pub host: String,
@@ -81,6 +83,7 @@ pub fn parse(xml: &str) -> Vec<GuiSystem> {
                 services.push((
                     attr(&e, "uuid"),
                     GuiSystem {
+                        kimlik: attr(&e, "uuid"),
                         rol: role(&ad, &sid).into(),
                         ad,
                         sid,

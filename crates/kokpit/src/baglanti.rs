@@ -59,15 +59,9 @@ pub fn test(s: &System) -> Result<Outcome, String> {
     // Yönlendirme izlenmez, yineleme yoktur. Şifre komut satırında görünmesin diye ayarlar girişten okunur.
     cmd.args(["-q", "-sS", "--basic", "--proto", "=https,http", "--ssl-revoke-best-effort", "--connect-timeout", "10", "--max-time", "30"])
         .args(["-o", "NUL", "-w", "%{http_code}", "-K", "-"]);
-    if s.insecure {
-        cmd.arg("-k");
-    }
-    if !s.ca_file.is_empty() {
-        cmd.args(["--cacert", &s.ca_file]);
-    }
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW)
         .spawn().map_err(|e| format!("Deneme başlatılamadı: {e}"))?;
-    let config = format!("url = {}\nuser = {}\n", quote(&url), quote(&format!("{user}:{}", cred.password)));
+    let config = format!("url = {}\nuser = {}\n", quote(&url), quote(&format!("{user}:{}", cred.password))) + &crate::uygulama::tls_config(s.insecure, &s.ca_file, &s.ca_pin)?;
     let sent = child.stdin.take().ok_or("Deneme başlatılamadı.")?.write_all(config.as_bytes());
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     sent.map_err(|e| format!("Deneme başlatılamadı: {e}"))?;

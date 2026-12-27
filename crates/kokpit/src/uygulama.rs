@@ -243,7 +243,11 @@ pub struct Conn {
     password: String,
     insecure: bool,
     ca_file: String,
+    ca_pin: String,
 }
+
+/// Girişin reddedildiğini belirten hata; kendiliğinden yeniden denenmez.
+pub const LOGIN_REJECTED: &str = "SAP kullanıcı veya şifreyi kabul etmedi. Hesap kilitlenmesin diye yeniden denenmedi.";
 
 /// Sistemin kasadaki şifresiyle bağlantı bilgisi.
 pub fn connect(s: &System) -> Result<Conn, String> {
@@ -253,7 +257,7 @@ pub fn connect(s: &System) -> Result<Conn, String> {
     if !s.user.is_empty() && !c.user.eq_ignore_ascii_case(&s.user) {
         return Err(format!("{}: kasadaki kullanıcı ({}) bağlantıdakiyle ({}) aynı değil. Şifreyi yeniden girin.", s.name, c.user, s.user));
     }
-    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone() })
+    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone(), ca_pin: s.ca_pin.clone() })
 }
 
 fn encode(s: &str) -> String {
@@ -268,7 +272,29 @@ fn quoted(v: &str) -> Result<String, String> {
     Ok(format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
+/// curl'ün sertifika ayarları. Sabitlenen sunucuda curl yalnızca o anahtarı kabul eder; zincir ve ad ayrıca
+/// aranmaz, çünkü kurumun kendi imzaladığı sertifikada ikisi de tutmayabilir (ör. IP adresiyle bağlanınca).
+pub fn tls_config(insecure: bool, ca_file: &str, ca_pin: &str) -> Result<String, String> {
+    if !ca_pin.is_empty() {
+        Ok(format!("insecure\npinnedpubkey = {}\n", quoted(&format!("sha256//{ca_pin}"))?))
+    } else if insecure {
+        Ok("insecure\n".into())
+    } else if !ca_file.is_empty() {
+        Ok(format!("cacert = {}\n", quoted(ca_file)?))
+    } else {
+        Ok(String::new())
+    }
+}
+
 impl Conn {
+    /// sap-adt paketine standart girişten verilen bağlantı bilgisi. Şifre içerir: günlüğe veya dosyaya yazılmaz.
+    pub fn request(&self) -> serde_json::Value {
+        serde_json::json!({
+            "url": self.url, "client": self.client, "kullanici": self.user, "sifre": self.password,
+            "sertifika": self.ca_file, "sertifikaAtla": self.insecure,
+        })
+    }
+
     /// Yolları `out` klasörüne 0, 1, 2... adlarıyla indirir; HTTP kodlarını döndürür.
     /// Şifre komut satırına değil, curl'ün standart girişine yazılır. Yönlendirme izlenmez: şifre başka sunucuya gitmesin.
     fn get(&self, paths: &[String], out: &Path) -> Result<Vec<u16>, String> {
@@ -276,11 +302,7 @@ impl Conn {
         cfg += "basic\nsilent\nshow-error\nproto = \"=http,https\"\nnoproxy = \"*\"\ncookie = \"\"\nssl-revoke-best-effort\n";
         cfg += "connect-timeout = 10\nmax-time = 300\nmax-filesize = 104857600\nparallel\nparallel-max = 6\nwrite-out = \"%{urlnum} %{http_code}\\n\"\n";
         cfg += "header = \"Accept-Language: tr\"\n";
-        if self.insecure {
-            cfg += "insecure\n";
-        } else if !self.ca_file.is_empty() {
-            cfg += &format!("cacert = {}\n", quoted(&self.ca_file)?);
-        }
+        cfg += &tls_config(self.insecure, &self.ca_file, &self.ca_pin)?;
         for (i, p) in paths.iter().enumerate() {
             let sep = if p.contains('?') { '&' } else { '?' };
             let client = if self.client.is_empty() { String::new() } else { format!("{sep}sap-client={}", encode(&self.client)) };
@@ -308,13 +330,71 @@ impl Conn {
         if !ok || codes.contains(&0) {
             let e = String::from_utf8_lossy(&r.stderr);
             let e = e.lines().next().unwrap_or("").trim_start_matches("curl: ").to_string();
-            let hint = if e.contains("(60)") || e.contains("(35)") || e.contains("(77)") { "Sertifika doğrulanamadı." } else { "SAP'ye ulaşılamadı. VPN açık mı?" };
+            let hint = if e.contains("(60)") || e.contains("(35)") || e.contains("(77)") || e.contains("(90)") { "Sertifika doğrulanamadı." } else { "SAP'ye ulaşılamadı. VPN açık mı?" };
             return Err(format!("{hint} {e}").trim().to_string());
         }
         if codes.contains(&401) {
             return Err("SAP kullanıcı veya şifreyi kabul etmedi (401). Hesap kilitlenmesin diye yeniden denenmedi.".into());
         }
         Ok(codes)
+    }
+
+    /// Tek girişle sırayla okur: ilk istek girişi doğrular ve oturumu açar, reddedilirse ötekiler gönderilmez.
+    /// `(yol, sorgu)`: sorgu verilirse salt okunur SQL önizlemesi olarak gönderilir. Yanıt: (HTTP kodu, metin).
+    pub fn read_all(&self, items: &[(&str, Option<&str>)], out: &Path) -> Result<Vec<(u16, String)>, String> {
+        let block = |path: &str, extra: &str| -> Result<String, String> {
+            let sep = if path.contains('?') { '&' } else { '?' };
+            let client = if self.client.is_empty() { String::new() } else { format!("{sep}sap-client={}", encode(&self.client)) };
+            let mut c = format!("url = {}\nuser = {}\n", quoted(&format!("{}{path}{client}", self.url))?, quoted(&format!("{}:{}", self.user, self.password))?);
+            c += "basic\nsilent\nshow-error\ngloboff\nproto = \"=http,https\"\nnoproxy = \"*\"\nssl-revoke-best-effort\nconnect-timeout = 10\nmax-time = 45\nmax-filesize = 8388608\n";
+            c += &tls_config(self.insecure, &self.ca_file, &self.ca_pin)?;
+            Ok(c + extra)
+        };
+        let run = |cfg: String| -> Result<String, String> {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let mut child = Command::new(Path::new(&root).join("System32").join("curl.exe")).args(["-q", "-K", "-"]).current_dir(out)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW)
+                .spawn().map_err(|e| format!("curl başlatılamadı: {e}"))?;
+            let sent = child.stdin.take().map(|mut i| i.write_all(cfg.as_bytes()));
+            let r = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !matches!(sent, Some(Ok(()))) {
+                return Err("curl başlatılamadı.".into());
+            }
+            let o = String::from_utf8_lossy(&r.stdout).to_string();
+            if o.is_empty() || o.contains("KOD 000") && !o.contains("KOD 2") {
+                let e = String::from_utf8_lossy(&r.stderr);
+                let cert = ["(60)", "(35)", "(77)"].iter().any(|c| e.contains(c));
+                return Err(if cert { "Güvenli bağlantı kurulamadı (sertifika veya port sorunu).".into() } else { "Sunucuya ulaşılamadı. VPN bağlantısını ve adresi kontrol edin.".into() });
+            }
+            Ok(o)
+        };
+        let first = run(block("/sap/bc/adt/core/discovery", "header = \"X-CSRF-Token: Fetch\"\ndump-header = \"-\"\noutput = \"NUL\"\nwrite-out = \"KOD %{http_code}\\n\"\n")?)?;
+        match first.lines().find_map(|l| l.strip_prefix("KOD ")).unwrap_or("") {
+            "200" => {}
+            "401" => return Err(LOGIN_REJECTED.into()),
+            c => return Err(format!("SAP beklenen yanıtı vermedi (HTTP {c}).")),
+        }
+        let header = |n: &str| first.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.trim().to_string()).collect::<Vec<_>>();
+        let cookies = header("set-cookie").iter().filter_map(|c| c.split(';').next().map(String::from)).collect::<Vec<_>>().join("; ");
+        let token = header("x-csrf-token").pop().unwrap_or_default();
+        let mut cfg = vec![];
+        for (i, (path, sql)) in items.iter().enumerate() {
+            let mut x = format!("output = \"{i}\"\nwrite-out = \"{i} KOD %{{http_code}}\\n\"\n");
+            if !cookies.is_empty() {
+                x += &format!("cookie = {}\n", quoted(&cookies)?);
+            }
+            if let Some(q) = sql {
+                x += &format!("header = {}\nheader = \"Content-Type: text/plain; charset=utf-8\"\nheader = \"Accept: application/vnd.sap.adt.datapreview.table.v1+xml\"\ndata-raw = {}\n", quoted(&format!("X-CSRF-Token: {token}"))?, quoted(q)?);
+            }
+            cfg.push(block(path, &x)?);
+        }
+        let codes = run(cfg.join("next\n"))?;
+        Ok((0..items.len()).map(|i| {
+            let code = codes.lines().find_map(|l| l.strip_prefix(&format!("{i} KOD "))?.trim().parse().ok()).unwrap_or(0);
+            let body = fs::read(out.join(i.to_string())).unwrap_or_default();
+            let _ = fs::remove_file(out.join(i.to_string()));
+            (code, String::from_utf8_lossy(&body).trim_start_matches('\u{feff}').to_string())
+        }).collect())
     }
 
     fn get_text(&self, path: &str, tmp: &Path) -> Result<(u16, String), String> {
@@ -606,6 +686,24 @@ fn write_table(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Elle: gerçek bir sistemin yanıt biçimlerini gösterir (KOKPIT_URL, KOKPIT_CLIENT, KOKPIT_KASA).
+    #[test]
+    #[ignore]
+    fn gercek_sistem_yanitlari() {
+        let v = |n: &str| std::env::var(n).unwrap();
+        let mut s = crate::musteri::tests::baglanti(&v("KOKPIT_URL"), &v("KOKPIT_CLIENT"), &v("KOKPIT_KASA"));
+        s.insecure = true;
+        let d = crate::dosya::tests::Gecici::new("yanit");
+        let sql = "/sap/bc/adt/datapreview/freestyle?rowNumber=20";
+        let items = [("/sap/bc/adt/core/http/systeminformation", None), ("/sap/bc/adt/system/information", None), ("/sap/bc/adt/system/components", None),
+            ("/sap/public/bc/ui5_ui5/bootstrap_info.json", None), ("/sap/public/bc/ui5_ui5/resources/sap-ui-version.json", None),
+            ("/sap/public/bc/ui5_ui5/1/resources/sap-ui-version.json", None),
+            (sql, Some("SELECT mandt, mtext, cccategory, cccoractiv, ccnocliind FROM t000")), (sql, Some("SELECT spras FROM t002c WHERE lainst = 'X'"))];
+        for (i, (c, b)) in connect(&s).unwrap().read_all(&items, &d.0).unwrap().into_iter().enumerate() {
+            println!("=== {} {c} ({} bayt)\n{}", items[i].0, b.len(), b.chars().take(9000).collect::<String>());
+        }
+    }
     use crate::dosya::tests::Gecici;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
@@ -643,7 +741,7 @@ mod tests {
                 });
             }
         });
-        (Conn { url, client: "200".into(), user: "ALI".into(), password: "p\"w\\ş".into(), insecure: false, ca_file: String::new() }, log)
+        (Conn { url, client: "200".into(), user: "ALI".into(), password: "p\"w\\ş".into(), insecure: false, ca_file: String::new(), ca_pin: String::new() }, log)
     }
 
     const ARAMA: &str = "/sap/bc/adt/repository/informationsystem/search";

@@ -122,13 +122,12 @@ fn parse_time(s: &str) -> Option<i64> {
 /// Yeniden adlandırılan müşteriler: eski ad (küçük harf) -> yeni ad.
 pub type Names = BTreeMap<String, String>;
 
-/// Çalışma klasörünü müşteri adına çevirir.
-fn place(mcp_dir: &Path, names: &Names, cwd: &str) -> String {
+/// Çalışma klasörünü müşteri adına çevirir. `roots`: proje klasörü ve varsa önceki yerleri.
+fn place(roots: &[PathBuf], names: &Names, cwd: &str) -> String {
     let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    let (root, full) = (norm(&mcp_dir.to_string_lossy()), norm(cwd));
-    if root.is_empty() || !(full == root || full.starts_with(&format!("{root}\\"))) {
-        return "Diğer klasörler".into();
-    }
+    let full = norm(cwd);
+    let hit = roots.iter().map(|r| norm(&r.to_string_lossy())).find(|r| !r.is_empty() && (full == *r || full.starts_with(&format!("{r}\\"))));
+    let (Some(root), Some(mcp_dir)) = (hit, roots.first()) else { return "Diğer klasörler".into() };
     match full[root.len()..].trim_start_matches('\\').split('\\').next().unwrap_or("") {
         "" => "MCP klasörü".into(),
         "_kokpit" => "SAP Kokpit".into(),
@@ -329,7 +328,7 @@ fn claude_limits(tool: &mut Tool, config: &Path) {
     tool.limit_zamani_ms = Some(at);
 }
 
-fn claude(mcp_dir: &Path, names: &Names, dir: &Path, config: &Path) -> Tool {
+fn claude(roots: &[PathBuf], names: &Names, dir: &Path, config: &Path) -> Tool {
     let mut tool = Tool { ad: "Claude", ..Default::default() };
     claude_limits(&mut tool, config);
     let mut files = vec![];
@@ -349,7 +348,7 @@ fn claude(mcp_dir: &Path, names: &Names, dir: &Path, config: &Path) -> Tool {
             let (m, u) = (&v["message"], &v["message"]["usage"]);
             let (Some(id), Some(ms), true) = (m["id"].as_str(), v["timestamp"].as_str().and_then(parse_time), v["type"] == "assistant") else { return };
             let cwd = v["cwd"].as_str().unwrap_or("");
-            let yer = places.entry(cwd.to_string()).or_insert_with(|| place(mcp_dir, names, cwd)).clone();
+            let yer = places.entry(cwd.to_string()).or_insert_with(|| place(roots, names, cwd)).clone();
             for c in m["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "tool_use") {
                 let Some((server, name)) = c["name"].as_str().and_then(|n| n.strip_prefix("mcp__")).and_then(|n| n.split_once("__")) else { continue };
                 let call = c["id"].as_str().unwrap_or("").to_string();
@@ -388,7 +387,7 @@ fn claude(mcp_dir: &Path, names: &Names, dir: &Path, config: &Path) -> Tool {
     tool
 }
 
-fn codex(mcp_dir: &Path, names: &Names, dir: &Path) -> Tool {
+fn codex(roots: &[PathBuf], names: &Names, dir: &Path) -> Tool {
     let mut tool = Tool { ad: "Codex", ..Default::default() };
     let mut files = vec![];
     logs(&dir.join("sessions"), &mut files);
@@ -397,12 +396,12 @@ fn codex(mcp_dir: &Path, names: &Names, dir: &Path) -> Tool {
     let mut last: Option<(i64, Value)> = None;
     for f in files {
         let oturum = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        let (mut yer, mut model, mut total) = (place(mcp_dir, names, ""), "?".to_string(), 0);
+        let (mut yer, mut model, mut total) = (place(roots, names, ""), "?".to_string(), 0);
         each_line(&f, &["\"token_count\"", "\"turn_context\"", "\"session_meta\""], |v| {
             let p = &v["payload"];
             if v["type"] == "session_meta" || v["type"] == "turn_context" {
                 if let Some(c) = p["cwd"].as_str() {
-                    yer = place(mcp_dir, names, c);
+                    yer = place(roots, names, c);
                 }
                 if let Some(m) = p["model"].as_str() {
                     model = m.into();
@@ -448,13 +447,13 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
 }
 
-pub fn read(mcp_dir: &Path, names: &Names) -> Vec<Tool> {
+pub fn read(roots: &[PathBuf], names: &Names) -> Vec<Tool> {
     // İki program da klasörünü ortam değişkeniyle değiştirmeye izin verir.
     let custom = std::env::var("CLAUDE_CONFIG_DIR").ok().map(PathBuf::from);
     let config = custom.clone().unwrap_or_else(home).join(".claude.json");
     let claude_dir = custom.unwrap_or_else(|| home().join(".claude"));
     let codex_dir = std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex"));
-    vec![claude(mcp_dir, names, &claude_dir, &config), codex(mcp_dir, names, &codex_dir)]
+    vec![claude(roots, names, &claude_dir, &config), codex(roots, names, &codex_dir)]
 }
 
 fn claude_exe() -> Option<PathBuf> {
@@ -547,7 +546,7 @@ mod tests {
             {"kind":"weekly_scoped","group":"weekly","percent":3,"scope":{"model":{"display_name":"Opus"}}}],
             "seven_day_breakdown":{"rows":[{"display_name":"Chats","percent_of_limit":48},{"display_name":"Cowork","percent_of_limit":0}]}}}}"#.into()]);
         let yok = Names::new();
-        let t = claude(&mcp, &yok, &d.0.join("c"), &d.0.join(".claude.json"));
+        let t = claude(std::slice::from_ref(&mcp), &yok, &d.0.join("c"), &d.0.join(".claude.json"));
         let yerler: Vec<_> = t.satirlar.iter().map(|r| (r.yer.as_str(), r.istek, r.token)).collect();
         assert_eq!(yerler, [("Diğer klasörler", 1, 134), ("MCP klasörü", 1, 134), ("Ornek", 1, 134), ("SAP Kokpit", 1, 134)]);
         assert_eq!(t.satirlar[0].agirlik, 4.0 * (10.0 + 20.0 + 5.0 + 40.0)); // tanınmayan model: Opus oranı
@@ -563,8 +562,17 @@ mod tests {
         // Başka hesaba geçilmişse eski limitler gösterilmez.
         let s = fs::read_to_string(d.0.join(".claude.json")).unwrap().replacen("\"accountUuid\":\"a\"", "\"accountUuid\":\"b\"", 1);
         fs::write(d.0.join(".claude.json"), s).unwrap();
-        assert!(claude(&mcp, &yok, &d.0.join("yok"), &d.0.join(".claude.json")).limitler.is_empty());
-        assert!(!claude(&mcp, &yok, &d.0.join("yok"), &d.0.join("yok")).var);
+        assert!(claude(std::slice::from_ref(&mcp), &yok, &d.0.join("yok"), &d.0.join(".claude.json")).limitler.is_empty());
+        assert!(!claude(std::slice::from_ref(&mcp), &yok, &d.0.join("yok"), &d.0.join("yok")).var);
+    }
+
+    #[test]
+    fn tasinan_klasordeki_eski_oturumlar_musterisine_sayilir() {
+        let kokler = [PathBuf::from(r"D:\Yeni"), PathBuf::from(r"C:\MCP")];
+        let adlar = Names::from([("eski".into(), "Yeni-Ad".into())]);
+        let p = |cwd| place(&kokler, &adlar, cwd);
+        assert_eq!((p(r"D:\Yeni\a"), p(r"c:\mcp\Eski\app"), p(r"C:\MCP")), ("a".into(), "Yeni-Ad".into(), "MCP klasörü".into()));
+        assert_eq!((p(r"C:\MCP2\a"), place(&[PathBuf::new()], &adlar, r"C:\x")), ("Diğer klasörler".into(), "Diğer klasörler".into()));
     }
 
     #[test]
@@ -580,7 +588,7 @@ mod tests {
             sayim(10, 110, 5.0), sayim(11, 110, 6.0), sayim(12, 220, 7.5),
             r#"{"timestamp":"2026-12-25T07:11:13Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#.into(),
         ]);
-        let t = codex(&d.0, &Names::new(), &d.0.join("x"));
+        let t = codex(std::slice::from_ref(&d.0), &Names::new(), &d.0.join("x"));
         assert_eq!((t.oturumlar.len(), t.oturumlar[0].id.as_str(), t.oturumlar[0].istek), (1, "rollout-1", 2));
         assert_eq!((t.satirlar.len(), t.satirlar[0].istek, t.satirlar[0].token), (1, 2, 220));
         assert_eq!((t.satirlar[0].yer.as_str(), t.satirlar[0].model.as_str(), t.satirlar[0].agirlik), ("Ornek", "g1", 2.0 * 126.0));
@@ -588,7 +596,7 @@ mod tests {
             Limit { ad: "Oturum (5 saat)".into(), yuzde: 7.5, sifirlanma_ms: Some(1_000_000), sure_ms: Some(5 * HOUR_MS) },
             Limit { ad: "Haftalık".into(), yuzde: 40.0, sifirlanma_ms: Some(2_000_000), sure_ms: Some(168 * HOUR_MS) }]);
         assert_eq!(t.plan, "Plus");
-        assert!(!codex(&d.0, &Names::new(), &d.0.join("yok")).var);
+        assert!(!codex(std::slice::from_ref(&d.0), &Names::new(), &d.0.join("yok")).var);
     }
 
     #[test]
@@ -631,7 +639,7 @@ mod tests {
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"GIZLI"}]}}"#.into(),
         ]);
         let names = Names::from([("eski".to_string(), "Yeni".to_string())]);
-        let t = claude(&d.0, &names, &d.0.join("c"), &d.0.join("yok"));
+        let t = claude(std::slice::from_ref(&d.0), &names, &d.0.join("c"), &d.0.join("yok"));
         assert_eq!(t.cagrilar, [Calls { yer: "Yeni".into(), sunucu: "SAP-Dev".into(), saat_ms: 1_798_182_000_000, adet: 2 }]);
         assert_eq!(t.degisiklikler.iter().map(|c| (c.nesne.as_str(), c.hata)).collect::<Vec<_>>(), [("PROG ZX", false), ("PROG ZX", true)]);
         assert_eq!((t.oturumlar.len(), t.oturumlar[0].istek, t.oturumlar[0].yer.as_str()), (1, 3, "Yeni"));
@@ -645,7 +653,7 @@ mod tests {
         let yenile = Instant::now();
         println!("tazele: {:?} {:?}", refresh_claude(), yenile.elapsed());
         let t = Instant::now();
-        for a in read(&PathBuf::from(std::env::var("SAP_KOKPIT_MCP").unwrap()), &Names::new()) {
+        for a in read(&[PathBuf::from(std::env::var("SAP_KOKPIT_MCP").unwrap())], &Names::new()) {
             let mut yer: HashMap<&str, (u32, u64)> = HashMap::new();
             for r in &a.satirlar {
                 let y = yer.entry(&r.yer).or_default();

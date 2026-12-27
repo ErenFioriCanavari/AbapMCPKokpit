@@ -262,11 +262,11 @@ fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) ->
 }
 
 /// Var olan CLAUDE.md'de "## Sistem" bölümünün sonuna satır ekler; bölüm yoksa dosyanın sonuna.
-fn insert_rule(md: &str, line: &str) -> String {
+pub fn insert_rule(md: &str, line: &str) -> String {
     let mut lines: Vec<&str> = md.lines().collect();
     let start = lines.iter().position(|l| l.trim() == "## Sistem");
     let mut at = match start {
-        Some(s) => lines.iter().skip(s + 1).position(|l| l.starts_with("## ")).map_or(lines.len(), |n| s + 1 + n),
+        Some(s) => lines.iter().skip(s + 1).position(|l| l.starts_with("## ") || l.starts_with(crate::bilgi::START_KEY)).map_or(lines.len(), |n| s + 1 + n),
         None => lines.len(),
     };
     while at > 0 && lines[at - 1].trim().is_empty() {

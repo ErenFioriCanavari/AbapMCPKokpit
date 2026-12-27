@@ -136,7 +136,7 @@
       "id": "TR_OWNER",
       "category": "Transport",
       "title": "Request sizin adınıza olmalı",
-      "description": "Request açıklamasında :<geliştirici adı>: bulunur",
+      "description": "Request açıklaması yukarıdaki request kalıbına uyar; geliştirici adınızın kalıptaki yerinde geçmediği request'e yazılmaz",
       "effect": "block",
       "critical": false
     },
@@ -355,6 +355,14 @@
       "description": "Audit log yazılamıyorsa SAP’ye yazılmaz",
       "effect": "block",
       "critical": true
+    },
+    {
+      "id": "OBJECT_ARCHIVE",
+      "category": "Kayıt",
+      "title": "Değişen nesne arşivlenir",
+      "description": "Aktive edilen nesnenin kodu müşterinin docs\\nesne klasörüne kaydedilir; eski hâli geçmişte saklanır",
+      "effect": "record",
+      "critical": false
     }
   ]
 }

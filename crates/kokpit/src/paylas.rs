@@ -55,7 +55,8 @@ pub fn export(mcp_dir: &Path, id: &str) -> Result<String, String> {
     systems.sort_by_key(|s| s.rol != "Dev");
     let v = Shared {
         tur: KIND.into(), ad: c.id, renk: c.color, sistemler: systems,
-        kurallar: dosya::read_text(&mcp_dir.join(id).join("CLAUDE.md")).unwrap_or_default(),
+        // Sistemden okunan bölüm karşı tarafta ilk bağlantıda yeniden yazılır.
+        kurallar: crate::bilgi::without_block(&dosya::read_text(&mcp_dir.join(id).join("CLAUDE.md")).unwrap_or_default()),
     };
     serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
 }

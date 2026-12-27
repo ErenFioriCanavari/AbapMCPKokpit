@@ -377,7 +377,8 @@ pub fn update_customer(
     let (old_target, new_target) = (kasa::target(id, ""), kasa::target(&new_id, ""));
     if renamed {
         let (from, to) = (dir.display().to_string(), new_dir.display().to_string());
-        for f in [".mcp.json", ".claude/settings.local.json"] {
+        // config.json'da saklanan sertifikanın yolu vardır.
+        for f in [".mcp.json", ".claude/settings.local.json", ".sap-adt/config.json"] {
             if !dir.join(f).exists() {
                 continue;
             }
@@ -648,7 +649,7 @@ mod tests {
         // Bayraklı bağlantıda kullanıcı kasadan gelir; burada --user ile verilir.
         let m = oku(&d, "Ornek/.mcp.json").replacen("\"--read-only\"", "\"--read-only\", \"--user\", \"KUL\"", 1);
         fs::write(d.0.join("Ornek/.mcp.json"), m).unwrap();
-        adt::migrate(&d.0, &k, "Ornek", &adt::Migration { sid: "ABC".into(), sertifikalar: Default::default() }).unwrap();
+        adt::migrate_with(&d.0, &k, "Ornek", &adt::Migration { sid: "ABC".into() }, |_| Ok(Some(adt::tests::sert()))).unwrap();
         ayar::set_rule(&k, Some("Ornek"), &ayar::read(&k).katalog["rules"][0]["id"].as_str().unwrap().to_string(), false).unwrap();
         son::record(&k, "Ornek", 7).unwrap();
 
@@ -660,8 +661,13 @@ mod tests {
         delete_system(&d.0, &k, "Ornek", "SAP-Test", |_| Ok(())).unwrap();
         assert!(musteri::set_read_only(&d.0, &k, "Ornek", "SAP-Dev", false, Some(2)).is_err());
 
+        let pem = d.0.join("Ornek/.sap-adt/x.pem");
+        fs::write(&pem, "-----BEGIN CERTIFICATE-----").unwrap();
+        adt::set_ca(&d.0, &k, "Ornek", "SAP-Dev", &pem.to_string_lossy()).unwrap();
+
         update_customer(&d.0, &k, "Ornek", &EditCustomer { ad: "Yeni".into() }, &[], yok).unwrap();
         let c = musteri::find(&d.0, "Yeni").unwrap();
+        assert!(Path::new(&c.systems[0].ca_file).is_file(), "{}", c.systems[0].ca_file);
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         assert_eq!((c.systems.len(), c.systems[0].url.as_str(), c.systems[0].client.as_str()), (1, "https://10.0.0.9:44300", "200"));
         let m = oku(&d, "Yeni/.mcp.json");
