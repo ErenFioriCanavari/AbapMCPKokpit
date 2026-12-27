@@ -1,0 +1,12 @@
+[
+  { "dosya": "temel.md", "baslik": "Temel kurallar", "ne_zaman": "**Her iş**, ilk okunan", "kategoriler": [] },
+  { "dosya": "baglanti.md", "baslik": "SAP bağlantısı", "ne_zaman": "SAP'ye bağlanan her iş", "kategoriler": ["Bağlantı"] },
+  { "dosya": "yazma.md", "baslik": "SAP'ye yazma", "ne_zaman": "Nesne oluşturma, değiştirme, aktivasyon, silme", "kategoriler": ["Yazma"] },
+  { "dosya": "request.md", "baslik": "Request (transport)", "ne_zaman": "Nesne oluşturma, değiştirme, silme; request sorusu", "kategoriler": ["Transport"] },
+  { "dosya": "kod.md", "baslik": "ABAP kodu", "ne_zaman": "ABAP kodu yazma, değiştirme, inceleme", "kategoriler": ["Kod"] },
+  { "dosya": "isimlendirme.md", "baslik": "İsimlendirme ve revizyon notu", "ne_zaman": "Yeni nesne; var olan nesnede değişiklik", "kategoriler": ["İsimlendirme ve belge"] },
+  { "dosya": "test.md", "baslik": "Kontrol ve test", "ne_zaman": "Kod yazıldıktan sonra, aktivasyondan önce", "kategoriler": ["Test"] },
+  { "dosya": "veri-okuma.md", "baslik": "Tablo verisi okuma", "ne_zaman": "Tablodan veri okuma, SQL, dump inceleme", "kategoriler": ["Veri okuma"] },
+  { "dosya": "debug.md", "baslik": "Debug", "ne_zaman": "Debug, breakpoint", "kategoriler": ["Debug"] },
+  { "dosya": "arsiv.md", "baslik": "Arşiv ve belgeler", "ne_zaman": "Arşivleme, kaydetme, belge veya not yazma; nesne değişen işin sonu", "kategoriler": ["Kayıt"] }
+]

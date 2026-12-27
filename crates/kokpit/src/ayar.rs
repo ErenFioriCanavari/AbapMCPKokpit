@@ -38,6 +38,17 @@ pub struct Settings {
     pub hata: Option<String>,
 }
 
+impl Settings {
+    /// Müşteride kapalı olan kurallar.
+    pub fn off_for(&self, customer: &str) -> Vec<String> {
+        let own = &self.customers[customer];
+        let on = ids(&own["rulesOn"]);
+        let mut l: Vec<String> = self.rules_off.iter().filter(|r| !on.contains(r)).cloned().collect();
+        l.extend(ids(&own["rulesOff"]));
+        l
+    }
+}
+
 fn path(kokpit_dir: &Path) -> PathBuf {
     kokpit_dir.join("ayarlar.json")
 }

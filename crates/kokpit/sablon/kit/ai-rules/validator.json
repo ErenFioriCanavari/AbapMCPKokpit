@@ -1,0 +1,121 @@
+{
+  "lineLength": {
+    "max": 72,
+    "platforms": [
+      "gui"
+    ],
+    "objectTypes": [
+      "PROG",
+      "CLAS",
+      "FUGR"
+    ]
+  },
+  "protectedSystem": "(^|[_\\-.])(test|tst|qa\\d?|qas|q\\d{2}|prd|prod|p\\d{2}|[a-z]\\d[qp])$",
+  "blockClientCategories": [
+    "P"
+  ],
+  "namespace": "^[ZY]",
+  "generatedClasses": "^ZCL_.*_(MPC|DPC)$",
+  "packages": {
+    "allow": [],
+    "allowTmpInPlan": true
+  },
+  "descriptionMax": 60,
+  "scan": {
+    "unit": "statement",
+    "ignoreCase": true,
+    "stripComments": true,
+    "maskLiterals": true,
+    "expandChains": true
+  },
+  "forbidden": [
+    {
+      "id": "OCCURS",
+      "re": "\\bOCCURS\\b",
+      "level": "error"
+    },
+    {
+      "id": "MOVE_TO",
+      "re": "^MOVE\\s+.+\\s+TO\\b",
+      "level": "error"
+    },
+    {
+      "id": "COMPUTE",
+      "re": "^COMPUTE\\b",
+      "level": "error"
+    },
+    {
+      "id": "DESCRIBE_LINES",
+      "re": "DESCRIBE\\s+TABLE\\s+\\S+\\s+LINES",
+      "level": "error"
+    },
+    {
+      "id": "BREAK",
+      "re": "^BREAK(-POINT\\b|\\s+\\w+)",
+      "level": "error"
+    },
+    {
+      "id": "CLIENT",
+      "re": "CLIENT\\s+SPECIFIED|USING\\s+CLIENT",
+      "level": "error"
+    },
+    {
+      "id": "SELECT_STAR",
+      "re": "\\bSELECT\\s+(SINGLE\\s+(FOR\\s+UPDATE\\s+)?|DISTINCT\\s+)?\\*|\\bFIELDS\\s+\\*",
+      "level": "warn"
+    }
+  ],
+  "odataMessageBan": {
+    "appliesTo": [
+      "^ZCL_.*_DPC_EXT$",
+      "^Z[A-Z]{2}F_"
+    ],
+    "re": "^MESSAGE\\s+(?!.*\\bINTO\\b)([EAX]\\d{3}\\b|.*\\bTYPE\\s+'[EAX]')",
+    "maskLiterals": false,
+    "level": "error"
+  },
+  "naming": {
+    "level": "warn",
+    "rules": {
+      "PROG/P": "^Z[A-Z]{2}_[RPM]_\\w+$",
+      "CLAS/OC": "^(Z[A-Z]{2}_C[LX]_\\w+|ZCL_\\w+_[MD]PC_EXT)$",
+      "INTF/OI": "^Z[A-Z]{2}_IF_\\w+$",
+      "FUGR/F": "^Z[A-Z]{2}_FG_\\w+$",
+      "DDLS/DF": "^Z[A-Z]{2}_[IC]_\\w+$"
+    },
+    "maxLength": {
+      "TABL": 16,
+      "CLAS": 30,
+      "FUGR/FF": 30,
+      "PROG": 40,
+      "DDLS": 30
+    }
+  },
+  "revisionNote": {
+    "level": "warn",
+    "re": "^\\*\\s*Tarih:\\s*\\d{2}\\.\\d{2}\\.\\d{4}\\s+Kullanıcı Adı:\\s*{developer}\\s+Açıklama:"
+  },
+  "dataRead": {
+    "maxRows": 100,
+    "checkResultColumns": true,
+    "blockedColumns": [
+      "STCD1",
+      "STCD2",
+      "TELF1",
+      "TELF2",
+      "SMTP_ADDR",
+      "BANKN",
+      "IBAN",
+      "BETRG",
+      "TAXNUMBER*",
+      "EMAILADDRESS*",
+      "BANKACCOUNT*"
+    ],
+    "blockedEntities": [
+      "LFBK",
+      "KNBK",
+      "ADR6",
+      "PA0*"
+    ]
+  }
+}

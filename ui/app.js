@@ -46,6 +46,7 @@ const fold = (s) => String(s ?? '').replace(/[İIı]/g, 'i').toLowerCase();
 
 const ICON = {
   window: '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><line x1="1.8" y1="6" x2="14.2" y2="6"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/></svg>',
   gear: '<svg viewBox="0 0 16 16"><path stroke-width="1.2" d="M6.71 3.17L6.92 1.18L9.08 1.18L9.29 3.17L10.50 3.67L12.06 2.42L13.58 3.94L12.33 5.50L12.83 6.71L14.82 6.92L14.82 9.08L12.83 9.29L12.33 10.50L13.58 12.06L12.06 13.58L10.50 12.33L9.29 12.83L9.08 14.82L6.92 14.82L6.71 12.83L5.50 12.33L3.94 13.58L2.42 12.06L3.67 10.50L3.17 9.29L1.18 9.08L1.18 6.92L3.17 6.71L3.67 5.50L2.42 3.94L3.94 2.42L5.50 3.67Z"/><circle cx="8" cy="8" r="2.3"/></svg>',
   rules: '<svg viewBox="0 0 16 16"><polyline points="2 4 3.2 5.2 5.5 2.8"/><polyline points="2 11 3.2 12.2 5.5 9.8"/><line x1="8" y1="4" x2="14" y2="4"/><line x1="8" y1="11" x2="14" y2="11"/></svg>',
   plus: '<svg viewBox="0 0 16 16"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
@@ -195,6 +196,7 @@ async function refresh() {
   loadSettings();
   loadLast();
   state.rules = {}; // CLAUDE.md de yeniden okunsun
+  state.customers.forEach((c) => reloadDocs(c));
   await loadCustomers();
   await checkAll(true);
 }
@@ -566,7 +568,7 @@ function usageStrip() {
     const when = old ? T('Yeni oran ilk kullanımdan sonra görünür') : l.sifirlanmaMs ? T`${clock(l.sifirlanmaMs)} sıfırlanır` : '';
     return `<button class="mini" data-view="${USAGE}" title="${esc(when)}">
       <span class="mini-top"><span class="mini-name">${esc(t.ad)} · ${esc(TR(l.ad).replace(/ \(.*\)$/, ''))}</span><b class="${old || st === 'ok' ? '' : `${st}-text`}">${old ? T('Sıfırlandı') : T`%${limitLeft(l)} kaldı`}</b></span>
-      <span class="bar"><i style="width:${old ? 0 : Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></span></button>`;
+      <span class="bar"><i style="width:${old ? 100 : limitLeft(l)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></span></button>`;
   }));
   return cards.length ? `<div class="minis">${cards.join('')}</div>` : '';
 }
@@ -596,7 +598,7 @@ function limitCard(t, l) {
     <div class="stat">
       <div class="stat-label">${esc(TR(l.ad))} ${badge}</div>
       <div class="stat-value">${pcts(limitLeft(l))} <small>kaldı</small></div>
-      <div class="bar" title="%${Math.round(l.yuzde)} kullanıldı"><i style="width:${Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div>
+      <div class="bar" title="%${Math.round(l.yuzde)} kullanıldı"><i style="width:${limitLeft(l)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div>
       <div class="stat-note">%${Math.round(l.yuzde)} kullanıldı${l.sifirlanmaMs ? T` · ${clock(l.sifirlanmaMs)} sıfırlanır` : ''}</div>
       ${f ? `<div class="stat-note ${f.bad ? 'warn-text' : ''}">${esc(f.text)}</div>` : ''}
       ${pin}
@@ -751,7 +753,7 @@ const settingsNav = () => T`
 
 /** Ayarlar'ın ortak çerçevesi: başlık, sekmeler, açık sekmenin içeriği. */
 const settingsPage = (sub, body) => T`
-    <div class="page" style="--c:var(--accent)">
+    <div class="page">
       <h1 class="page-title">Ayarlar</h1>
       <div class="tabs">${SETTINGS_TABS.map(([v, ad]) => `<button class="tab ${state.view === v ? 'active' : ''}" data-view="${v}" ${state.view === v ? 'aria-current="page"' : ''}>${ad}</button>`).join('')}</div>
       <p class="page-sub">${sub}</p>
@@ -786,7 +788,7 @@ function folderCard() {
 const folderNames = (l) => l.slice(0, 6).map(esc).join(', ') + (l.length > 6 ? T` ve ${l.length - 6} klasör daha` : '');
 
 /** Dolu klasör kök yapılınca ne olacağı. */
-const folderUse = (l) => T`Buradaki klasörler müşteri olarak görünür: <b>${folderNames(l)}</b>. İçlerine dokunulmaz; yanlarına yalnızca Kokpit'in kendi dosyaları eklenir (<code>_kokpit</code>, <code>GENEL_KURALLAR.md</code> ve yoksa <code>CLAUDE.md</code>).`;
+const folderUse = (l) => T`Buradaki klasörler müşteri olarak görünür: <b>${folderNames(l)}</b>. İçlerine dokunulmaz; yanlarına yalnızca Kokpit'in kendi dosyaları eklenir (<code>_kokpit</code>, <code>AGENTS.md</code> ve yoksa <code>CLAUDE.md</code>).`;
 
 async function changeFolder() {
   let r;
@@ -1101,27 +1103,23 @@ function statusPill(r, checking, okText = T('Port açık'), badText = T('Port ka
     : `<span class="pill"><span class="dot off"></span>${badText}</span>`;
 }
 
-/** SAP'den okunan sistem özellikleri: tek satır özet, açılınca ayrıntı. */
-function infoRows(c, s) {
-  const key = `${c.id}|${s.name}#bilgi`;
+/** SAP'den okunan sistem özellikleri: { title, summary } kartın özet satırına, `row` okunmadıysa karta, `detail` açılan ayrıntılara. */
+function sysInfo(c, s) {
   const i = s.bilgi;
   const busy = infoBusy.has(`${c.id}|${s.name}`);
   const button = (text) => `<button class="btn small" data-info="${esc(s.name)}" ${busy ? 'disabled' : ''}>${busy ? T('Okunuyor…') : text}</button>`;
   if (!i) {
-    if (!s.credSaved) return '';
-    const why = s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; önce şifreyi değiştirin.</span>')
+    if (!s.credTarget) return { row: '' };
+    const why = !s.credSaved ? T('Önce şifreyi girin; ilk başarılı girişte okunur.')
+      : s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; önce şifreyi değiştirin.</span>')
       : s.live ? T('Canlı sistem olduğu için kendiliğinden okunmaz; okumadan önce onay istenir.') : T('İlk bağlantıda okunur ve müşterinin kurallarına yazılır.');
-    return T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
-      <div class="row-label">Sistem bilgileri henüz okunmadı</div><div class="row-desc">${why}</div></div>${button(T('Şimdi oku'))}</div>`;
+    return { row: T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
+      <div class="row-label">Sistem bilgileri henüz okunmadı</div><div class="row-desc">${why}</div></div>${s.credSaved ? button(T('Şimdi oku')) : ''}</div>` };
   }
-  const open = state.open.has(key);
   const abap = i.release && T`ABAP ${i.release}${i.sp ? T` SP ${i.sp}` : ''}`;
   const summary = [i.sid, abap, i.ui5 && T`SAPUI5 ${i.ui5}`, i.veritabani, i.rolMetni && T`${TR(i.rolMetni)} client'ı`].filter(Boolean).join(' · ');
   const line = (label, value) => (value ? `<dt>${label}</dt><dd>${esc(value)}</dd>` : '');
-  return `<button class="row more" data-more="${esc(key)}" aria-expanded="${open}">
-      <span class="row-icon">${ICON.info}</span><span class="row-main"><span class="row-label">${esc(i.urun || i.sid)}</span><span class="row-desc sys-sum">${esc(summary)}</span></span><span class="chev">${ICON.chev}</span>
-    </button>
-    ${open ? `<div class="row sys-info"><dl>
+  return { row: '', title: i.urun || i.sid, summary, detail: `<div class="row sys-info"><dl>
         ${line(T('SID / client'), `${i.sid || '—'} / ${i.client}${i.clientAdi ? ` · ${i.clientAdi}` : ''}`)}
         ${line(T('Client rolü'), TR(i.rolMetni))}${line(T('Değişiklik ayarı'), TR(i.degisiklik))}
         ${line(T('ABAP sürümü'), abap)}${line(T('SAPUI5'), i.ui5)}${line(T('Veritabanı'), i.veritabani)}${line(T('Kernel'), i.kernel)}
@@ -1129,7 +1127,7 @@ function infoRows(c, s) {
         ${line(T('Bileşenler'), i.bilesenler.map((b) => `${b.ad} ${b.surum}${b.sp ? T` SP ${b.sp}` : ''}`).join(', '))}
         ${line(T('Okunamayan'), i.eksik.map(TR).join(', '))}
         ${line(T('Son okuma'), new Date(i.zaman).toLocaleString(LOC, { dateStyle: 'short', timeStyle: 'short' }))}
-      </dl>${button(T('Yeniden oku'))}</div>` : ''}`;
+      </dl>${button(T('Yeniden oku'))}</div>` };
 }
 
 function systemCard(c, s) {
@@ -1174,37 +1172,38 @@ function systemCard(c, s) {
     !adt && !s.readOnly && s.transportable ? warn(T('Taşınabilir paketlerde düzenleme açık')) : '',
     s.credTarget && !credBad ? T('Şifre kasada') : '',
   ].filter(Boolean).join(' · ');
+  const info = sysInfo(c, s);
   const down = s.live || (st && !st.systems[s.name]?.ok);
 
   return T`
-    <div class="card" data-card="${esc(s.name)}">
+    <div class="card ${s.live ? 'live' : ''}" data-card="${esc(s.name)}">
       <div class="card-head">
-        <span class="row-icon">${ICON.server}</span>
-        <span class="card-title">${esc(s.name)}</span>
+        <span class="row-icon">${s.live ? ICON.lock : ICON.server}</span>
+        <span class="card-title">${esc(s.name)}<small>${ENVS[envOf(s)]}</small></span>
         ${s.live ? T('<span class="pill live" title="Claude veya Kokpit bu sisteme bağlanmadan önce size sorulur"><span class="dot live"></span>Canlı · onay ister</span>') : statusPill(st?.systems[s.name], !st, T('Port açık'), T('Porta ulaşılamıyor · VPN?'))}
         ${down ? T`<button class="btn small" data-addr="${esc(s.name)}" title="VPN açıkken de ulaşılamıyorsa adres yanlış olabilir">Adresi bul</button>` : ''}
-        <span class="spacer"></span>
+        <span class="card-acts">
         <button class="btn small" data-gui="${esc(s.name)}" title="Sistemi SAP GUI'de kendi kullanıcınızla açar. Salt okunur ayarı ve kurallar orada geçerli değildir" ${guiBusy.has(`${c.id}|${s.name}`) ? 'disabled' : ''}>${ICON.window} ${guiBusy.has(`${c.id}|${s.name}`) ? T('Açılıyor…') : T('SAP GUI')}</button>
         <label class="switch" title="${adt ? (locked ? T('Yalnızca geliştirme sistemi yazılabilir yapılabilir') : T('config.json içindeki readOnly')) : locked ? T('.mcp.json içinde --read-only ile sabit') : T('.env içindeki SAP_READ_ONLY')}">
           ${locked ? `<span class="lock">${ICON.lock}</span>` : ''}Salt okunur
           <input type="checkbox" data-ro="${esc(s.name)}" ${s.readOnly ? 'checked' : ''} ${locked ? 'disabled' : ''}>
         </label>
-        <button class="btn small" data-sys-edit="${esc(s.name)}" title="Ad, adres, client ve SID">${ICON.edit} Düzenle</button>
-        <button class="btn small danger" data-sys-del="${esc(s.name)}" title="Bu bağlantıyı sil">${ICON.trash} Sil</button>
+        <button class="btn icon flat" data-sys-edit="${esc(s.name)}" title="Düzenle: ad, adres, client ve SID" aria-label="${esc(s.name)}: düzenle">${ICON.edit}</button>
+        <button class="btn icon danger" data-sys-del="${esc(s.name)}" title="Bu bağlantıyı sil" aria-label="${esc(s.name)}: sil">${ICON.trash}</button></span>
       </div>
       <div class="facts">
         <div class="fact"><div class="fact-label">Sunucu</div><div class="fact-value with-link" title="${esc(s.url)}"><span>${esc(hostOf(s.url))}</span><button class="link" data-server="${esc(s.name)}">Değiştir</button></div></div>
         <div class="fact"><div class="fact-label">Client</div><div class="fact-value">${esc(s.client || '—')} <button class="link" data-client="${esc(s.name)}">Değiştir</button> <button class="link" data-client-add="${esc(s.name)}" title="Aynı sistemin başka bir client'ını ayrı bağlantı olarak ekler">Client ekle</button></div></div>
         <div class="fact"><div class="fact-label">Kullanıcı</div><div class="fact-value">${esc(s.user || '—')}</div></div>
-        <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value" style="font-family:var(--font)">${esc(launcher)}</div></div>
+        <div class="fact"><div class="fact-label">Giriş</div><div class="fact-value">${esc(launcher)}</div></div>
       </div>
       <div class="rows">
         ${credBad ? credRow : ''}
-        ${infoRows(c, s)}
+        ${info.row}
         <button class="row more" data-more="${esc(key)}" aria-expanded="${open}" ${editing ? 'disabled' : ''}>
-          <span class="row-main row-desc">${open ? T('Ayrıntıları gizle') : summary}</span><span class="chev">${ICON.chev}</span>
+          <span class="row-icon">${ICON.info}</span><span class="row-main">${info.title ? `<span class="row-label">${esc(info.title)}</span>` : ''}<span class="row-desc sys-sum">${open ? T('Ayrıntıları gizle') : [info.summary && esc(info.summary), summary].filter(Boolean).join('<br>')}</span></span><span class="chev">${ICON.chev}</span>
         </button>
-        ${open ? T`<div class="row" style="align-items:flex-start">
+        ${open ? T`${info.detail ?? ''}<div class="row" style="align-items:flex-start">
           <span class="row-icon" style="margin-top:2px">${ICON.pkg}</span>
           <div class="row-main">
             <div class="row-label">İzinli paketler</div>
@@ -1245,7 +1244,7 @@ function cloudCard(c) {
         <div class="fact"><div class="fact-label">Port</div><div class="fact-value">${esc(cl.port)}</div></div>
         <div class="fact"><div class="fact-label">Destination</div><div class="fact-value">${esc(cl.destination || '—')}</div></div>
         <div class="fact"><div class="fact-label">Yazma paketleri</div><div class="fact-value">${esc(cl.packages || '—')}</div></div>
-        <div class="fact"><div class="fact-label">Workspace ayarı</div><div class="fact-value" style="font-family:var(--font)">${cl.enabled ? T('Etkin') : T('Devre dışı')}</div></div>
+        <div class="fact"><div class="fact-label">Workspace ayarı</div><div class="fact-value">${cl.enabled ? T('Etkin') : T('Devre dışı')}</div></div>
       </div>
       <div class="rows">${st && !open ? T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
         <div class="row-label">Sunucu VS Code içinde çalışır</div>
@@ -1524,7 +1523,7 @@ function renderDetail(c) {
   let body;
   if (state.tab === 'kurallar' && c.hasRules) {
     body = state.rules[c.id] !== undefined
-      ? T`<div class="edit-bar"><button class="btn small" data-rules-edit>${ICON.edit} Talimatları düzenle</button></div><div class="md">${markdown(state.rules[c.id])}</div>`
+      ? T`<div class="edit-bar"><button class="btn small" data-rules-edit>${ICON.edit} Talimatları düzenle</button></div><div class="md">${markdown(state.rules[c.id])}</div>${kokpitRules(c)}`
       : T('<div class="empty">Yükleniyor…</div>');
     if (state.rules[c.id] === undefined) {
       invoke('kurallar', { id: c.id }).then((t) => { state.rules[c.id] = t; render(); }).catch((e) => { state.rules[c.id] = T`Okunamadı: ${e}`; render(); });
@@ -1543,34 +1542,31 @@ function renderDetail(c) {
     body = c.cloud ? '' : T`<div class="tab-bar"><span>${c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-sys-add>Bu müşteriye sistem ekle</button></div>`;
     body += c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(p)}</div></div>`).join('');
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
-    const envs = ENVS.map((ad, i) => [ad, c.systems.filter((s) => envOf(s) === i)]).filter(([, l]) => l.length);
-    body += envs.map(([ad, l]) => (envs.length > 1 ? `<div class="section-title">${ad}</div>` : '') + l.map((s) => systemCard(c, s)).join('')).join('') + (c.cloud ? cloudCard(c) : '');
+    body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
     if (!c.systems.length && !c.cloud && !c.eklenti.length) body += T('<div class="empty">Bu klasörde bağlantı tanımı yok.</div>');
     if (c.systems.length && !c.cloud && !isAdt(c)) {
       body += T`<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
         <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
-        <div class="row-desc">Ayarlar'daki kurallar burada uygulanmaz. Uygulanması için sap-adt sunucusuna geçirin.</div></div>
+        <div class="row-desc">Kurallar Claude'a yazılı olarak verilir, ama uyulup uyulmadığını sunucu denetlemez. Kesin uygulanması için sap-adt sunucusuna geçirin.</div></div>
         <button class="btn small" data-migrate>sap-adt'ye geç</button></div></div>`;
     }
     body += T`<div class="note" style="margin-top:16px">${ICON.info}<div>Paket ve salt okunur değişikliklerinden önce dosyanın yedeği <code class="mono">_kokpit\\yedek\\${esc(c.id)}</code> altına alınır. Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</div></div>`;
   }
 
   return T`
-    <div class="page" style="--c:${esc(field(c.color))};${tint(c)}">
-      <section class="resume head">
-        <div class="resume-field"><h1>${esc(c.id)}</h1><div>${esc(c.summary || kindLabel(c))}</div></div>
-        <div class="resume-body">
-          <div class="resume-go">
-            <button class="btn accent big" data-act="claude">${ICON.term} Claude ile aç</button>
-            <button class="btn big" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
-            <span class="grow"></span>
-            ${c.workspace ? T('<button class="btn icon" data-color title="VS Code penceresinin ve bu müşterinin rengi" aria-label="Rengi değiştir"><span class="color-dot"></span></button>') : ''}
-            <button class="btn icon" data-act="klasor" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button>
-            ${c.systems.length && !c.cloud && !isAdt(c) ? T('<button class="btn" data-share title="Ayarları, kullanıcı ve şifre olmadan bir dosyaya aktar">Paylaş</button>') : ''}
-            <button class="btn icon" data-cust-edit title="Müşterinin adını değiştir" aria-label="Müşterinin adını değiştir">${ICON.edit}</button>
-            <button class="btn icon danger" data-cust-del title="Müşteriyi sil" aria-label="Müşteriyi sil">${ICON.trash}</button>
-          </div>
-          <div class="head-state"><span class="dot ${a.cls}"></span>${esc([c.summary && kindLabel(c), a.text, c.yazmaBitis && T`Yazma izni ${clock(c.yazmaBitis)} kapanır`].filter(Boolean).join(' · '))}</div>
+    <div class="page" style="${tint(c)}">
+      <section class="head">
+        <span class="nav-swatch" aria-hidden="true">${esc(initials(c.id))}</span>
+        <div class="head-name"><h1>${esc(c.id)}</h1>
+          <div class="head-state"><span class="dot ${a.cls}"></span>${esc([a.text, kindLabel(c), c.summary, c.yazmaBitis && T`Yazma izni ${clock(c.yazmaBitis)} kapanır`].filter(Boolean).join(' · '))}</div></div>
+        <div class="head-go">
+          <button class="btn accent big" data-act="claude">${ICON.term} Claude ile aç</button>
+          <button class="btn big" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
+          ${c.workspace ? T('<button class="btn icon" data-color title="VS Code penceresinin ve bu müşterinin rengi" aria-label="Rengi değiştir"><span class="color-dot"></span></button>') : ''}
+          <button class="btn icon" data-act="klasor" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button>
+          ${c.systems.length && !c.cloud && !isAdt(c) ? T('<button class="btn" data-share title="Ayarları, kullanıcı ve şifre olmadan bir dosyaya aktar">Paylaş</button>') : ''}
+          <button class="btn icon" data-cust-edit title="Müşterinin adını değiştir" aria-label="Müşterinin adını değiştir">${ICON.edit}</button>
+          <button class="btn icon" data-cust-del title="Müşteriyi sil" aria-label="Müşteriyi sil">${ICON.trash}</button>
         </div>
       </section>
       ${tabs}
@@ -1653,6 +1649,25 @@ function codeBlock(text, lang) {
   return T`<div class="code"><div class="code-head"><span>${esc(lang.toUpperCase())} · ${n} satır</span><button class="link" data-copy-code>Kopyala</button></div><pre><code>${lang === 'abap' ? abapHtml(text) : esc(text)}</code></pre></div>`;
 }
 
+/** Kokpit'in müşteri klasörüne yazdığı kural dosyaları; Ayarlar > Kurallar'dan değişir. */
+function kokpitRules(c) {
+  const key = `${c.id}#kokpit`;
+  if (state.rules[key] === undefined) {
+    state.rules[key] = null;
+    invoke('kokpit_kurallari', { id: c.id }).catch((e) => T`Okunamadı: ${e}`).then((l) => { state.rules[key] = l; render(); });
+  }
+  const list = state.rules[key];
+  const row = (f) => {
+    const id = `${key}|${f.yol}`;
+    const open = state.open.has(id);
+    return `<button class="row more" data-more="${esc(id)}" aria-expanded="${open}"><span class="row-main"><span class="row-label">${esc(f.yol.split('/').at(-1))}</span><span class="row-desc sys-sum">${inline(f.ne_zaman)}</span></span><span class="chev">${ICON.chev}</span></button>
+      ${open ? `<div class="row"><div class="md">${markdown(f.metin.replace(/^---\n[^]*?\n---\n+/, ''))}</div></div>` : ''}`;
+  };
+  const body = list === null ? T('<div class="empty">Yükleniyor…</div>') : Array.isArray(list) ? `<div class="card">${list.map(row).join('')}</div>` : `<div class="empty">${esc(list)}</div>`;
+  return T`<div class="section-title">Kural dosyaları</div><div class="note" style="margin-bottom:12px">${ICON.info}<div>Yolları <code>AGENTS.md</code> içindedir; klasörde çalışan her yapay zekâ oradan başlar ve işine uyan dosyaları okur. Değiştirmek için <button class="link" data-view="${RULES}">Ayarlar > Kurallar</button> sayfasını kullanın.</div></div>
+    ${body}`;
+}
+
 /** Nesne tipleri, ağaçtaki sırayla: [belge.rs'teki ad, başlık]. */
 const OBJ_GROUPS = [['Sınıf', T('Sınıflar')], ['Interface', T('Interface\'ler')], ['Fonksiyon', T('Fonksiyonlar')], ['Program', T('Programlar')], ['Include', T('Include\'lar')], ['Tablo', T('Tablolar')], ['Yapı', T('Yapılar')],
   ['Sözlük', T('Diğer sözlük nesneleri')], ['CDS', 'CDS'], ['Mesaj sınıfı', T('Mesaj sınıfları')], ['Enhancement', T('Enhancement\'lar')], ['UI5', 'UI5'], ['Diğer', T('Diğer nesneler')]];
@@ -1679,8 +1694,24 @@ function docObjects(docs) {
     const all = o.kayitlar.flatMap((k) => k.bolumler);
     o.grup = (all.find((s) => s.grup !== 'Diğer') ?? all[0]).grup;
     o.paket = all.find((s) => s.paket)?.paket ?? '';
+    // Include'ları, kodunu içeren en yeni kayıttan.
+    o.include = o.kayitlar.map((k) => k.bolumler.flatMap((s) => s.include)).find((l) => l.length) ?? [];
   }
   return [...map.values()].sort((a, b) => byName(a.ad, b.ad));
+}
+
+/** Include'lar onları çağıran programın altındadır; ortak include her programında görünür. { kids: id -> nesneler, roots } */
+function docNest(objects) {
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  const kids = new Map(objects.map((o) => [o.id, o.include.map((n) => byId.get(n)).filter((x) => x?.grup === 'Include' && x !== o)]));
+  const owned = new Set([...kids.values()].flat());
+  const roots = objects.filter((o) => !owned.has(o));
+  // Birbirini çağıran include'lar kaybolmasın: hiçbir kökten ulaşılamayan da kök olur.
+  const seen = new Set();
+  const visit = (o) => { if (!seen.has(o)) { seen.add(o); kids.get(o.id).forEach(visit); } };
+  roots.forEach(visit);
+  for (const o of objects) if (!seen.has(o)) { roots.push(o); visit(o); }
+  return { kids, roots };
 }
 
 const docDate = (t) => (t ? t.split('-').reverse().join('.') : '');
@@ -1690,6 +1721,26 @@ function needDocs(c) {
   state.docs[c.id] = 'okunuyor';
   call('belgeler', { id: c.id }).catch(() => []).then((l) => { state.docs[c.id] = l; if (state.docSel[c.id]?.nesne) revealObj(c, state.docSel[c.id].nesne); render(); });
   return 'okunuyor';
+}
+
+/** Belgeleri diskten yeniden okur: Claude veya başka bir program yeni dosya eklemiş olabilir. Ekran yalnızca değişiklik varsa çizilir. */
+async function reloadDocs(c, manual = false) {
+  if (!Array.isArray(state.docs[c.id])) return;
+  const before = state.docs[c.id];
+  const l = await (manual ? call : invoke)('belgeler', { id: c.id }).catch(() => null);
+  if (!l || state.docs[c.id] !== before) return; // okunamadı veya bu sırada başka bir işlem yeniledi
+  const old = new Set(before.map((d) => d.yol));
+  const added = l.filter((d) => !old.has(d.yol)).length;
+  const texts = [...state.docText.keys()].filter((k) => k.startsWith(`${c.id}|`));
+  const fresh = await Promise.all(texts.map((k) => invoke('belge_oku', { id: c.id, yol: k.slice(c.id.length + 1) }).catch(() => null)));
+  if (state.docs[c.id] !== before) return;
+  let changed = JSON.stringify(l) !== JSON.stringify(before);
+  texts.forEach((k, i) => {
+    if (state.docText.get(k) && state.docText.get(k).metin !== fresh[i]) { state.docText.delete(k); changed = true; }
+  });
+  state.docs[c.id] = l;
+  if (changed) render();
+  if (manual) toast(added ? T`${added} yeni belge bulundu.` : changed ? T('Belgeler yenilendi.') : T('Belgeler güncel.'));
 }
 
 /** Belgenin metni; okunuyorsa null. */
@@ -1715,7 +1766,7 @@ function docsTab(c) {
   const docs = needDocs(c);
   if (docs === 'okunuyor') return T('<div class="empty">Yükleniyor…</div>');
   const canRead = c.systems.some((s) => s.credSaved);
-  const newNote = T`<button class="btn" data-note-new>Not ekle</button>${canRead ? T('<button class="btn" data-archive title="Nesnelerin SAP\'deki kodunu arşive kaydeder; SAP\'de hiçbir şey değişmez">SAP\'den al</button>') : ''}`;
+  const newNote = T`<button class="btn" data-note-new>Not ekle</button>${canRead ? T('<button class="btn" data-archive title="Nesnelerin SAP\'deki kodunu arşive kaydeder; SAP\'de hiçbir şey değişmez">SAP\'den al</button>') : ''}<button class="btn icon" data-docs-refresh title="Belgeleri yenile" aria-label="Belgeleri yenile">${ICON.refresh}</button>`;
   if (!docs.length) {
     return T`<div class="empty">Bu müşteride henüz belge yok.<br>${isAdt(c) ? T('Claude\'un aktive ettiği her nesnenin kodu buraya kendiliğinden kaydedilir.') : T('Claude\'a bir iş bitince "kodu arşivle" derseniz dosyası burada görünür.')}<br><br><span class="docs-empty">${newNote}</span></div>`;
   }
@@ -1749,10 +1800,15 @@ function objItem(o, sel, desc = '') {
 
 const foldKey = (c, ...path) => [c.id, ...path].join('#');
 
-/** Seçilen nesnenin paketi ve tipi ağaçta açılır. */
+/** Seçilen nesnenin paketi, tipi ve üstündeki program ağaçta açılır. */
 function revealObj(c, id) {
-  const o = Array.isArray(state.docs[c.id]) && docObjects(state.docs[c.id]).find((x) => x.id === id);
-  if (!o) return;
+  if (!Array.isArray(state.docs[c.id])) return;
+  const { kids, roots } = docNest(docObjects(state.docs[c.id]));
+  const path = (o, up = []) => (o.id === id ? [...up, o] : up.includes(o) ? null : kids.get(o.id).reduce((r, k) => r ?? path(k, [...up, o]), null));
+  const line = roots.reduce((r, o) => r ?? path(o), null);
+  if (!line) return;
+  const o = line[0];
+  line.slice(0, -1).forEach((x) => state.docFold.set(foldKey(c, 'include', x.id), true));
   state.docFold.set(foldKey(c, 'paket', o.paket), true);
   state.docFold.set(foldKey(c, 'paket', o.paket, o.grup), true);
 }
@@ -1765,13 +1821,24 @@ function docTree(c, docs, objects, sel) {
     return `<button class="doc-group ${cls}" data-fold="${esc(key)}" aria-expanded="${open}"><span class="chev">${ICON.chev}</span><span>${esc(name)}</span><small>${count}</small></button>${open ? `<div class="${cls}">${body()}</div>` : ''}`;
   };
   const group = (name, items) => node(foldKey(c, 'grup', name), '', name, items.length, () => items.join(''));
-  // Paket > Tip > Nesne. Çok nesne varsa tipler kapalı başlar.
-  const packages = [...new Set(objects.map((o) => o.paket))].sort((a, b) => !a - !b || byName(a, b));
+  // Paket > Tip > Nesne > Include. Çok nesne varsa tipler kapalı başlar.
+  const { kids, roots } = docNest(objects);
+  const small = objects.length <= 30;
+  const reach = (o, set) => { if (!set.has(o)) { set.add(o); kids.get(o.id).forEach((k) => reach(k, set)); } return set; };
+  const item = (o, up = []) => {
+    const mine = kids.get(o.id).filter((k) => !up.includes(k));
+    if (!mine.length) return objItem(o, sel);
+    const key = foldKey(c, 'include', o.id);
+    const open = state.docFold.get(key) ?? small;
+    return T`<div class="doc-prog"><button class="doc-fold" data-fold="${esc(key)}" aria-expanded="${open}" aria-label="${esc(o.ad)}: include'lar" title="${mine.length} include"><span class="chev">${ICON.chev}</span></button>${objItem(o, sel)}</div>${open ? `<div class="doc-kids">${mine.map((k) => item(k, [...up, o])).join('')}</div>` : ''}`;
+  };
+  const packages = [...new Set(roots.map((o) => o.paket))].sort((a, b) => !a - !b || byName(a, b));
   const tree = packages.map((p) => {
-    const mine = objects.filter((o) => o.paket === p);
-    return node(foldKey(c, 'paket', p), 'pkg', p || T('Paketi bilinmeyenler'), mine.length, () => OBJ_GROUPS.map(([g, title]) => {
+    const mine = roots.filter((o) => o.paket === p);
+    const total = mine.reduce((set, o) => reach(o, set), new Set()).size;
+    return node(foldKey(c, 'paket', p), 'pkg', p || T('Paketi bilinmeyenler'), total, () => OBJ_GROUPS.map(([g, title]) => {
       const l = mine.filter((o) => o.grup === g);
-      return node(foldKey(c, 'paket', p, g), 'type', title, l.length, () => l.map((o) => objItem(o, sel)).join(''), objects.length <= 30);
+      return node(foldKey(c, 'paket', p, g), 'type', title, l.length, () => l.map((o) => item(o)).join(''), small);
     }).join(''));
   }).join('');
   const of = (tur) => docs.filter((d) => d.tur === tur);
@@ -2593,6 +2660,7 @@ function newSystemForm(s, used = [], target = null) {
       const done = [];
       let r = null;
       let uyari = '';
+      const notlar = [];
       try {
         let url = s ? val('url') : '';
         // Yalnızca canlı client ekleniyorsa sunucunun portları taranmaz.
@@ -2604,6 +2672,7 @@ function newSystemForm(s, used = [], target = null) {
           client: x.client, kullanici: val('user'), sifre: el('pass').value, paketler: val('pkg').split(/[\s,;]+/).filter(Boolean),
           } });
           uyari ||= r.uyari ?? '';
+          notlar.push(...r.notlar);
           done.push(`${r.sistem} (${x.client})`);
           x.r.remove(); // hata olursa yeniden denemede yalnızca kalanlar eklensin
         }
@@ -2613,6 +2682,10 @@ function newSystemForm(s, used = [], target = null) {
         else toast(T`${r.id} · ${done.join(', ')} eklendi.`);
         await loadCustomers();
         go(r.id);
+        if (notlar.length) {
+          openDialog(T`<div class="dialog-body"><h2>${esc(r.id)} eklendi</h2>${notlar.map((n) => `<div class="note" style="margin-bottom:8px">${ICON.info}<div>${esc(TR(n))}</div></div>`).join('')}</div>
+            <div class="dialog-foot"><button class="btn accent" data-yes>Tamam</button></div>`, (x, ok) => { x.querySelector('[data-yes]').onclick = ok; x.querySelector('[data-yes]').focus(); });
+        }
         checkAndRead(r.id);
       } catch (x) {
         err(`${done.length ? T`${done.join(', ')} eklendi. ` : ''}${x}`);
@@ -2626,12 +2699,38 @@ function newSystemForm(s, used = [], target = null) {
 
 // ---------- Çizim ----------
 
+/** Arayüzün rengi: açık müşterinin, Çalışma'da son çalışılanın rengi; diğer sayfalarda Kokpit'in mavisi. */
+function paint(c) {
+  const last = state.view === 'home' ? state.customers.filter(lastOf).sort((a, b) => lastOf(b) - lastOf(a))[0] : null;
+  const hex = (c ?? last)?.color ?? '';
+  const root = document.documentElement.style;
+  if (/^#[0-9a-f]{6}$/i.test(hex)) root.setProperty('--seed', hex); else root.removeProperty('--seed');
+  if (painted !== hex) paintTitle();
+  painted = hex;
+}
+
+/** Windows'un başlık çubuğu kenar çubuğuyla aynı renkte olsun. Renk geçişi bitince okunur. */
+let painted = null;
+let titleTimer = 0;
+function paintTitle() {
+  clearTimeout(titleTimer);
+  titleTimer = setTimeout(() => {
+    const x = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    x.fillStyle = getComputedStyle(document.body).backgroundColor;
+    x.fillRect(0, 0, 1, 1);
+    const [r, g, b] = x.getImageData(0, 0, 1, 1).data;
+    invoke('baslik_rengi', { r, g, b }).catch(() => {});
+  }, 450);
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paintTitle);
+
 function render() {
   renderNav();
   const main = $('#main');
   const scroll = main.scrollTop;
   const c = state.customers.find((x) => x.id === state.view);
   if (!PAGES[state.view] && !c) state.view = 'home';
+  paint(c);
   const html = PAGES[state.view] ? PAGES[state.view]() : renderDetail(c);
   // Aynı sayfa yeniden çizilirken giriş animasyonu ve kaydırma konumu korunsun.
   const same = main.dataset.page === state.view + state.tab;
@@ -2742,6 +2841,12 @@ $('#main').addEventListener('click', async (e) => {
     return;
   }
   if (t.dataset.docShow && c) return call('belge_goster', { id: c.id, yol: t.dataset.docShow }).catch(() => {});
+  if (t.dataset.docsRefresh !== undefined && c) {
+    t.disabled = true;
+    await reloadDocs(c, true);
+    t.disabled = false;
+    return;
+  }
   if (t.dataset.archive !== undefined && c) return archiveDialog(c);
   if (t.dataset.noteNew !== undefined && c) return noteDialog(c, '', t.dataset.noteNew && `${t.dataset.noteNew}: `);
   if (t.dataset.noteEdit && c) return noteDialog(c, t.dataset.noteEdit);
@@ -2749,7 +2854,7 @@ $('#main').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(t.closest('.code').querySelector('pre').textContent); toast(T('Kod kopyalandı.')); } catch { toast(T('Kopyalanamadı.'), 'err'); }
     return;
   }
-  if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; return render(); }
+  if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
 
   if (t.dataset.act && c) {
     t.disabled = true;
@@ -2941,6 +3046,11 @@ $('#q').addEventListener('keydown', (e) => {
   if (e.ctrlKey) launch(h.c, 'claude');
 });
 $('#btn-refresh').addEventListener('click', refresh);
+// Claude'da çalışıp Kokpit'e dönünce yeni belgeler görünsün.
+window.addEventListener('focus', () => {
+  const c = state.customers.find((x) => x.id === state.view);
+  if (c && state.tab === 'belgeler') reloadDocs(c);
+});
 $('#btn-update').addEventListener('click', installUpdate);
 $('#btn-mcp').addEventListener('click', () => call('mcp_klasoru_ac').catch(() => {}));
 

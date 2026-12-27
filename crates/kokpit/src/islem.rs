@@ -4,7 +4,7 @@ use crate::musteri::{self, Customer};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::windows::process::CommandExt;
+use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -85,6 +85,33 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("Başlatılamadı: {e}"))
 }
 
+/// "Yönetici olarak çalıştır" işaretli programı `spawn` başlatamaz (hata 740).
+const ELEVATION_REQUIRED: i32 = 740;
+/// Kullanıcı Windows'un yönetici onayını reddetti.
+const CANCELLED: i32 = 1223;
+
+/// Programı Gezgin'den çift tıklanmış gibi başlatır; yönetici yetkisi isteyen programda Windows onay sorar.
+fn shell_open(exe: &Path, args: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, exe, args) = (wide("open".as_ref()), wide(exe.as_os_str()), wide(args.as_ref()));
+    // SAFETY: metinler çağrı boyunca yaşar ve sıfırla biter.
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), exe.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+    if r as usize > 32 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    Err(if e.raw_os_error() == Some(CANCELLED) { "Yönetici onayı verilmedi; program açılmadı.".into() } else { format!("Başlatılamadı: {e}") })
+}
+
+fn open_vscode(exe: &Path, ws: &Path) -> Result<(), String> {
+    match Command::new(exe).arg("--new-window").arg(ws).creation_flags(CREATE_NO_WINDOW).spawn() {
+        Ok(_) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(ELEVATION_REQUIRED) => shell_open(exe, &format!("--new-window \"{}\"", ws.display())),
+        Err(e) => Err(format!("Başlatılamadı: {e}")),
+    }
+}
+
 /// PowerShell'in Claude'u başlatan parametreleri.
 fn claude_args(dir: &Path, start_script: bool) -> Vec<String> {
     let mut v: Vec<String> = ["-NoExit", "-ExecutionPolicy", "Bypass"].map(String::from).to_vec();
@@ -104,9 +131,7 @@ pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Res
         "vscode" => {
             let exe = vscode_exe().ok_or("VS Code bulunamadı.")?;
             let ws = musteri::workspace_file(&dir).ok_or("Workspace dosyası yok.")?;
-            let mut cmd = Command::new(exe);
-            cmd.arg("--new-window").arg(ws);
-            spawn(cmd.creation_flags(CREATE_NO_WINDOW))?;
+            open_vscode(&exe, &ws)?;
             Ok("VS Code açılıyor".into())
         }
         "claude" => {
@@ -136,6 +161,17 @@ pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dosya::tests::Gecici;
+
+    #[test]
+    fn kabuk_bosluklu_yolla_baslatir() {
+        let d = Gecici::new("kabuk ac");
+        let out = d.0.join("bir dosya.txt");
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap());
+        shell_open(&cmd, &format!("/d /c \"echo x> \"{}\"\"", out.display())).unwrap();
+        assert!((0..100).any(|_| out.exists() || { std::thread::sleep(Duration::from_millis(100)); false }));
+        assert!(shell_open(&d.0.join("yok.exe"), "").unwrap_err().starts_with("Başlatılamadı"));
+    }
 
     #[test]
     fn claude_musteri_klasorunde_acilir() {

@@ -15,8 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// Klasörü Kokpit kökü yapan dosya. Kopyalamada en son yazılır: yarım kalan klasör kök sayılmaz.
-const MARKER: &str = "GENEL_KURALLAR.md";
+/// Klasörü Kokpit kökü yapan dosyalar (ikincisi önceki sürümlerden). Kopyalamada en son yazılır: yarım kalan klasör kök sayılmaz.
+const MARKERS: [&str; 2] = ["AGENTS.md", "GENEL_KURALLAR.md"];
 const KOKPIT: &str = "_kokpit";
 const RECORD: &str = "tasima.json";
 
@@ -105,7 +105,7 @@ fn customers(root: &Path) -> Vec<String> {
 }
 
 fn is_root(p: &Path) -> bool {
-    p.join(MARKER).is_file() && (p.join(KOKPIT).is_dir() || customers(p).iter().any(|c| p.join(c).join(".mcp.json").is_file()))
+    guncelle::is_marked(p) && (p.join(KOKPIT).is_dir() || customers(p).iter().any(|c| p.join(c).join(".mcp.json").is_file()))
 }
 
 /// Klasörün kendisinde, bir ve iki alt düzeyinde Kokpit klasörü arar.
@@ -127,7 +127,7 @@ fn find_roots(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
 
 /// İlk kurulum yarıda kaldıysa (ör. internet kesildi) aynı klasörde sürdürülebilir.
 fn resumable(mcp: &Path, target: &Path) -> bool {
-    mcp.as_os_str().is_empty() && target.join(KOKPIT).is_dir() && !target.join(MARKER).exists()
+    mcp.as_os_str().is_empty() && target.join(KOKPIT).is_dir() && !guncelle::is_marked(target)
 }
 
 fn check_target(mcp: &Path, target: &Path) -> Result<(), String> {
@@ -244,7 +244,7 @@ fn moved(path: &Path, old: &str, new: &Path) -> Option<PathBuf> {
 }
 
 /// Klasör bağlantısını (junction) kurar; varsa yenisiyle değiştirir.
-fn junction(link: &Path, to: &Path) -> io::Result<()> {
+pub fn junction(link: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
     use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -484,7 +484,7 @@ fn size_text(n: u64) -> String {
 fn robocopy(from: &Path, to: &Path) -> Result<(), String> {
     let out = Command::new("robocopy.exe").arg(from).arg(to)
         .args(["/E", "/COPY:DAT", "/DCOPY:DAT", "/XJD", "/R:1", "/W:1", "/MT:16", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/XF"])
-        .arg(from.join(MARKER)).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| format!("Kopyalama başlatılamadı: {e}"))?;
+        .args(MARKERS.map(|m| from.join(m))).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| format!("Kopyalama başlatılamadı: {e}"))?;
     // 8 ve üstü: en az bir dosya kopyalanamadı.
     if out.status.code().is_some_and(|c| (0..8).contains(&c)) { Ok(()) } else { Err("Bazı dosyalar kopyalanamadı; açık dosya kalmış olabilir. Eski klasör olduğu gibi duruyor.".into()) }
 }
@@ -494,7 +494,7 @@ fn verify(list: &[(PathBuf, Kind)], prefix: &Path, to: &Path) -> Result<(), Stri
     for (rel, kind) in list {
         let ok = match kind {
             Kind::Link(_) => true,
-            _ if rel == Path::new(MARKER) => true,
+            _ if MARKERS.iter().any(|m| rel == Path::new(m)) => true,
             Kind::Dir => to.join(rel).is_dir(),
             Kind::File(n) => fs::metadata(to.join(rel)).is_ok_and(|m| m.is_file() && (m.len() == *n || prefix.join(rel).starts_with(KOKPIT))),
         };
@@ -511,7 +511,7 @@ fn move_by_rename(mcp: &Path, target: &Path) -> Result<(), String> {
     robocopy(&from, &target.join(KOKPIT))?; // çalışan Kokpit burada; klasörü taşınamaz, kopyalanır
     verify(&tree(&from)?, Path::new(KOKPIT), &target.join(KOKPIT))?;
     let mut names: Vec<_> = fs::read_dir(mcp).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).filter(|n| n != KOKPIT).collect();
-    names.sort_by_key(|n| n == MARKER); // işaret dosyası en son
+    names.sort_by_key(|n| MARKERS.iter().any(|m| n == m)); // işaret dosyaları en son
     for (i, n) in names.iter().enumerate() {
         if fs::rename(mcp.join(n), target.join(n)).is_err() {
             let stuck: Vec<_> = names[..i].iter().rev().filter(|d| fs::rename(target.join(d), mcp.join(d)).is_err())
@@ -585,7 +585,9 @@ fn move_with(mcp: &Path, target: &Path, rename: impl Fn(&Path, &Path) -> bool, s
     // Kayıt yazılamazsa yalnızca "eski klasörü sil" önerisi çıkmaz; taşıma geçerlidir.
     let _ = dosya::write_safe(&target.join(KOKPIT).join(RECORD), &rec);
     if !by_rename {
-        fs::copy(mcp.join(MARKER), target.join(MARKER)).map_err(|e| format!("{MARKER} kopyalanamadı: {e}"))?;
+        for m in MARKERS.iter().filter(|m| mcp.join(m).is_file()) {
+            fs::copy(mcp.join(m), target.join(m)).map_err(|e| format!("{m} kopyalanamadı: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -724,7 +726,7 @@ mod tests {
         }
         yaz(k.join("_kokpit/tools/vsp/vsp.exe"), "vsp");
         yaz(k.join("_kokpit/yedek/A/20260101-100000-.mcp.json"), &format!(r#"{{"x":"{j}\\A"}}"#));
-        yaz(k.join(MARKER), "kurallar");
+        guncelle::write_rules(&k).unwrap();
         for m in ["A", "Müşteri İ"] {
             yaz(k.join(m).join(".mcp.json"), &format!(r#"{{"mcpServers":{{"S":{{"command":"{j}\\_kokpit\\bin\\vsp-baslat.exe","args":["--sap-adt","{m}","{j}\\{m}\\.sap-adt\\config.json","{j}2\\x"]}}}}}}"#));
             yaz(k.join(m).join(".sap-adt/config.json"), &format!(r#"{{"caFile":"{}/{m}/ca.pem"}}"#, text(&k).replace('\\', "/")));
@@ -837,7 +839,7 @@ mod tests {
         // Bir müşterisi eksik kopya, seçilen klasörün iki altında.
         let p = d.0.join("Projeler");
         let b = p.join("SAP").join("MCP");
-        yaz(b.join(MARKER), "");
+        yaz(b.join("GENEL_KURALLAR.md"), ""); // önceki sürümün işareti
         yaz(b.join("a").join(".mcp.json"), "{}");
         let s = scan(&k, &text(&p)).unwrap();
         assert_eq!((s.kokler.len(), s.kokler[0].yol.clone()), (1, text(&b)));

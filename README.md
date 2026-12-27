@@ -15,6 +15,7 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
 - **SAP GUI'ye giriş:** Kasadaki şifreyle sistemi SAP GUI'de açar.
 - **Fiori uygulamaları:** Z ve Y uygulamalarını SAP'den müşteri klasörüne indirir.
 - **Güvenli şifre:** Şifreler dosyada değil, Windows kasasında durur.
+- **Müşterinin rengi:** Arayüz seçili müşterinin rengini alır; hangi müşteride olduğunuz bir bakışta görünür.
 - **Türkçe ve İngilizce arayüz,** açık ve koyu tema.
 
 > Görüntülerdeki müşteriler, adresler ve kodlar örnektir.
@@ -37,7 +38,7 @@ Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude 
 Kırmızı etiket yalnızca canlı sistemdedir. Etiketteki nokta: sarı şifre eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir). Son çalışma zamanı `_kokpit\son.json` dosyasında ve Claude'un bu bilgisayardaki kayıtlarında durur; hiçbir yere gönderilmez.
 
 ## Müşteri sayfası
-Bir müşterinin sistemleri, uygulamaları, belgeleri ve yedekleri tek sayfadadır. Her sistem kartında adres, client, kullanıcı, sürüm bilgisi ve izin verilen paketler görünür.
+Bir müşterinin sistemleri, uygulamaları, belgeleri ve yedekleri tek sayfadadır. Her sistem kartında adres, client, kullanıcı, sürüm bilgisi ve izin verilen paketler görünür; ayrıntılar satıra tıklayınca açılır. Müşterinin rengi başlıktaki yuvarlak renk düğmesinden değişir. Canlı sistemin kartı, müşterinin renginden bağımsız olarak kırmızı çerçeveli ve kilitlidir.
 
 ![Müşteri sayfası: geliştirme, test ve canlı bağlantılar](docs/goruntuler/musteri.png)
 
@@ -57,11 +58,12 @@ Müşteri klasöründeki doküman arşivi. Ellediğiniz nesnenin kodunu, hangi i
 
 ![Belgeler sekmesi: paket, tip ve nesne ağacı ile renkli ABAP kodu](docs/goruntuler/belge.png)
 
-- **Düzen:** Nesneler ağaçta **Paket > Tip > Nesne** sırasıyla durur. Paket, iş dosyasındaki "Nesneler" tablosundan veya nesnenin arşiv sayfasından okunur; bulunamazsa nesne "Paketi bilinmeyenler" altında görünür. `docs\kod` altındaki iş dosyaları, notlar, `docs` altındaki diğer konular ve uygulama kartları bunların altındadır.
+- **Düzen:** Nesneler ağaçta **Paket > Tip > Nesne** sırasıyla durur. Include'lar, onları çağıran programın altında listelenir (programın arşivdeki kodundaki `INCLUDE` satırlarından); programı arşivde olmayanlar "Include'lar" altında kalır. Paket, iş dosyasındaki "Nesneler" tablosundan veya nesnenin arşiv sayfasından okunur; bulunamazsa nesne "Paketi bilinmeyenler" altında görünür. `docs\kod` altındaki iş dosyaları, notlar, `docs` altındaki diğer konular ve uygulama kartları bunların altındadır.
 - **Nesne sayfası:** Nesnenin geçtiği bütün işleri yeniden eskiye toplar. Sınıfın her metodu ayrı açılır, ABAP kodu renkli gösterilir. Arama kodun içine de bakar.
 - **Kendiliğinden kayıt:** sap-adt ile bağlanan müşteride Claude'un aktive ettiği her nesne `docs\nesne` altına kaydedilir (Kurallar'da kapatılabilir). Başka bir işte değişen nesnenin önceki hâli saklanır.
 - **SAP'den al:** Var olan nesneleri ada veya request numarasına göre arşive kaydeder. SAP'de bir şey değiştirmez, Node.js 22.19 gerektirir.
 - **Not ekle:** Notlar `docs\notlar` altında md dosyası olur. Kokpit diğer belgeleri değiştirmez.
+- **Yenile:** Belgeleri klasörden yeniden okur. Sekme açılınca ve Kokpit penceresine dönünce de kendiliğinden yapılır.
 
 ## Fiori uygulamaları
 Müşteri sayfasındaki **Uygulamalar** sekmesi o müşterinin klasöründeki Fiori uygulamalarını gösterir.
@@ -81,7 +83,12 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 ![Kurallar sekmesi: request açıklaması kalıbı ve kural grupları](docs/goruntuler/kurallar.png)
 
 - **Request açıklaması kalıbı:** Sekmenin en üstünde girilir (varsayılan `<XX>:<GELİŞTİRİCİ>:<GG.AA.YYYY>:<AÇIKLAMA>`). Yeni request bu kalıpla açılır; adınızın kalıptaki yerinde geçmediği request'e yazılmaz.
-- **Nerede geçerli:** Kurallar yalnızca **sap-adt** sunucusuyla bağlanan müşterilerde uygulanır.
+- **Yapay zekâ nereden okur:** Müşteri klasöründeki `AGENTS.md` dosyasından. Oradaki tablo hangi işte hangi kural dosyasının okunacağını gösterir. Claude, Copilot, Codex veya Gemini oradan başlar ve yalnızca işine uyan dosyaları okur. Dosyalar müşteri eklenince, kural değişince ve Kokpit açılınca yenilenir; içerikleri **Talimatlar** sekmesinde görünür.
+- **sap-adt ile bağlanan müşteri** ajan kitiyle kurulur. Ortak kurallar, ajanlar ve skill'ler ana klasöre bir kez konur (`.ai-rules`, `.claude\agents`, `.claude\skills`); müşteri klasörleri oraya klasör bağlantısıyla bakar. Müşteriye özel kurallar `.ai-rules\local`, uygulama ayrıntıları `.ai-state\apps` altındadır. Ortak bir dosyayı elle değiştirirseniz Kokpit üzerine yazmaz, yeni sürümü yanına `.yeni` uzantısıyla koyar.
+- **vsp ile bağlanan müşteride** (ör. ECC) kurallar `.ai-rules\kokpit` altında konu başına ayrı dosyadadır.
+- **Yeni müşteri:** Geliştirme sistemi şifresiyle eklenirse Kokpit sistemi okur, sap-adt'ye geçirir ve kiti kurar. SAP'ye ulaşılamazsa müşteri vsp ile eklenir; sonradan **sap-adt'ye geç** ile tamamlanır.
+- **Denetim:** **sap-adt** ile bağlanan müşteride kuralları sunucu da denetler; uymayan yazma reddedilir. **vsp** ile bağlanan müşteride kurallar yalnızca yazılı talimattır.
+- **Arşivin yeri:** Claude'un dosya araçları `.abap` dosyası ve `arşiv` klasörü oluşturamaz; yasak `.claude\settings.local.json` dosyasına yazılır. Kod `docs\nesne` altına kaydedilir.
 - **sap-adt'ye geç:** Müşteriyi vsp'den geçiren buton. Bir şey sorulmaz: adres, client, kullanıcı, paketler ve şifre bugünkü bağlantılardan, SID SAP'den okunan bilgiden gelir; sunucunun sertifikası alınıp `.sap-adt` klasöründe saklanır ve sonraki bağlantılarda yalnızca o kabul edilir. Sertifika yenilenirse sistem kartındaki **Sertifika > Değiştir > Sunucudan al** kullanılır. Geçiş için VPN'in açık olması ve [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
 
 ## Ayarlar

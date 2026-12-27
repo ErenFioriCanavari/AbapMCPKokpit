@@ -9,13 +9,17 @@ mod belge;
 mod bilgi;
 mod bildirim;
 mod cloud;
+mod detay;
 mod dil;
 mod dosya;
 mod duzenle;
 mod gecmis;
 mod guncelle;
 mod islem;
+mod kit;
 mod kullanim;
+mod kural;
+mod md;
 mod musteri;
 mod paylas;
 mod gui;
@@ -64,12 +68,12 @@ fn arg_customer(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
-/// MCP ana klasörü: GENEL_KURALLAR.md içeren ilk üst klasör (exe'nin yanından aranır; geliştirme derlemesinde kaynak koddan da).
+/// MCP ana klasörü: Kokpit'in işaretini taşıyan ilk üst klasör (exe'nin yanından aranır; geliştirme derlemesinde kaynak koddan da).
 fn find_mcp_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("SAP_KOKPIT_MCP") {
         return Some(PathBuf::from(p));
     }
-    let from = |start: &Path| start.ancestors().find(|d| d.join("GENEL_KURALLAR.md").is_file()).map(Path::to_path_buf);
+    let from = |start: &Path| start.ancestors().find(|d| guncelle::is_marked(d)).map(Path::to_path_buf);
     std::env::current_exe()
         .ok()
         .and_then(|e| from(&e))
@@ -115,7 +119,15 @@ fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<Str
             return Err(format!("{a} uygulaması bulunamadı; Yenile'ye basın."));
         }
     }
-    let mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref())?;
+    // Claude güncel kurallar olmadan açılmaz. VS Code açılır: bozuk ayar dosyası orada düzeltilebilsin.
+    let kurallar = if islem == "klasor" { Ok(()) } else { kural::sync(&p.mcp, &p.kokpit, &id).map(|_| ()) };
+    if islem == "claude" {
+        kurallar.clone()?;
+    }
+    let mut mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref())?;
+    if let Err(e) = kurallar {
+        mesaj = format!("Kurallar güncellenemedi: {e}");
+    }
     if islem != "klasor" {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let _ = son::record(&p.kokpit, &id, ms); // kayıt yazılamasa da müşteri açıldı
@@ -137,6 +149,12 @@ fn mcp_klasoru_ac(p: State<'_, Paths>) -> Result<(), String> {
 fn kurallar(p: State<'_, Paths>, id: String) -> Result<String, String> {
     musteri::find(&p.mcp, &id)?;
     dosya::read_text(&p.mcp.join(&id).join("CLAUDE.md")).ok_or_else(|| "CLAUDE.md bulunamadı.".into())
+}
+
+/// Kokpit'in yazdığı kural dosyaları. Henüz yazılmadıysa şimdi yazılır.
+#[tauri::command]
+fn kokpit_kurallari(p: State<'_, Paths>, id: String) -> Result<Vec<kural::RuleFile>, String> {
+    kural::sync(&p.mcp, &p.kokpit, &id)
 }
 
 #[tauri::command]
@@ -530,7 +548,11 @@ fn aktarim_ozeti(metin: String) -> Result<paylas::Preview, String> {
 #[tauri::command]
 async fn musteri_al(p: State<'_, Paths>, metin: String, kullanici: String) -> Result<String, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || paylas::import(&mcp, &kokpit, &metin, &kullanici)).await
+    arka_planda(move || {
+        let id = paylas::import(&mcp, &kokpit, &metin, &kullanici)?;
+        let _ = kural::sync(&mcp, &kokpit, &id); // müşteri eklendi; yazılamadıysa açılırken yeniden denenir
+        Ok(id)
+    }).await
 }
 
 #[tauri::command]
@@ -554,8 +576,19 @@ fn renk_degistir(p: State<'_, Paths>, id: String, renk: String) -> Result<(), St
 async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
-        let a = sistem::add(&mcp, &kokpit, &bilgi, kasa::write)?;
+        let mut a = sistem::add(&mcp, &kokpit, &bilgi, kasa::write)?;
+        if a.yeni && bilgi.rol == "Dev" {
+            // Yeni müşteri ajan kitiyle kurulur; bunun için SAP'ye sap-adt ile bağlanması gerekir.
+            match yeni_kurulum(&mcp, &kokpit, &a) {
+                Ok(n) => a.notlar.extend(n),
+                Err(e) => a.notlar.extend(["Müşteri şimdilik vsp ile bağlanıyor; ajan kiti kurulmadı. Nedeni aşağıdadır; giderilirse müşteri sayfasındaki \"sap-adt'ye geç\" ile tamamlanır.".into(), e]),
+            }
+        }
         adt::pin_if_missing(&mcp, &kokpit, &a.id, &a.sistem);
+        // Sistem eklendi; kurallar yazılamadıysa bu, eklemeyi geri almaz ama söylenir.
+        if let Err(e) = kural::sync(&mcp, &kokpit, &a.id) {
+            a.notlar.push(format!("Kurallar yazılamadı: {e}"));
+        }
         Ok(a)
     }).await
 }
@@ -593,13 +626,17 @@ fn ayarlar(p: State<'_, Paths>) -> ayar::Settings {
 
 #[tauri::command]
 fn gelistirici_kaydet(p: State<'_, Paths>, ad: String) -> Result<String, String> {
-    ayar::set_developer(&p.kokpit, &ad)
+    let r = ayar::set_developer(&p.kokpit, &ad)?;
+    kural::sync_all(&p.mcp, &p.kokpit);
+    Ok(r)
 }
 
 /// Boş `kalip` varsayılana döner.
 #[tauri::command]
 fn request_kalibi_kaydet(p: State<'_, Paths>, kalip: String) -> Result<String, String> {
-    ayar::set_request_pattern(&p.kokpit, &kalip)
+    let r = ayar::set_request_pattern(&p.kokpit, &kalip)?;
+    kural::sync_all(&p.mcp, &p.kokpit);
+    Ok(r)
 }
 
 /// `musteri` boşsa bütün müşteriler için.
@@ -608,12 +645,16 @@ fn kural_degistir(p: State<'_, Paths>, musteri: Option<String>, kural: String, a
     if let Some(id) = &musteri {
         musteri::find(&p.mcp, id)?;
     }
-    ayar::set_rule(&p.kokpit, musteri.as_deref(), &kural, acik)
+    ayar::set_rule(&p.kokpit, musteri.as_deref(), &kural, acik)?;
+    kural::sync_all(&p.mcp, &p.kokpit);
+    Ok(())
 }
 
 #[tauri::command]
 fn kurallari_sifirla(p: State<'_, Paths>, musteri: Option<String>) -> Result<(), String> {
-    ayar::reset_rules(&p.kokpit, musteri.as_deref())
+    ayar::reset_rules(&p.kokpit, musteri.as_deref())?;
+    kural::sync_all(&p.mcp, &p.kokpit);
+    Ok(())
 }
 
 #[tauri::command]
@@ -632,6 +673,32 @@ async fn sertifika_al(p: State<'_, Paths>, id: String, sistem: String, onay: boo
     }).await
 }
 
+/// Yeni müşterinin sistemini okur ve müşteriyi sap-adt'ye geçirir. Olmazsa müşteri vsp ile çalışır durumda kalır.
+fn yeni_kurulum(mcp: &Path, kokpit: &Path, a: &sistem::Added) -> Result<Vec<String>, String> {
+    let c = musteri::find(mcp, &a.id)?;
+    let s = musteri::find_system(&c, &a.sistem)?;
+    if s.live {
+        return Err("Canlı sistem sap-adt sunucusuna eklenmez.".into());
+    }
+    if !s.cred_saved {
+        return Err("Şifre girilmediği için sistemin sürümü okunamadı.".into());
+    }
+    adt::check_node()?;
+    // Eski sürümler (ECC) sap-adt ile çalışmaz; sürüm okunmadan geçilmez.
+    bilgi::read(mcp, kokpit, &a.id, &s)?;
+    guncelle::ensure_server(&kokpit.join("bin"), VERSION)?;
+    let notlar = adt::migrate(mcp, kokpit, &a.id, &adt::Migration { sid: String::new() })?;
+    // Az önce Kokpit yazdı; ajan kitinin şablonundan yeniden kurulur.
+    let _ = std::fs::remove_file(mcp.join(&a.id).join("CLAUDE.md"));
+    Ok(notlar)
+}
+
+/// Uygulama tablosunu, notlarını ve ayrıntılarını yeniler (app-sync skill'i çağırır): `Kokpit.exe --uygulamalar <müşteri>`.
+fn uygulamalari_yenile(mcp: &Path, kokpit: &Path, id: &str) -> Result<(), String> {
+    kural::sync(mcp, kokpit, id)?;
+    uygulama::write_table(&mcp.join(&musteri::find(mcp, id)?.id))
+}
+
 /// Müşteriyi vsp'den sap-adt sunucusuna geçirir; sunucu dosyası yoksa önce bu sürümünkini indirir.
 #[tauri::command]
 async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Result<Vec<String>, String> {
@@ -645,7 +712,11 @@ async fn adt_gecir(p: State<'_, Paths>, id: String, bilgi: adt::Migration) -> Re
         if let Some(s) = main {
             bilgi::read(&mcp, &kokpit, &id, &s).map_err(|e| format!("{} sisteminin bilgileri okunamadı: {e}", s.name))?;
         }
-        adt::migrate(&mcp, &kokpit, &id, &bilgi)
+        let mut notlar = adt::migrate(&mcp, &kokpit, &id, &bilgi)?;
+        if let Err(e) = kural::sync(&mcp, &kokpit, &id) {
+            notlar.push(format!("Kurallar güncellenemedi: {e}"));
+        }
+        Ok(notlar)
     })
     .await
 }
@@ -717,6 +788,17 @@ fn dil_kaydet(p: State<'_, Paths>, dil: String) -> Result<(), String> {
     ayar::set_language(&p.kokpit, &dil)
 }
 
+/// Başlık çubuğunun rengi (Windows 11). Eski Windows'ta çağrı etkisizdir.
+#[tauri::command]
+fn baslik_rengi(w: tauri::WebviewWindow, r: u8, g: u8, b: u8) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+    let hwnd = w.hwnd().map_err(|e| e.to_string())?;
+    let color = u32::from_le_bytes([r, g, b, 0]);
+    // SAFETY: pencere açıktır; değer 4 baytlık COLORREF'tir ve çağrı boyunca yaşar.
+    unsafe { DwmSetWindowAttribute(hwnd.0 as _, DWMWA_CAPTION_COLOR as u32, (&color as *const u32).cast(), 4) };
+    Ok(())
+}
+
 #[tauri::command]
 fn tema_kaydet(p: State<'_, Paths>, w: tauri::WebviewWindow, tema: String) -> Result<(), String> {
     ayar::set_theme(&p.kokpit, &tema)?;
@@ -732,7 +814,19 @@ fn main() {
     guncelle::wait_for_previous(&std::env::args().collect::<Vec<_>>());
     let mcp = find_mcp_dir().unwrap_or_default();
     let kokpit = mcp.join("_kokpit");
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--uygulamalar") {
+        let r = args.get(i + 1).ok_or("Müşteri adı yok.".to_string()).and_then(|id| uygulamalari_yenile(&mcp, &kokpit, id));
+        if let Err(e) = &r {
+            eprintln!("{e}");
+        }
+        std::process::exit(r.is_err().into());
+    }
     let tema = ayar::read(&kokpit).tema;
+    if kokpit.is_dir() {
+        guncelle::upgrade_rules(&mcp);
+        kural::sync_all(&mcp, &kokpit);
+    }
     tauri::Builder::default()
         // İkinci kez açılırsa yeni pencere yerine mevcut pencere öne gelsin.
         // Müşteri adıyla açılmışsa (ör. masaüstü kısayolu) o sayfaya geç.
@@ -775,6 +869,7 @@ fn main() {
             son_calisma,
             mcp_klasoru_ac,
             kurallar,
+            kokpit_kurallari,
             sifre_kaydet,
             sifre_sil,
             sap_listesi,
@@ -816,6 +911,7 @@ fn main() {
             request_kalibi_kaydet,
             dil,
             dil_kaydet,
+            baslik_rengi,
             tema_kaydet,
             kullanim_goster,
             kural_degistir,

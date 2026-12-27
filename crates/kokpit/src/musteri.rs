@@ -1,6 +1,6 @@
 //! Müşteri klasörlerini okuma ve yönetilebilir ayarları (paketler, salt okunur) değiştirme.
 
-use crate::{adt, bilgi, dosya};
+use crate::{adt, bilgi, dosya, kit};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -160,8 +160,24 @@ pub fn is_customer_dir(p: &Path) -> bool {
     p.is_dir() && p.file_name().is_some_and(|n| is_customer_name(&n.to_string_lossy())) && !p.join("_kokpit").is_dir()
 }
 
-fn vault_users() -> HashMap<String, String> {
-    kasa::list(&format!("{}*", kasa::PREFIX)).into_iter().collect()
+/// Kasadaki kayıtların adı ve kullanıcısı. Windows kayıt adında büyük/küçük harf ayırmaz ve var olan kaydı
+/// güncellerken eski yazımı korur: `SAP-Kokpit:ornek:…` kaydı `Ornek` klasörünün de kaydıdır.
+#[derive(Default)]
+pub struct Vault(HashMap<String, String>);
+
+impl Vault {
+    pub fn new(list: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(list.into_iter().map(|(t, u)| (t.to_lowercase(), u)).collect())
+    }
+
+    /// Kaydın kullanıcısı; kayıt yoksa `None`.
+    pub fn user(&self, target: &str) -> Option<String> {
+        self.0.get(&target.to_lowercase()).cloned()
+    }
+}
+
+fn vault_users() -> Vault {
+    Vault::new(kasa::list(&format!("{}*", kasa::PREFIX)))
 }
 
 pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
@@ -178,7 +194,7 @@ pub fn scan(mcp_dir: &Path) -> Vec<Customer> {
 }
 
 /// Tek bir müşteri klasörünü okur. Okunamayan ayarlar `problems` listesine yazılır.
-fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) -> Customer {
+fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
     let dir = mcp_dir.join(name);
     let mut problems = Vec::new();
     let ws_path = workspace_file(&dir);
@@ -293,8 +309,9 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
                 if own_url.is_none() && env.get("SAP_URL").unwrap_or("").is_empty() {
                     c.problems.push(format!("{sname}: .env dosyasında SAP_URL yok."));
                 }
-                let cred_saved = cred_target.as_ref().map(|t| vault.contains_key(t)).unwrap_or(false);
-                let cred_user = cred_target.as_ref().and_then(|t| vault.get(t)).cloned().unwrap_or_default();
+                let saved = cred_target.as_ref().and_then(|t| vault.user(t));
+                let cred_saved = saved.is_some();
+                let cred_user = saved.unwrap_or_default();
                 let user_flag = arg_value(&args, "--user");
                 let user = effective_user(user_flag.as_deref(), &cred_user, &from_env("SAP_USER"));
                 c.systems.push(System {
@@ -332,6 +349,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &HashMap<String, String>) ->
         }
         bilgi::attach(&dir, &mut c.systems, &mut c.problems);
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
+            kit::problems(mcp_dir, &dir, &mut c.problems);
             for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
                 c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
             }

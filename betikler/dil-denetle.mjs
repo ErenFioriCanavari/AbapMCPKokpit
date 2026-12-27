@@ -61,7 +61,7 @@ src.split('\n').forEach((l, n) => {
 // ---------- Rust mesajları ve kural listesi ----------
 
 // Dosyaya yazılan veya dosyada aranan metinler ekrana mesaj olarak gelmez.
-const FILE_TEXT = /^\{"settings|\n|^\||^#|^- |^[<{`]|KOKPIT|MCP bağlantı|^MÜŞTERİ$|^İ|^—$|drive|^(Müşteri|Şirket içi) sistem|^Bağlantı:$|^(canlı sistem|test sistemi|geliştirme sistemi)$|dosyasında$|^ Salt okunurdur|^geliş$|^(veri öğesi|arama yardımı|yapı|sınıf|arayüz|Tür|Modül|İş|Kayıt|Sınıf|Yapı|Sözlük|Mesaj sınıfı|MCP sunucusu|Diğer)$|^\ufeff|söz dizimi|^SAP Kokpit başlatılamadı$/;
+const FILE_TEXT = /^\{"settings|\n|^\||^#|^- |^[<{`]|KOKPIT|MCP bağlantı|^MÜŞTERİ$|^İ|^—$|drive|^(Müşteri|Şirket içi) sistem|^Bağlantı:$|^(canlı sistem|test sistemi|geliştirme sistemi)$|dosyasında$|^ Salt okunurdur|^geliş$|^(veri öğesi|arama yardımı|yapı|sınıf|arayüz|Tür|Modül|İş|Kayıt|Sınıf|Yapı|Sözlük|Mesaj sınıfı|MCP sunucusu|Diğer)$|^\ufeff|söz dizimi|^SAP Kokpit başlatılamadı$|^Edit\(|^yazan: SAP|^Konusu işe uyuyorsa$|^Genel kurallar \(|^Uyulacak kurallar ve|^ (Değişken `LV_|`PP` yerine|Biçimi: `)|^<GELİŞTİRİCİ>$|^(Şablon|henüz uygulama yok|UI5 deploy aracı|SAPUI5 sürümü \(sistem\)|Uygulama notları|Müşteri profili)$|^ \(paylaşılan:|^Bu müşterinin (UI5 mimarisi|iş süreçleri):|^Ortak kurallardan \(|^_Uygulama yok|^\*\*(Her iş|SAP veya kod işi)\*\*:|^Arşivleme, kodu/;
 for (const f of fs.readdirSync(new URL('crates/kokpit/src/', root))) {
   const code = read(`crates/kokpit/src/${f}`).split(/\n(?=#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod )/)[0].replace(/^\s*\/\/.*$/gm, '').replace(/'\\?"'/g, '0');
   for (const m of code.matchAll(/\br(#*)"([^]*?)"\1(?!#)|"((?:[^"\\]|\\[^])*)"/g)) {

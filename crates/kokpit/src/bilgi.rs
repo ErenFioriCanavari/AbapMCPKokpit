@@ -413,6 +413,14 @@ pub fn sync(mcp: &Path, kokpit: &Path, id: &str) -> Result<Option<String>, Strin
     }
     let before = old.clone().unwrap_or_else(|| format!("# {id}\n"));
     let after = put_block(&before, new.as_deref());
+    if name == "AGENTS.md" {
+        // Bölüm eskiden CLAUDE.md'deydi; iki yerde iki ayrı değer kalmasın.
+        let claude = dir.join("CLAUDE.md");
+        if let Some(t) = dosya::read_text(&claude).filter(|t| find_block(t).is_some()) {
+            dosya::backup(kokpit, id, &claude)?;
+            dosya::write_safe(&claude, &put_block(&t, None)).map_err(|e| format!("CLAUDE.md yazılamadı: {e}"))?;
+        }
+    }
     if after == before {
         return Ok(None);
     }

@@ -41,6 +41,11 @@ pub struct Added {
     pub sistem: String,
     /// Şifre kasaya yazılamadıysa nedeni.
     pub uyari: Option<String>,
+    /// Müşteri klasörü bu eklemeyle oluştu.
+    #[serde(skip)]
+    pub yeni: bool,
+    /// Kurulumun notları (ör. neden vsp'de kaldığı).
+    pub notlar: Vec<String>,
 }
 
 /// Klasör adı: Türkçe harfler sadeleşir, kalanlar tire olur ("İğde A.Ş." -> "Igde-A-S").
@@ -254,9 +259,9 @@ fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) ->
     let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
     let pk = r.paketler.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     format!(
-        "# {id}: Proje Kuralları\n\nGenel kurallar (`MCP\\GENEL_KURALLAR.md`) geçerlidir. Bu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
+        "# {id}: Proje Kuralları\n\nBu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
          ## Sistem\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. Erişim için VPN gerekebilir.\n\
-         - İzin verilen paketler: {pk}.\n\n## İsimlendirme\n- Genel kuraldaki modül ön eki geçerli (`ZPP_`, `ZMM_` ...).\n",
+         - İzin verilen paketler: {pk}.\n",
         role_text(&r.rol), r.client
     )
 }
@@ -300,7 +305,7 @@ pub fn add(
     } else {
         save_password(&kasa::target(&id, &sistem), &r.kullanici, &r.sifre).err()
     };
-    Ok(Added { id, sistem, uyari })
+    Ok(Added { id, sistem, uyari, yeni: existing.is_none(), notlar: vec![] })
 }
 
 fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String]) -> Result<String, String> {
@@ -374,7 +379,8 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     if let Some(s) = c.systems.iter().filter(same_host).find(|s| s.client == r.client) {
         return Err(format!("Bu sistem zaten ekli: {} · {}", c.id, s.name));
     }
-    if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
+    // Canlı sistem o sunucuya eklenmez; vsp'de kilitli salt okunur durur.
+    if r.rol != "Prod" && c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
         return adt::add_system(mcp_dir, kokpit_dir, &c.id, &r.rol, &r.url, &r.client, &r.kullanici);
     }
     let dir = mcp_dir.join(&c.id);
@@ -740,7 +746,7 @@ mod tests {
         let set = fs::read_to_string(d.0.join("Ornek").join(".claude").join("settings.local.json")).unwrap();
         assert!(set.contains("SAP-Prod") && set.contains("SAP-Dev-ABC"));
         let md = fs::read_to_string(d.0.join("Ornek").join("CLAUDE.md")).unwrap();
-        assert!(md.find("Ek bağlantı").unwrap() < md.find("## İsimlendirme").unwrap());
+        assert!(md.find("## Sistem").unwrap() < md.find("Ek bağlantı").unwrap());
         assert_eq!(dosya::backups(&k.join("yedek").join("Ornek")).len(), 2);
     }
 

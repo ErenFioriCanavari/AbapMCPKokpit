@@ -25,3 +25,8 @@ target/
 
 # Son açılan müşteriler: müşteri adı içerir
 /son.json
+
+# Ajan kitinin ham hâli ve onu temizleyen betik: ikisi de kişi ve müşteri adları içerir.
+# Kokpit'e giren temiz sürüm: crates/kokpit/sablon/kit
+/betikler/sap-ajan-kit/
+/betikler/kit-hazirla.mjs

@@ -1,7 +1,7 @@
 //! Fiori (UI5) uygulamaları: müşteri klasöründekileri listeleme, SAP'deki BSP uygulamasını indirme,
 //! bilgisayardaki bir uygulamayı müşteri klasörüne kopyalama. SAP'den yalnızca okunur.
 
-use crate::dosya;
+use crate::{detay, dosya, md};
 use crate::musteri::System;
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -26,7 +26,7 @@ pub struct App {
     pub bsp: String,
     pub paket: String,
     #[serde(skip)]
-    servisler: Vec<String>,
+    pub servisler: Vec<String>,
 }
 
 /// SAP'deki bir BSP uygulaması.
@@ -58,7 +58,7 @@ pub struct Candidate {
 // ---------- Yerel uygulamalar ----------
 
 /// `key: değer` satırının değeri: tırnaksız, sondaki açıklama atılmış.
-fn yaml_scalar(line: &str, key: &str) -> Option<String> {
+pub fn yaml_scalar(line: &str, key: &str) -> Option<String> {
     let v = line.trim().strip_prefix(key)?.strip_prefix(':')?.trim();
     let v = match v.chars().next() {
         Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
@@ -650,7 +650,6 @@ fn project_files(app: &Path, c: &Conn, bsp: &str, d: &Download) -> Result<(), St
 // ---------- Uygulama tablosu ----------
 
 const MARK: &str = "<!-- AUTO:UYGULAMALAR:START";
-const END: &str = "<!-- AUTO:UYGULAMALAR:END -->";
 
 fn table(apps: &[App]) -> String {
     let cell = |s: &str| if s.is_empty() { "—".to_string() } else { format!("`{}`", s.replace(['|', '`', '\n'], " ")) };
@@ -659,24 +658,42 @@ fn table(apps: &[App]) -> String {
         let s = if a.servisler.is_empty() { "—".into() } else { a.servisler.iter().map(|s| cell(s)).collect::<Vec<_>>().join(", ") };
         t += &format!("\n| `{}/` | {} | {s} | {} | {} |", a.klasor, cell(&a.app_id), cell(&a.bsp), cell(&a.paket));
     }
+    let mut shared: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for a in apps {
+        for s in &a.servisler {
+            shared.entry(s).or_default().push(&a.klasor);
+        }
+    }
+    shared.retain(|_, l| l.len() > 1);
+    if !shared.is_empty() {
+        t += "\n\n**Paylaşılan servisler**: servis değişikliği bu uygulamaların hepsini etkiler:";
+        t += &shared.iter().map(|(s, l)| format!("\n- {}: {}", cell(s), l.join(", "))).collect::<String>();
+    }
     t
 }
 
-fn insert_table(md: &str, apps: &[App]) -> String {
-    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
-    let block = format!("{MARK} - SAP Kokpit yeniler, elle düzenleme -->\n{}\n{END}", table(apps)).replace('\n', eol);
-    if let Some((a, b)) = md.find(MARK).and_then(|a| Some((a, a + md[a..].find(END)? + END.len()))) {
-        return format!("{}{block}{}", &md[..a], &md[b..]);
+fn insert_table(md: &str, apps: &[App], details: bool) -> String {
+    let mut body = if apps.is_empty() { "_Uygulama yok (webapp\\manifest.json içeren alt klasör bulunamadı)._".into() } else { table(apps) };
+    if details && !apps.is_empty() {
+        body += "\n\n**Ayrıntı** (script → backend, deploy hedefi, eski dosyalar): `.ai-state/apps/<klasör>.md`; yalnızca üzerinde çalışılan uygulamanın dosyası okunur.";
     }
-    format!("{}{eol}{eol}## Uygulamalar{eol}{eol}{block}{eol}", md.trim_end())
+    md::keep_eol(md, |t| md::put_auto(t, "UYGULAMALAR", "Uygulamalar", &body))
 }
 
-/// Uygulama tablosunu AGENTS.md'ye (yoksa CLAUDE.md'ye) yazar; ikisi de yoksa bir şey yapmaz.
-fn write_table(dir: &Path) -> Result<(), String> {
-    for f in ["AGENTS.md", "CLAUDE.md"] {
+/// Uygulama tablosunu AGENTS.md'ye (yoksa CLAUDE.md'ye) yazar; ikisi de yoksa bir şey yapmaz. Tablo zaten birindeyse orada kalır.
+pub fn write_table(dir: &Path) -> Result<(), String> {
+    let apps = list(dir);
+    // `.ai-state` ajan kitiyle kurulan müşteride vardır.
+    let details = dir.join(".ai-state").is_dir();
+    if details {
+        detay::write(dir, &apps)?;
+    }
+    let has = |f: &str| fs::read_to_string(dir.join(f)).is_ok_and(|t| t.contains(MARK));
+    let order = if !has("AGENTS.md") && has("CLAUDE.md") { ["CLAUDE.md", "AGENTS.md"] } else { ["AGENTS.md", "CLAUDE.md"] };
+    for f in order {
         let p = dir.join(f);
         if let Ok(old) = fs::read_to_string(&p) {
-            let new = insert_table(&old, &list(dir));
+            let new = insert_table(&old, &apps, details);
             return if new == old { Ok(()) } else { dosya::write_safe(&p, &new).map_err(|e| format!("Uygulama eklendi ama {f} güncellenemedi: {e}")) };
         }
     }
@@ -686,6 +703,8 @@ fn write_table(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const END: &str = "<!-- AUTO:UYGULAMALAR:END -->";
 
     /// Elle: gerçek bir sistemin yanıt biçimlerini gösterir (KOKPIT_URL, KOKPIT_CLIENT, KOKPIT_KASA).
     #[test]

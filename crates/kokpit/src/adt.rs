@@ -2,10 +2,9 @@
 //! Müşteri başına tek MCP sunucusu vardır; sistemleri config.json'dadır. Şifreyi vsp-baslat.exe kasadan verir.
 
 use crate::{arsiv, bilgi, dosya, musteri};
-use musteri::{Customer, System};
+use musteri::{Customer, System, Vault};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,12 @@ pub const SERVER: &str = "sap-adt";
 pub const SERVER_FILE: &str = "sap-adt-mcp.mjs";
 pub const LAUNCHER: &str = "sap-adt";
 const NODE_MIN: (u32, u32) = (22, 19);
+
+/// Geçişte CLAUDE.md'nin sonuna eklenen bölüm. Ajan kiti kurulunca yerini kitin bölümleri alır.
+pub const APPROVAL: &str = "## Yazma onayı (sap-adt sunucusu)\n\
+    - Bağlantı: MCP sunucusu `sap-adt`; sistemleri `.sap-adt/config.json`, sistem bilgisi `AGENTS.md` dosyasındadır.\n\
+    - Onay her işlem için değil, iş başında bir kez `set_work_plan` ile alınır: nesne listesi ve transport. Listede olmayan nesne yeni onay ister.\n\
+    - Kod yazmadan önce `get_rules` ile geçerli kurallar okunur.\n";
 
 /// Açılsa bile her kullanımda sorulacak araçlar: iş planı onayı, request ve debug.
 const ASK: [&str; 14] = [
@@ -48,7 +53,7 @@ fn load(dir: &Path) -> Result<Value, String> {
 }
 
 /// Müşterinin config.json'daki sistemleri. Hatalar `problems` listesine yazılır.
-pub fn systems(dir: &Path, customer: &str, vault: &HashMap<String, String>, problems: &mut Vec<String>) -> Vec<System> {
+pub fn systems(dir: &Path, customer: &str, vault: &Vault, problems: &mut Vec<String>) -> Vec<System> {
     let config = match load(dir) {
         Ok(c) => c,
         Err(e) => {
@@ -61,7 +66,7 @@ pub fn systems(dir: &Path, customer: &str, vault: &HashMap<String, String>, prob
     let main = config["defaultSystem"].as_str().unwrap_or("");
     config["systems"].as_object().into_iter().flatten().map(|(name, s)| {
         let target = kasa::target(customer, name);
-        let saved = vault.get(&target).cloned();
+        let saved = vault.user(&target);
         let user = text(&s["user"]);
         if saved.as_ref().is_some_and(|u| !u.eq_ignore_ascii_case(&user)) {
             problems.push(format!("{name}: kasadaki kullanıcı config.json'dakiyle aynı değil. \"Şifreyi değiştir\" ile düzeltin."));
@@ -351,7 +356,7 @@ fn node_ok(version: &str) -> bool {
 }
 
 /// `| etiket | değer |` satırının değerini değiştirir; satır yoksa None.
-fn set_cell(text: &str, label: &str, value: &str) -> Option<String> {
+pub fn set_cell(text: &str, label: &str, value: &str) -> Option<String> {
     let mut done = false;
     let out = text.split_inclusive('\n').map(|l| {
         if done || l.trim_start().split('|').nth(1).is_none_or(|c| c.trim() != label) {
@@ -419,7 +424,7 @@ pub fn main_system(dir: &Path, c: &Customer) -> Option<System> {
         .or(listed.iter().find(|s| s.name.to_lowercase().contains("dev"))).or(listed.first()).map(|s| (*s).clone())
 }
 
-fn agents_section(main: &System, sid: &str) -> String {
+pub fn agents_section(main: &System, sid: &str) -> String {
     format!(
         "## Sistem ve bağlantı\n\nsap-adt sunucusu yazmadan önce bağlandığı sistemi bu tabloyla karşılaştırır.\n\n\
          | Alan | Değer |\n|---|---|\n| MCP bağlantı kimliği | {} |\n| SID | {sid} |\n| Client / dil | {} / TR |\n| ADT URL | {} |\n\n\
@@ -550,10 +555,7 @@ pub(crate) fn migrate_with(mcp_dir: &Path, kokpit_dir: &Path, id: &str, req: &Mi
     }
     let rules = dir.join("CLAUDE.md");
     if let Some(md) = dosya::read_text(&rules).filter(|t| !t.contains("set_work_plan")) {
-        let new = md.trim_end().to_string() + "\n\n## Yazma onayı (sap-adt sunucusu)\n\
-            - Bağlantı: MCP sunucusu `sap-adt`; sistemleri `.sap-adt/config.json`, sistem bilgisi `AGENTS.md` dosyasındadır.\n\
-            - Onay her işlem için değil, iş başında bir kez `set_work_plan` ile alınır: nesne listesi ve transport. Listede olmayan nesne yeni onay ister.\n\
-            - Kod yazmadan önce `get_rules` ile geçerli kurallar okunur.\n";
+        let new = md.trim_end().to_string() + "\n\n" + APPROVAL;
         if write(&rules, &new).is_err() {
             notes.push("CLAUDE.md güncellenemedi; yazma onayı bölümünü elle ekleyin.".into());
         }
@@ -657,6 +659,19 @@ pub(crate) mod tests {
     /// Geliştirme sunucusunun kendi sertifikası var, testinki genel olarak tanınıyor.
     fn migrate(m: &Path, k: &Path, id: &str, r: &Migration) -> Result<Vec<String>, String> {
         migrate_with(m, k, id, r, |url| Ok(url.contains("//d").then(sert)))
+    }
+
+    /// Kasa eski kaydın yazımını korur: "a" adıyla girilen şifre "A" klasöründe de görünmeli.
+    #[test]
+    fn kasa_kaydinin_harf_buyuklugu_onemsizdir() {
+        let (d, k, a) = kur("adt-kasa-harf");
+        migrate(&d.0, &k, "A", &istek()).unwrap();
+        let vault = Vault::new([("SAP-Kokpit:a:sap-dev".to_string(), "U1".to_string())]);
+        let mut problems = vec![];
+        let list = systems(&a, "A", &vault, &mut problems);
+        let sis = |n: &str| list.iter().find(|s| s.name == n).unwrap();
+        assert!(sis("SAP-Dev").cred_saved && sis("SAP-Dev").cred_user == "U1");
+        assert!(!sis("SAP-Test").cred_saved);
     }
 
     fn oku(p: PathBuf) -> Value {

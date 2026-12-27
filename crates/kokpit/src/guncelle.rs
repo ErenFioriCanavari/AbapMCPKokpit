@@ -24,7 +24,7 @@ pub const FILES: [&str; 2] = ["vsp-baslat.exe", "Kokpit.exe"];
 const VSP_URL: &str = "https://github.com/oisee/vibing-steampunk/releases/download/v2.61.0/vsp-windows-amd64.exe";
 const VSP_SHA256: &str = "60c6de8551f8036cee9b8c9299a314f57684d45b133898e5592c280e8c3f2586";
 
-const RULES: &str = include_str!("../sablon/GENEL_KURALLAR.md");
+const AGENTS: &str = include_str!("../sablon/AGENTS.md");
 const CLAUDE: &str = include_str!("../sablon/CLAUDE.md");
 
 #[derive(Deserialize, Debug)]
@@ -59,6 +59,11 @@ fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
     let len = u32::try_from(data.len()).map_err(|_| "Dosya çok büyük.")?;
     let r = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, ptr::null(), 0, data.as_ptr(), len, out.as_mut_ptr(), 32) };
     if r == 0 { Ok(out) } else { Err(format!("Özet hesaplanamadı ({r:#x})")) }
+}
+
+/// Metnin SHA-256 özeti.
+pub fn text_hash(text: &str) -> Result<String, String> {
+    Ok(hex(&sha256(text.as_bytes())?))
 }
 
 fn file_hash(path: &Path) -> Result<String, String> {
@@ -336,15 +341,59 @@ fn setup_with(mcp: &Path, self_exe: &Path, r: &Release, get: &dyn Fn(&str, &Path
     Ok(bin.join("Kokpit.exe"))
 }
 
-/// Kurallar en son yazılır: klasör ancak kurulum tamamsa MCP klasörü sayılır.
-pub fn write_rules(mcp: &Path) -> Result<(), String> {
-    for (name, text) in [("CLAUDE.md", CLAUDE), ("GENEL_KURALLAR.md", RULES)] {
-        let p = mcp.join(name);
-        if !p.exists() {
-            dosya::write_safe(&p, text).map_err(|e| format!("{name} yazılamadı: {e}"))?;
-        }
+/// Önceki sürümlerin GENEL_KURALLAR.md şablonları (satır sonu LF iken SHA-256).
+const OLD_RULES: [&str; 3] = [
+    "1270c478f7314a3dcdfc08b19bee842bf10df4b1be753677de66939abfab4acf",
+    "5fabef9134bc0d16f4f3be2555eb06a4614a63e7ad0f4d7a3833593ac2fe977b",
+    "b13b4e89610f60c2ccf3828e6e9dbc12a1f720fca9086340a01f75579df8c467",
+];
+/// O sürümlerin ana klasöre yazdığı CLAUDE.md.
+const OLD_CLAUDE: &str = "57eb0700d68cefaaa22f4ab55961fd456a9dac6f2fb416f36b4cf2cf0b82a046";
+const OLD_FILE: &str = "GENEL_KURALLAR.md";
+/// AGENTS.md içindeki bu satır klasörü Kokpit kökü yapar.
+const ROOT_MARK: &str = "<!-- KOKPIT:KOK";
+
+/// Kokpit'in ana klasörü mü? Önceki sürümlerde işaret GENEL_KURALLAR.md dosyasıydı.
+pub fn is_marked(dir: &Path) -> bool {
+    dir.join(OLD_FILE).is_file() || dosya::read_text(&dir.join("AGENTS.md")).is_some_and(|t| t.contains(ROOT_MARK))
+}
+
+/// Tek parça GENEL_KURALLAR.md'den geçiş: hiç değiştirilmemişse kaldırılır, kullanıcının düzenlediği kalır.
+pub fn upgrade_rules(mcp: &Path) {
+    let old = mcp.join(OLD_FILE);
+    let is = |p: &Path, list: &[&str]| dosya::read_text(p).is_some_and(|t| sha256(t.replace("\r\n", "\n").as_bytes()).is_ok_and(|h| list.contains(&hex(&h).as_str())));
+    let unchanged = is(&old, &OLD_RULES);
+    if old.exists() && !unchanged {
+        let _ = write_rules(mcp); // CLAUDE.md onu yüklemeyi sürdürür
+        return;
     }
-    Ok(())
+    let claude = mcp.join("CLAUDE.md");
+    // Yazılamazsa sonraki açılışta yeniden denenir; işaret yerine konmadan eskisi silinmez.
+    if is(&claude, &[OLD_CLAUDE]) && dosya::write_safe(&claude, CLAUDE).is_err() {
+        return;
+    }
+    if write_rules(mcp).is_ok() && unchanged {
+        let _ = fs::remove_file(&old);
+    }
+}
+
+/// AGENTS.md en son yazılır: klasör ancak kurulum tamamsa ana klasör sayılır. Var olan metin kalır.
+pub fn write_rules(mcp: &Path) -> Result<(), String> {
+    let claude = mcp.join("CLAUDE.md");
+    if !claude.exists() {
+        dosya::write_safe(&claude, CLAUDE).map_err(|e| format!("CLAUDE.md yazılamadı: {e}"))?;
+    }
+    let p = mcp.join("AGENTS.md");
+    let old = dosya::read_text(&p);
+    if old.is_none() && p.exists() {
+        return Err("AGENTS.md okunamadı.".into());
+    }
+    let new = match old {
+        Some(t) if t.contains(ROOT_MARK) => return Ok(()),
+        Some(t) if !t.trim().is_empty() => format!("{}\n\n{AGENTS}", t.trim_end()),
+        _ => AGENTS.to_string(),
+    };
+    dosya::write_safe(&p, &new).map_err(|e| format!("AGENTS.md yazılamadı: {e}"))
 }
 
 /// Kokpit'i verilen klasöre kurar ve kurulan exe'nin yolunu döndürür.
@@ -618,7 +667,7 @@ mod tests {
         let vsp = hex(&sha256(b"vsp").unwrap());
         // Yarıda kalan kurulum klasörü "kurulu" saymaz, yeniden denenebilir.
         assert!(setup_with(&mcp, &inen, &s, &|_, _| Err("ağ yok".into()), &vsp).is_err());
-        assert!(!mcp.join("GENEL_KURALLAR.md").exists());
+        assert!(!is_marked(&mcp));
         let get = |ad: &str, to: &Path| {
             fs::write(to, if ad == "vsp.exe" { "vsp" } else { "b1" }).unwrap();
             Ok(true)
@@ -626,8 +675,14 @@ mod tests {
         let exe = setup_with(&mcp, &inen, &s, &get, &vsp).unwrap();
         assert_eq!(exe, mcp.join("_kokpit").join("bin").join("Kokpit.exe"));
         assert_eq!(fs::read_to_string(&exe).unwrap(), "k1");
-        assert!(fs::read_to_string(mcp.join("CLAUDE.md")).unwrap().contains("@GENEL_KURALLAR.md"));
+        assert!(is_marked(&mcp) && !mcp.join(OLD_FILE).exists() && fs::read_to_string(mcp.join("CLAUDE.md")).unwrap().contains("@AGENTS.md"));
         assert!(crate::musteri::scan(&mcp).is_empty());
+
+        // Önceki sürümün kullanıcıca düzenlenen dosyası kalır.
+        fs::write(mcp.join(OLD_FILE), "# benim\n").unwrap();
+        upgrade_rules(&mcp);
+        assert_eq!(fs::read_to_string(mcp.join(OLD_FILE)).unwrap(), "# benim\n");
+        fs::remove_file(mcp.join(OLD_FILE)).unwrap();
 
         // Yeni kurulumda hiç müşteri yokken sistem eklenebilir (vsp.exe _kokpit\tools'tan gelir).
         let yeni = crate::sistem::NewSystem {
@@ -639,9 +694,10 @@ mod tests {
         assert!(crate::musteri::find(&mcp, "Ilk").unwrap().problems.is_empty());
 
         // Yeniden kurulumda kullanıcının dosyaları kalır, hiçbir şey indirilmez.
-        fs::write(mcp.join("GENEL_KURALLAR.md"), "benim").unwrap();
+        let benim = format!("benim\n\n{ROOT_MARK} -->\n");
+        fs::write(mcp.join("AGENTS.md"), &benim).unwrap();
         setup_with(&mcp, &inen, &s, &|ad, _| panic!("indirilmemeli: {ad}"), &vsp).unwrap();
-        assert_eq!(fs::read_to_string(mcp.join("GENEL_KURALLAR.md")).unwrap(), "benim");
+        assert_eq!(fs::read_to_string(mcp.join("AGENTS.md")).unwrap(), benim);
 
         // Dolu klasör de kök olabilir; içindekilere dokunulmaz.
         fs::create_dir_all(d.0.join("Musteri")).unwrap();

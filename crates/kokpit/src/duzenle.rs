@@ -4,7 +4,7 @@
 //! Kasa işlemleri en sona bırakılır: olmazsa iş yine tamamlanmış sayılır ve nedeni uyarı olarak döner.
 
 use crate::sistem::{check_client, check_sid, copy_vsp, find_vsp, folder_name, normalize_url, pretty, set_address, set_client, upper_tr, write};
-use crate::{adt, ayar, dosya, musteri, son};
+use crate::{adt, ayar, dosya, kit, musteri, son};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -284,6 +284,7 @@ pub fn delete_customer(
     if let Some(vsp) = find_vsp(mcp_dir).filter(|_| !has_other_vsp(mcp_dir, id)) {
         copy_vsp(&vsp, kokpit_dir)?;
     }
+    kit::unlink(&dir)?;
     trash(&dir)?;
     if dir.exists() {
         return Err("Klasör silinemedi.".into());
@@ -410,6 +411,16 @@ pub fn update_customer(
             new = format!("# {new_id}:{rest}");
         }
         files.push(("CLAUDE.md".into(), "CLAUDE.md".into(), old, new));
+    }
+    for f in ["AGENTS.md", "GEMINI.md"] {
+        if dir.join(f).exists() {
+            let old = old_text(f)?;
+            let first = old.lines().next().unwrap_or("");
+            if first == format!("# {id}") {
+                let new = format!("# {new_id}{}", &old[first.len()..]);
+                files.push((f.into(), f.into(), old, new));
+            }
+        }
     }
 
     for f in [&ws_name, ".mcp.json"] {

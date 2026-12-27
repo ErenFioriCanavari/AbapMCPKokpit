@@ -27,6 +27,8 @@ pub struct Section {
     /// Bölümün satırları: [ilk, son), 0'dan başlar.
     pub ilk: usize,
     pub son: usize,
+    /// Kodun INCLUDE ettiği programlar, koddaki sırayla.
+    pub include: Vec<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -150,6 +152,34 @@ fn object(title: &str) -> Option<(String, &'static str)> {
     (abap || file).then(|| (name.to_string(), group(kind, name)))
 }
 
+/// Satırdaki `INCLUDE ad.` veya `INCLUDE: a, b.` adları. `chain`: önceki satırdaki zincir sürüyor.
+/// `INCLUDE STRUCTURE` ve `INCLUDE TYPE` program değil, yapı ekler.
+fn includes(line: &str, chain: &mut bool, out: &mut Vec<String>) {
+    if line.starts_with('*') {
+        return;
+    }
+    let code = line.split('"').next().unwrap_or("").trim().to_uppercase();
+    let rest = if *chain {
+        code.as_str()
+    } else {
+        match code.strip_prefix("INCLUDE") {
+            Some(r) if r.starts_with(|c: char| c.is_whitespace() || c == ':') => r.trim_start(),
+            _ => return,
+        }
+    };
+    let (rest, many) = rest.strip_prefix(':').map_or((rest, *chain), |r| (r, true));
+    let (list, end) = rest.split_once('.').map_or((rest, false), |(l, _)| (l, true));
+    for part in list.split(',') {
+        let mut words = part.split_whitespace();
+        let Some(name) = words.next() else { continue };
+        let structure = matches!(name, "STRUCTURE" | "TYPE") && words.next().is_some();
+        if !structure && !out.iter().any(|x| x == name) {
+            out.push(name.into());
+        }
+    }
+    *chain = many && !end;
+}
+
 fn is_date(s: &str) -> bool {
     s.len() == 10 && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
 }
@@ -167,7 +197,7 @@ fn parse(yol: &str, text: &str) -> Doc {
     // Nesne tablosu: Tür ve Paket sütunlarının yeri ile satırları.
     let mut cols: Option<(Option<usize>, usize)> = None;
     let mut rows: Vec<Row> = vec![];
-    let (mut fence, mut open, mut n) = (0, false, 0);
+    let (mut fence, mut open, mut n, mut chain) = (0, false, 0, false);
     for (i, l) in text.lines().enumerate() {
         n = i + 1;
         // Çit, en az açıldığı kadar ters tırnakla kapanır; kodun içindeki daha kısa çit başlık aramasını bozmaz.
@@ -175,11 +205,13 @@ fn parse(yol: &str, text: &str) -> Doc {
         if fence > 0 {
             if ticks >= fence && l.trim_end().len() == ticks {
                 fence = 0;
+            } else if open {
+                includes(l, &mut chain, &mut list.last_mut().unwrap().include);
             }
             continue;
         }
         if ticks >= 3 {
-            fence = ticks;
+            (fence, chain) = (ticks, false);
             continue;
         }
         let line = l.trim();
@@ -207,7 +239,7 @@ fn parse(yol: &str, text: &str) -> Doc {
             let o = object(t.trim());
             open = o.is_some();
             if let Some((ad, grup)) = o {
-                list.push(Section { ad, grup, paket: String::new(), baslik: t.trim().replace('`', ""), ilk: i, son: 0 });
+                list.push(Section { ad, grup, paket: String::new(), baslik: t.trim().replace('`', ""), ilk: i, son: 0, include: vec![] });
             }
         }
         if list.is_empty() {
@@ -397,6 +429,14 @@ mod tests {
             ## Main.controller.js (UI5 controller)\nx\n## ZPM_X\n| Alan | Tip |\n|---|---|\n| ZPM_Y | ZBASKA |\n## ZPM_Y (Program)\n";
         let d = parse("docs/kod/2026-01-02_x.md", t);
         assert_eq!(d.nesneler.iter().map(|s| (s.ad.as_str(), s.grup, s.paket.as_str())).collect::<Vec<_>>(), [("Main.controller.js", "UI5", "ZPM"), ("ZPM_X", "Program", "ZPM_A"), ("ZPM_Y", "Program", "")]);
+    }
+
+    #[test]
+    fn include_adlari_koddan_okunur() {
+        let kod = "REPORT zpp_x.\nINCLUDE zpp_x_top.  \" INCLUDE zyorum.\n* INCLUDE zeski.\n  include /abc/x_frm IF FOUND.\nINCLUDE: zpp_x_pbo,\n  \" ara\n  zpp_x_pai.\nINCLUDE zpp_x_top.\nINCLUDE STRUCTURE zpp_s.\nINCLUDE TYPE zpp_s AS a.\nINCLUDED = 1.\nzpp_y = 2.";
+        let d = parse("docs/nesne/program/ZPP_X.md", &format!("# ZPP_X\n\nINCLUDE zdisarida.\n\n## ZPP_X (Program)\n\n```abap\n{kod}\n```\n\n## ZPP_X (Program, Seçim metinleri)\n"));
+        assert_eq!(d.nesneler[0].include, ["ZPP_X_TOP", "/ABC/X_FRM", "ZPP_X_PBO", "ZPP_X_PAI"]);
+        assert!(d.nesneler[1].include.is_empty());
     }
 
     #[test]
