@@ -456,9 +456,17 @@ pub fn read(roots: &[PathBuf], names: &Names) -> Vec<Tool> {
     vec![claude(roots, names, &claude_dir, &config), codex(roots, names, &codex_dir)]
 }
 
-fn claude_exe() -> Option<PathBuf> {
+/// Terminalde çalışan Claude Code: kendi kurulumu, npm veya PATH'teki (ör. winget).
+pub fn claude_cli() -> Option<PathBuf> {
     let npm = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("npm").join("claude.cmd");
-    if let Some(p) = [home().join(".local").join("bin").join("claude.exe"), npm].into_iter().find(|p| p.is_file()) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    [home().join(".local").join("bin").join("claude.exe"), npm].into_iter()
+        .chain(std::env::split_paths(&path).flat_map(|d| [d.join("claude.exe"), d.join("claude.cmd")]))
+        .find(|p| p.is_file())
+}
+
+fn claude_exe() -> Option<PathBuf> {
+    if let Some(p) = claude_cli() {
         return Some(p);
     }
     // Yalnızca VS Code eklentisi kuruluysa onun içindeki program.

@@ -3,6 +3,9 @@
 // Ekrana yazılan sabit metin T`…` veya T('…'), Rust'tan gelen mesaj TR(…) içinde durur (bkz. dil.js).
 
 const state = {
+  tools: null,         // gerekli bileşenler; null: henüz bakılmadı
+  toolStep: {},        // kod -> kurulum adımı
+  toolErr: {},         // kod -> son kurulum hatası
   customers: [],
   statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
   view: 'home',        // 'home' | müşteri id
@@ -775,6 +778,74 @@ const settingsPage = (sub, body) => T`
       ${body}
     </div>`;
 
+// ---------- Gerekli programlar ----------
+
+async function loadTools() {
+  state.tools = await invoke('gereksinimler').catch(() => state.tools ?? null);
+  render();
+}
+
+const toolBusy = () => Object.keys(state.toolStep).length > 0;
+const missingTools = () => (state.tools ?? []).filter((x) => x.durum === 'yok');
+
+/** Seçilenleri sırayla kurar; biri kurulamazsa diğerleri devam eder. */
+async function installTools(kodlar) {
+  if (toolBusy() || !kodlar.length) return;
+  for (const k of kodlar) { state.toolStep[k] = T('Sırada'); delete state.toolErr[k]; }
+  render();
+  for (const k of kodlar) {
+    state.toolStep[k] = T('Kuruluyor…');
+    render();
+    try { await invoke('gereksinim_kur', { kod: k }); } catch (e) { state.toolErr[k] = String(e); }
+    delete state.toolStep[k];
+    await loadTools();
+  }
+  const bad = kodlar.filter((k) => state.toolErr[k]).length;
+  toast(bad ? T`${bad} bileşen kurulamadı. Nedeni Ayarlar > Genel sayfasındadır.` : T('Kurulum tamamlandı. Açık VS Code pencerelerini kapatıp yeniden açın.'), bad ? 'err' : 'ok');
+}
+
+async function toolAction(act, kod) {
+  if (act === 'sayfa') return call('gereksinim_sayfasi', { kod }).catch(() => {});
+  if (act === 'hepsi') return installTools(missingTools().map((x) => x.kod));
+  if (act === 'yukselt' && !await confirmDialog({
+    title: T('Node.js yükseltilsin mi?'),
+    text: T('Bu bilgisayardaki Node.js, güncel uzun süreli sürüme yükseltilir. Eski sürüme bağlı başka projeleriniz varsa etkilenebilir.'), ok: T('Yükselt'),
+  })) return;
+  return installTools([kod]);
+}
+
+const TOOL_USE = {
+  vscode: T('Müşteri klasörleri bununla açılır.'),
+  node: T('sap-adt bağlantısı ve belge arşivi için; 22.19 veya üstü gerekir.'),
+  claude: T('Müşteri sayfasındaki Claude butonu bunu açar. İlk açılışta hesabınızla giriş yaparsınız.'),
+  'claude-eklenti': T('Claude\'u VS Code içinde kullanmak için.'),
+  'adt-eklenti': T('Public Cloud müşterilerinin bağlantısı için.'),
+};
+
+function toolsCard() {
+  const l = state.tools;
+  const busy = toolBusy();
+  const n = missingTools().length;
+  const row = (x) => {
+    const step = state.toolStep[x.kod];
+    const err = state.toolErr[x.kod];
+    const pill = step ? `<span class="pill"><span class="dot wait"></span>${step}</span>`
+      : x.durum === 'var' ? `<span class="pill ok">${x.surum ? T`Kurulu · ${esc(x.surum)}` : T('Kurulu')}</span>`
+        : x.durum === 'eski' ? `<span class="pill bad">${T`Eski · ${esc(x.surum)}`}</span>` : `<span class="pill bad">${T('Kurulu değil')}</span>`;
+    const btn = step || x.durum === 'var' ? ''
+      : `<button class="btn" data-tool="${x.durum === 'eski' ? 'yukselt' : 'kur'}" data-kod="${x.kod}" ${busy ? 'disabled' : ''}>${x.durum === 'eski' ? T('Yükselt') : T('Kur')}</button>`;
+    return `<div class="row"><div class="row-main"><div class="row-label">${esc(x.ad)}</div><div class="row-desc">${TOOL_USE[x.kod]}</div>
+          ${err && !step ? T`<div class="row-desc warn-text">${esc(err)} <button class="link" data-tool="sayfa" data-kod="${x.kod}">İndirme sayfasını aç</button></div>` : ''}</div>
+          <div class="actions">${pill}${btn}</div></div>`;
+  };
+  return T`
+      <div class="card"><div class="rows">
+        <div class="row"><div class="row-main"><div class="row-label">Gerekli bileşenler</div><div class="row-desc">Kokpit'in kullandığı programlar ve VS Code eklentileri. Kurulum internetten yapılır; Windows izin isteyebilir.</div></div>
+          <div class="actions">${n > 1 || busy ? T`<button class="btn accent" data-tool="hepsi" ${busy ? 'disabled' : ''}>Eksikleri kur</button>` : ''}</div></div>
+        ${l ? l.map(row).join('') : T('<div class="row"><div class="row-main"><div class="row-desc">Kontrol ediliyor</div></div></div>')}
+      </div></div>`;
+}
+
 // ---------- Proje klasörü ----------
 
 async function loadFolder() {
@@ -906,6 +977,7 @@ function renderSettings() {
         <div class="row-label">Nerede kullanılır?</div>
         <div class="row-desc">Request açıklamasında, <button class="link" data-view="${RULES}">Kurallar</button> sekmesindeki kalıba göre bu ad aranır; revizyon notlarına bu ad yazılır. Ad boşken Claude request'e yazamaz; okuma ve $TMP çalışır.</div>
       </div></div></div></div>
+      ${toolsCard()}
       ${folderCard()}`);
 }
 
@@ -1087,12 +1159,26 @@ function migrateDialog(c) {
         <label class="field" id="mg-sid-field" hidden><span>Geliştirme sisteminin SID'si</span><div class="input"><input id="mg-sid" maxlength="3" placeholder="Örn. S4D" autocomplete="off" spellcheck="false"></div></label>
         <p>Geri dönmek için Yedekler sayfasından eski <code>.mcp.json</code> geri yüklenir.</p>
         <div class="error" id="mg-err"></div>
+        <p id="mg-node" hidden>Node.js güncel uzun süreli sürüme getirilir. Bilgisayarda eski bir sürüm varsa ona bağlı başka projeleriniz etkilenebilir. <button type="button" class="btn small">Node.js'i kur</button></p>
       </div>
       <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Geçir</button></div>
     </form>`,
   (d, close) => {
     d.querySelector('[data-no]').onclick = close;
     d.querySelector('[type=submit]').focus();
+    d.querySelector('#mg-node button').onclick = async (e) => {
+      const [n, b] = [e.currentTarget, d.querySelector('[type=submit]')];
+      n.disabled = b.disabled = true;
+      n.textContent = T('Kuruluyor…');
+      try {
+        await invoke('gereksinim_kur', { kod: 'node' });
+        d.querySelector('#mg-node').hidden = true;
+        d.querySelector('#mg-err').textContent = '';
+        toast(T('Node.js kuruldu; geçişe devam edebilirsiniz.'));
+      } catch (err) { d.querySelector('#mg-err').textContent = String(err); }
+      n.disabled = b.disabled = false;
+      n.textContent = T('Node.js\'i kur');
+    };
     d.querySelector('#mg-form').onsubmit = async (e) => {
       e.preventDefault();
       const b = d.querySelector('[type=submit]');
@@ -1106,6 +1192,7 @@ function migrateDialog(c) {
           <div class="dialog-foot"><button class="btn accent" data-yes>Tamam</button></div>`, (x, done) => { x.querySelector('[data-yes]').onclick = done; x.querySelector('[data-yes]').focus(); });
       } catch (err) {
         d.querySelector('#mg-err').textContent = String(err);
+        d.querySelector('#mg-node').hidden = !/^Node\.js /.test(String(err));
         // Elle yazılması yalnızca SAP'den okunamadıysa istenir.
         if (/bilgileri okunamadı|SID'si bilinmiyor|information of system .* could not be read|The SID of .* is unknown/.test(String(err))) d.querySelector('#mg-sid-field').hidden = false;
         b.disabled = false;
@@ -2783,6 +2870,7 @@ function go(view, tab = 'sistemler') {
   if (view === 'home') loadLast();
   if (view === 'home' || view === USAGE) loadUsage(usageStale());
   if (view === SETTINGS || view === RULES) loadSettings();
+  if (view === SETTINGS && !toolBusy()) loadTools();
 }
 
 // ---------- Olaylar ----------
@@ -2834,6 +2922,7 @@ $('#main').addEventListener('click', async (e) => {
     state.trDraft = inp.value;
     return render();
   }
+  if (t.dataset.tool) return toolAction(t.dataset.tool, t.dataset.kod);
   if (t.dataset.folder) return folderAction(t.dataset.folder);
   if (t.dataset.fold) {
     const k = t.dataset.fold;
@@ -3121,6 +3210,11 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   loadFolder();
   loadLast();
   await loadCustomers();
+  // Kurulum sihirbazında istenmişse eksikler ilk açılışta kurulur. Eski Node.js sorulmadan yükseltilmez.
+  if (await invoke('gereksinim_istegi').catch(() => false)) {
+    await loadTools();
+    if (missingTools().length) { go(SETTINGS); installTools(missingTools().map((x) => x.kod)); }
+  }
   const page = sessionStorage.getItem('sayfa'); // dil değişince
   sessionStorage.removeItem('sayfa');
   if (page) go(page);

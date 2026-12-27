@@ -25,7 +25,7 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
 ## Kurulum
 1. [Son sürümden](https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases/latest) **`SAP-Kokpit-Setup.exe`** dosyasını indirip açın.
    Windows "bilgisayarınızı korudu" uyarısı gösterirse: **Ek bilgi → Yine de çalıştır**. Uygulamanın Microsoft onaylı sertifikası olmadığı için çıkar. Ardından gelen izin sorusuna **Evet** deyin.
-2. **Proje klasörünü** seçin, SAP'deki **geliştirici adınızı** yazın ve **Kur** deyin. Masaüstüne ve Başlat menüsüne **SAP Kokpit** kısayolu konur.
+2. **Proje klasörünü** seçin, SAP'deki **geliştirici adınızı** yazın ve **Kur** deyin. **Eksik olanları da kur** işaretliyse Kokpit ilk açılışta VS Code'u, Node.js'i ve Claude Code'u kurar. Masaüstüne ve Başlat menüsüne **SAP Kokpit** kısayolu konur.
 3. **+** (Sistem ekle) ile SAP sisteminizi seçin, kendi kullanıcınızı ve şifrenizi girin. Liste SAP GUI'deki klasörlere göre gruplanır; klasör adı müşteri adı olur, aynı klasördeki sistemler aynı müşteride toplanır. Aynı sistemde client'lar farklı amaçlıysa (ör. 100 geliştirme, 200 test) hepsini aynı formda türüyle ekleyin; her biri ayrı bağlantı olur.
 
 | Nerede | Ne durur |
@@ -38,7 +38,7 @@ Program Windows'un **Yüklü uygulamalar** listesinden kaldırılır; proje klas
 
 **1.7 veya öncesini kullanıyorsanız:** Güncelleyince Kokpit bir kez **Kurulumu tamamla** der ve kendini Program Files'a kurar. Müşteriler ve ayarlar yerinde kalır; bağlantılar yeni yere göre düzeltilir. `_kokpit` içinde kalan eski program dosyalarını **Ayarlar > Genel** sayfasından silebilirsiniz.
 
-Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/) ve [Claude Code](https://claude.com/claude-code). Müşteri sistemlerine erişim için VPN gerekebilir.
+Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/), [Claude Code](https://claude.com/claude-code) ve sap-adt için [Node.js](https://nodejs.org/) 22.19 veya üstü. Eksikler **Ayarlar > Genel > Gerekli bileşenler** kartından da kurulur; Public Cloud müşterisi varsa SAP'nin ADT eklentisi de orada görünür. Kurulum için internet ve Windows'un paket yöneticisi (winget) gerekir; Windows izin isteyebilir. Kurulu ve yeterli olan programa dokunulmaz. Claude hesabına girişi siz yaparsınız. Müşteri sistemlerine erişim için VPN gerekebilir.
 
 ## Çalışma
 **Kaldığın yer**, en son çalıştığınız müşteriyi sistemleri, uygulamaları ve **Claude ile devam et** butonuyla gösterir; diğer müşteriler son çalışma sırasıyla altındadır. Eksikler (girilmemiş şifre, ayar hatası, ulaşılamayan sistem) en alttaki satırda özetlenir; **Göster** ile düzelten butonlar açılır.

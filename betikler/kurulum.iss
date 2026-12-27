@@ -79,6 +79,18 @@ tr.MemoDev=Geliştirici adı:
 en.MemoDev=Developer name:
 tr.MemoProgram=Program:
 en.MemoProgram=Program:
+tr.ToolsGroup=Gerekli programlar:
+en.ToolsGroup=Required programs:
+tr.ToolsTask=Eksik olanları da kur (VS Code, Node.js, Claude Code)
+en.ToolsTask=Also install the missing ones (VS Code, Node.js, Claude Code)
+tr.WebViewStep=Microsoft WebView2 kuruluyor…
+en.WebViewStep=Installing Microsoft WebView2…
+tr.WebViewFailed=Microsoft WebView2 kurulamadı. Kokpit'in penceresi onsuz açılmaz; şu adresten kurun:%n%nhttps://developer.microsoft.com/microsoft-edge/webview2/
+en.WebViewFailed=Microsoft WebView2 could not be installed. The Kokpit window does not open without it; install it from:%n%nhttps://developer.microsoft.com/microsoft-edge/webview2/
+
+[Tasks]
+; Sessiz güncelleme program kurmaz. Programları Kokpit ilk açılışta kurar, WebView2'yi sihirbaz.
+Name: "gerekenler"; Description: "{cm:ToolsTask}"; GroupDescription: "{cm:ToolsGroup}"; Check: not WizardSilent
 
 [InstallDelete]
 Type: files; Name: "{app}\*.eski"
@@ -267,6 +279,37 @@ begin
   Result := CustomMessage('MemoProgram') + NewLine + Space + ExpandConstant('{app}') + NewLine + NewLine +
     CustomMessage('MemoFolder') + NewLine + Space + FolderPage.Values[0] + NewLine + NewLine +
     CustomMessage('MemoDev') + NewLine + Space + DevPage.Values[0];
+  if MemoTasksInfo <> '' then Result := Result + NewLine + NewLine + MemoTasksInfo;
+end;
+
+function WantsTools(): Boolean;
+begin
+  Result := not WizardSilent and WizardIsTaskSelected('gerekenler');
+end;
+
+{ Kokpit'in penceresi WebView2 ile çizilir. Windows 11'de hazırdır, bazı Windows 10'larda yoktur. }
+function HasWebView(): Boolean;
+var
+  Key, V: String;
+begin
+  Key := 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  Result := (RegQueryStringValue(HKLM32, 'SOFTWARE\' + Key, 'pv', V) and (V <> '') and (V <> '0.0.0.0'))
+    or (RegQueryStringValue(HKCU, 'Software\' + Key, 'pv', V) and (V <> '') and (V <> '0.0.0.0'));
+end;
+
+procedure InstallWebView();
+var
+  Code: Integer;
+begin
+  if HasWebView() then Exit;
+  WizardForm.StatusLabel.Caption := CustomMessage('WebViewStep');
+  try
+    DownloadTemporaryFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', 'webview2.exe', '', nil);
+    Exec(ExpandConstant('{tmp}\webview2.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  except
+    Log(GetExceptionMessage);
+  end;
+  if not HasWebView() then MsgBox(CustomMessage('WebViewFailed'), mbError, MB_OK);
 end;
 
 { Klasörü Kokpit hazırlar; yönetici olarak değil, kurulumu başlatan kullanıcı olarak. }
@@ -276,10 +319,12 @@ var
   Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
+  if WantsTools() then InstallWebView();
   if WizardSilent then Folder := Tidy(ExpandConstant('{param:PROJE|}')) else Folder := FolderPage.Values[0];
   if Folder = '' then Exit;
   Args := '--kur "' + Folder + '"';
   if DevPage.Values[0] <> '' then Args := Args + ' "' + DevPage.Values[0] + '"';
+  if WantsTools() then Args := Args + ' --gerekenler';
   if not ExecAsOriginalUser(ExpandConstant('{app}\Kokpit.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     SuppressibleMsgBox(CustomMessage('PrepareFailed'), mbError, MB_OK, IDOK);
 end;

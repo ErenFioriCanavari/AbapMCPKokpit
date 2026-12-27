@@ -14,6 +14,7 @@ mod dil;
 mod dosya;
 mod duzenle;
 mod gecmis;
+mod gereksinim;
 mod guncelle;
 mod islem;
 mod kit;
@@ -412,6 +413,31 @@ async fn kullanim_tazele() -> Result<(), String> {
 fn kullanim_sayfasi(arac: String) -> Result<(), String> {
     let url = kullanim::page(&arac).ok_or("Bilinmeyen araç.")?;
     std::process::Command::new("explorer.exe").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Gerekli programlar ve VS Code eklentileri.
+#[tauri::command]
+async fn gereksinimler(p: State<'_, Paths>) -> Result<Vec<gereksinim::Tool>, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || Ok(gereksinim::list(musteri::scan(&mcp).iter().any(|c| c.cloud.is_some())))).await
+}
+
+#[tauri::command]
+async fn gereksinim_kur(kod: String) -> Result<(), String> {
+    arka_planda(move || gereksinim::install(&kod)).await
+}
+
+/// Kurulum sihirbazı eksiklerin kurulmasını istedi mi? Yalnızca ilk soruşta true döner.
+#[tauri::command]
+fn gereksinim_istegi(p: State<'_, Paths>) -> bool {
+    ayar::take_tools_request(&p.kokpit)
+}
+
+/// explorer.exe, adresteki `?` ve `=` işaretlerini parametre sanabilir.
+#[tauri::command]
+fn gereksinim_sayfasi(kod: String) -> Result<(), String> {
+    let url = gereksinim::page(&kod).ok_or("Bilinmeyen bileşen.")?;
+    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -818,7 +844,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     // Kurulum sihirbazı çağırır: seçilen klasörü ve geliştirici adını kaydeder.
     if let Some(i) = args.iter().position(|a| a == "--kur") {
-        let r = kurulum::prepare(args.get(i + 1).map_or("", String::as_str), args.get(i + 2).map(String::as_str));
+        let dev = args.get(i + 2).filter(|a| !a.starts_with("--")).map(String::as_str);
+        let r = kurulum::prepare(args.get(i + 1).map_or("", String::as_str), dev);
+        if let Some(root) = r.as_ref().ok().filter(|_| args.iter().any(|a| a == "--gerekenler")) {
+            let _ = ayar::request_tools(&root.join("_kokpit")); // yazılamazsa Ayarlar'dan kurulur
+        }
         std::process::exit(r.is_err().into());
     }
     let mcp = find_mcp_dir().unwrap_or_default();
@@ -884,6 +914,10 @@ fn main() {
             sifre_kaydet,
             sifre_sil,
             sap_listesi,
+            gereksinimler,
+            gereksinim_kur,
+            gereksinim_istegi,
+            gereksinim_sayfasi,
             adres_bul,
             adres_yenile,
             sistem_ekle,

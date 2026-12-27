@@ -67,6 +67,21 @@ fn read_setting(name: &str) -> Option<String> {
     (r == 0 && !text.is_empty()).then_some(text)
 }
 
+/// Yeni açılan programların alacağı PATH: önce bilgisayarın, sonra kullanıcının. Bu süreç eskisini taşıyor olabilir.
+pub fn path_setting() -> Vec<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let name = wide("Path");
+    [(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (HKEY_CURRENT_USER, "Environment")].into_iter().filter_map(|(root, key)| {
+        let key = wide(key);
+        let mut buf = vec![0u16; 32_768];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: tampon ve boyutu birlikte verilir; adlar sıfırla biter. %DEĞİŞKEN%'leri Windows açar.
+        let r = unsafe { RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        // Değişkenler açılınca bildirilen boy metinden uzun olabilir; ilk sıfırda kesilir.
+        (r == 0).then(|| String::from_utf16_lossy(buf.split(|c| *c == 0).next().unwrap_or_default()))
+    }).collect()
+}
+
 fn write_setting(name: &str, value: &str) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     let (key, name, value) = (wide(SETTINGS_KEY), wide(name), wide(value));

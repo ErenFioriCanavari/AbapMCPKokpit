@@ -64,7 +64,7 @@ pub fn status(c: &Customer) -> Status {
     Status { systems: handles.into_iter().filter_map(|h| h.join().ok()).collect(), cloud }
 }
 
-fn vscode_exe() -> Option<PathBuf> {
+pub fn vscode_exe() -> Option<PathBuf> {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let pf = std::env::var("ProgramFiles").unwrap_or_default();
     [

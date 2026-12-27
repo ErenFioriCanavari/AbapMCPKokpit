@@ -132,6 +132,20 @@ pub fn set_limit(kokpit_dir: &Path, customer: &str, percent: Option<u8>) -> Resu
     save(kokpit_dir, &v)
 }
 
+/// Kurulum sihirbazında "gerekli programları da kur" seçildi; Kokpit ilk açılışta kurar.
+pub fn request_tools(kokpit_dir: &Path) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    v["installTools"] = json!(true);
+    save(kokpit_dir, &v)
+}
+
+/// İstek varsa siler ve true döner: kurulum yalnızca bir kez kendiliğinden başlar.
+pub fn take_tools_request(kokpit_dir: &Path) -> bool {
+    let Ok(mut v) = load(kokpit_dir) else { return false };
+    let asked = v.as_object_mut().and_then(|o| o.shift_remove("installTools")).is_some_and(|x| x == true);
+    asked && save(kokpit_dir, &v).is_ok()
+}
+
 /// Seçilen dil ("tr" | "en"); seçilmemişse Windows'un dili.
 pub fn language(kokpit_dir: &Path) -> &'static str {
     let v = load(kokpit_dir).unwrap_or_default();
@@ -342,6 +356,16 @@ pub fn reset_rules(kokpit_dir: &Path, customer: Option<&str>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_istegi_bir_kez_alinir() {
+        let d = Gecici::new("program istegi");
+        set_developer(&d.0, "ALI").unwrap();
+        assert!(!take_tools_request(&d.0));
+        request_tools(&d.0).unwrap();
+        assert!(take_tools_request(&d.0) && !take_tools_request(&d.0));
+        assert_eq!(read(&d.0).gelistirici, "ALI");
+    }
 
     #[test]
     fn haftalik_sinir_musteriyle_tasinir() {

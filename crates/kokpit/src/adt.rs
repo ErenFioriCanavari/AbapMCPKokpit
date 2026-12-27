@@ -344,13 +344,17 @@ pub fn remove_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) 
 /// Kurulu Node.js sürümü yeterli mi?
 pub fn check_node() -> Result<(), String> {
     let need = format!("Node.js {}.{} veya üstü gerekli", NODE_MIN.0, NODE_MIN.1);
-    let out = Command::new("node").arg("--version").creation_flags(CREATE_NO_WINDOW).output()
-        .map_err(|_| format!("{need}; bu bilgisayarda Node.js bulunamadı. nodejs.org adresinden kurun."))?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let text = node_version().ok_or_else(|| format!("{need}; bu bilgisayarda Node.js bulunamadı. nodejs.org adresinden kurun."))?;
     if node_ok(&text) { Ok(()) } else { Err(format!("{need}; kurulu sürüm: {text}.")) }
 }
 
-fn node_ok(version: &str) -> bool {
+/// Kurulu Node.js'in sürümü (ör. "v22.19.0").
+pub fn node_version() -> Option<String> {
+    let out = Command::new("node").arg("--version").creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+pub fn node_ok(version: &str) -> bool {
     let mut p = version.trim_start_matches('v').split('.').map(|x| x.parse::<u32>().ok());
     matches!((p.next().flatten(), p.next().flatten()), (Some(a), Some(b)) if (a, b) >= NODE_MIN)
 }
