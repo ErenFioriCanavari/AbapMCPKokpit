@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Customer {
     pub id: String,
@@ -29,7 +29,7 @@ pub struct Customer {
     pub problems: Vec<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct System {
     pub name: String,
@@ -215,8 +215,9 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
         .and_then(|(_, r)| r.split_once(']'))
         .map(|(l, _)| l.to_string())
         .unwrap_or_else(|| name.to_string());
-    let color = s["workbench.colorCustomizations"]["titleBar.activeBackground"]
+    let color = s[COLOR_KEY]
         .as_str()
+        .or_else(|| s["workbench.colorCustomizations"]["titleBar.activeBackground"].as_str())
         .unwrap_or("#64748b")
         .to_string();
     let md = dosya::read_text(&dir.join("CLAUDE.md"));
@@ -348,8 +349,10 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
             }
         }
         bilgi::attach(&dir, &mut c.systems, &mut c.problems);
+        let mut kit_problems = vec![];
+        kit::problems(mcp_dir, &c, &mut kit_problems);
+        c.problems.extend(kit_problems);
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
-            kit::problems(mcp_dir, &dir, &mut c.problems);
             for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
                 c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
             }
@@ -369,9 +372,18 @@ pub fn find_system(c: &Customer, system: &str) -> Result<System, String> {
     c.systems.iter().find(|s| s.name == system).cloned().ok_or_else(|| format!("Sistem bulunamadı: {system}"))
 }
 
-/// SAP paket adı: harf, rakam, _, /, $ ve * (joker). Boş liste ve tek başına `*` kabul edilmez
-/// (kısıtsız erişim anlamına gelir).
+/// Müşterinin rengi; VS Code boyanmasa da Kokpit bunu kullanır. VS Code bu anahtarı yok sayar.
+pub const COLOR_KEY: &str = "sapKokpit.color";
+
+pub const ALL_PACKAGES: &str = "*";
+
+/// SAP paket adı: harf, rakam, _, /, $ ve * (joker). Boş liste reddedilir; `*` yalnız başına,
+/// bilerek seçilen "tüm paketler" demektir.
 pub fn normalize_packages(packages: &[String]) -> Result<Vec<String>, String> {
+    // "Tüm paketler" seçimi: yalnız başına `*`. vsp de sap-adt de bunu her paket diye okur.
+    if packages.len() == 1 && packages[0].trim() == ALL_PACKAGES {
+        return Ok(vec![ALL_PACKAGES.into()]);
+    }
     let mut out: Vec<String> = Vec::new();
     for p in packages {
         let p = p.trim().to_uppercase();
@@ -688,8 +700,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tum_paketler_yalniz_basina_secilir() {
+        assert_eq!(paketler(&[" * "]).unwrap(), ["*"]);
+        assert!(paketler(&["ZPP", "*"]).is_err() && paketler(&["**"]).is_err());
+    }
+
+    #[test]
     fn kisitsiz_veya_gecersiz_paket_reddedilir() {
-        for l in [&[][..], &["", " "], &["*"], &["ZPP", "**"], &["ZPP,ZMM"], &["Z-X"]] {
+        for l in [&[][..], &["", " "], &["ZPP", "**"], &["ZPP,ZMM"], &["Z-X"]] {
             assert!(paketler(l).is_err(), "{l:?}");
         }
     }

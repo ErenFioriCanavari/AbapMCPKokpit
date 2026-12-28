@@ -3,7 +3,8 @@
 //! Ana klasöre bir kez kurulur (`.ai-rules`, `.claude\agents`, `.claude\skills`), müşteri klasörleri oraya klasör
 //! bağlantısıyla bakar; böylece bir düzeltme bütün müşterilere geçer. Müşteriye özel olanlar `.ai-rules\local`,
 //! `AGENTS.md` ve `CLAUDE.md` dosyalarındadır: eksikleri tamamlanır, yazılmış olan değişmez.
-//! Yalnızca sap-adt ile çalışan müşterilerde kullanılır; ajanların araçları o sunucunundur.
+//! İki sürümü vardır: sap-adt müşterileri `.ai-rules`, vsp müşterileri `.ai-rules-vsp` kullanır. vsp sunucularının
+//! adı müşteriden müşteriye değiştiği için ajanları bağlantıyla değil, kopyalanarak kurulur.
 
 use crate::musteri::{Customer, System};
 use crate::{adt, bilgi, detay, dosya, guncelle, md, tasi, uygulama};
@@ -11,7 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 const FILES: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/kit.rs"));
 /// Ana klasördeki yerler: kitteki klasör -> kurulduğu yer.
@@ -27,6 +32,20 @@ const APP_NOTE: &str = "- Amaç: <uygulamanın iş amacı>\n- Backend: <SEGW pro
 /// VS Code eklentisi için yazılmış kitin dosyası; üzerine kurulursa iki sunucunun kuralları karışırdı.
 const FOREIGN: &str = ".ai-rules\\AbapRules\\abapfs-write-flow.md";
 const FOREIGN_TEXT: &str = "Ana klasördeki .ai-rules VS Code eklentisine (ABAP FS) göre yazılmış; sap-adt kuralları üzerine kurulmadı.";
+/// vsp sürümünün ana klasördeki yerleri ve müşteri bağlantıları. Ajanlar `.claude\agents` içine kopyalanır.
+const VSP_PLACES: [(&str, &str); 2] = [("vsp/ai-rules/", ".ai-rules-vsp"), ("vsp/skills/", ".claude\\skills-vsp")];
+const VSP_LINKS: [(&str, &str); 2] = [(".ai-rules\\shared", ".ai-rules-vsp"), (".claude\\skills", ".claude\\skills-vsp")];
+const AGENTS: &str = ".claude\\agents";
+/// Yalnızca `--mode focused` ile ayrı ayrı açılan vsp araçları: okuyanlar, her çağrıda izin isteyenler, yasaklar.
+const VSP_READ: &[&str] = &["GetConnectionInfo", "GetSystemInfo", "SearchObject", "GetSource", "GrepObjects", "GrepPackages", "FindReferences",
+    "GetRevisions", "GetRevisionSource", "CompareVersions", "SyntaxCheck", "ListTransports", "GetTransport", "GetTextElements", "GetMessages",
+    "RunATCCheck", "RunUnitTests", "GetCallGraph", "GetClassInfo", "GetCDSDependencies", "GetTable", "GetTableContents", "GetPackage",
+    "GetObjectStructure", "ListDumps", "GetDump", "PrettyPrint"];
+const VSP_WRITE: &[&str] = &["EditSource", "WriteSource", "Activate", "ActivatePackage", "SetTextElements", "ImportFromFile", "CloneObject",
+    "CreateTable", "CreatePackage"];
+const VSP_ASK: &[&str] = &["RunQuery", "RunReport", "RunReportAsync", "SetBreakpoint", "DeleteBreakpoint", "DebuggerListen", "DebuggerAttach",
+    "DebuggerGetStack", "DebuggerGetVariables", "DebuggerStep", "DebuggerDetach"];
+const VSP_DENY: &[&str] = &["SAP", "CallRFC", "DeployZip", "InstallZADTVSP", "MoveObject"];
 const NO_APP: &str = "henüz uygulama yok";
 const DEPLOY: &str = "UI5 deploy aracı";
 
@@ -35,9 +54,9 @@ fn text(name: &str) -> String {
 }
 
 /// Ana klasöre kurulan dosyalar: (ana klasöre göre yol, metin).
-fn shared() -> impl Iterator<Item = (String, String)> {
-    FILES.iter().filter_map(|(f, t)| {
-        let (from, to) = PLACES.iter().find(|p| f.starts_with(p.0))?;
+fn shared(places: &'static [(&str, &str)]) -> impl Iterator<Item = (String, String)> {
+    FILES.iter().filter_map(move |(f, t)| {
+        let (from, to) = places.iter().find(|p| f.starts_with(p.0))?;
         Some((format!("{to}\\{}", f[from.len()..].replace('/', "\\")), t.replace("\r\n", "\n")))
     })
 }
@@ -56,8 +75,21 @@ fn manifest(kokpit: &Path) -> PathBuf {
     kokpit.join("kit.json")
 }
 
+fn vsp_manifest(kokpit: &Path) -> PathBuf {
+    kokpit.join("kit-vsp.json")
+}
+
+/// Müşteriye kopyalanan vsp ajanlarının özetleri.
+fn agent_manifest(kokpit: &Path, id: &str) -> PathBuf {
+    kokpit.join("kit-vsp").join(format!("{id}.json"))
+}
+
+fn load_from(p: &Path) -> Installed {
+    dosya::read_text(p).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
 fn load(kokpit: &Path) -> Installed {
-    dosya::read_text(&manifest(kokpit)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    load_from(&manifest(kokpit))
 }
 
 fn err(p: &Path, e: impl std::fmt::Display) -> String {
@@ -78,9 +110,36 @@ pub fn install(root: &Path, kokpit: &Path) -> Result<(), String> {
     if root.join(FOREIGN).is_file() {
         return Err(FOREIGN_TEXT.into());
     }
-    let old = load(kokpit);
+    put_files(root, &manifest(kokpit), shared(&PLACES).collect())?;
+    templates(root, ".ai-rules")
+}
+
+fn install_vsp(root: &Path, kokpit: &Path) -> Result<(), String> {
+    for (_, to) in VSP_PLACES {
+        if fs::symlink_metadata(root.join(to)).is_ok_and(|m| !m.is_dir()) {
+            return Err(format!("{} bir bağlantı veya dosya; ortak kurallar oraya kurulmaz.", root.join(to).display()));
+        }
+    }
+    put_files(root, &vsp_manifest(kokpit), shared(&VSP_PLACES).collect())?;
+    templates(root, ".ai-rules-vsp")
+}
+
+fn templates(root: &Path, rules: &str) -> Result<(), String> {
+    for f in ["_TEMPLATE.md", "CHANGELOG.md"] {
+        let p = root.join(rules).join(f);
+        if !p.exists() {
+            write(&p, &text(&format!("ortak/{f}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// `files`: (`root`'a göre yol, metin). Kurulanların özeti `manifest` dosyasında tutulur.
+fn put_files(root: &Path, manifest: &Path, files: Vec<(String, String)>) -> Result<(), String> {
+    let old = load_from(manifest);
     let mut new = old.clone();
-    for (rel, want) in shared() {
+    let current: Vec<String> = files.iter().map(|x| x.0.clone()).collect();
+    for (rel, want) in files {
         let p = root.join(&rel);
         let hash = guncelle::text_hash(&want)?;
         let known = old.dosyalar.get(&rel);
@@ -105,7 +164,6 @@ pub fn install(root: &Path, kokpit: &Path) -> Result<(), String> {
         new.dosyalar.insert(rel, hash);
     }
     // Kitten çıkan dosya, değiştirilmemişse kaldırılır.
-    let current: Vec<String> = shared().map(|x| x.0).collect();
     for (rel, hash) in &old.dosyalar {
         if !current.contains(rel) {
             let p = root.join(rel);
@@ -116,14 +174,8 @@ pub fn install(root: &Path, kokpit: &Path) -> Result<(), String> {
         }
     }
     new.bekleyen.retain(|r| root.join(format!("{r}.yeni")).is_file());
-    for f in ["_TEMPLATE.md", "CHANGELOG.md"] {
-        let p = root.join(".ai-rules").join(f);
-        if !p.exists() {
-            write(&p, &text(&format!("ortak/{f}")))?;
-        }
-    }
     if new != old {
-        write(&manifest(kokpit), &(serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n"))?;
+        write(manifest, &(serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n"))?;
     }
     Ok(())
 }
@@ -156,7 +208,17 @@ pub fn unlink(dir: &Path) -> Result<(), String> {
 }
 
 /// Müşteri kartındaki uyarılar.
-pub fn problems(root: &Path, dir: &Path, out: &mut Vec<String>) {
+pub fn problems(root: &Path, c: &Customer, out: &mut Vec<String>) {
+    let dir = &root.join(&c.id);
+    if is_vsp(c) {
+        if let Err(e) = vsp_blocked(root, &root.join("_kokpit"), c).and_then(|_| focused_mcp(dir, c).map(drop)) {
+            out.push(format!("Ajan kiti kurulmadı: {e}"));
+        }
+        return;
+    }
+    if c.systems.iter().all(|s| s.launcher != adt::LAUNCHER) {
+        return;
+    }
     if root.join(FOREIGN).is_file() {
         out.push(FOREIGN_TEXT.into());
         return;
@@ -195,17 +257,22 @@ fn host(url: &str) -> String {
     h.split([':', '/']).next().unwrap_or("").to_string()
 }
 
-fn agents_template(id: &str, dir: &Path, c: &Customer, main: &System, sid: &str, apps: &[uygulama::App]) -> String {
+/// `prefix`: sap-adt için boş, vsp için `vsp/`.
+fn agents_template(prefix: &str, id: &str, dir: &Path, c: &Customer, main: &System, sid: &str, apps: &[uygulama::App]) -> String {
+    let vsp = !prefix.is_empty();
     let find = |f: &dyn Fn(&&System) -> bool| c.systems.iter().find(|s| s.name != main.name && f(s)).map(|s| host(&s.url)).unwrap_or_default();
     let mut packages = main.packages.clone();
     packages.extend(apps.iter().map(|a| a.paket.clone()).filter(|p| !p.is_empty()));
     packages.sort();
     packages.dedup();
+    if main.packages == [crate::musteri::ALL_PACKAGES] {
+        packages = vec!["tümü (paket kısıtı yok)".into()];
+    }
     let p = profile(dir, main, apps);
-    let mut t = text("musteri/AGENTS.md");
+    let mut t = text(&format!("{prefix}musteri/AGENTS.md"));
     for (k, v) in [
-        ("MUSTERI", id.to_string()), ("BAGLANTI", main.name.clone()), ("BAGLANTI_ID", main.name.to_lowercase()), ("SID", or(sid, "<SID>")),
-        ("ABAP_URL", main.url.clone()), ("CLIENT", main.client.clone()), ("DIL", "TR".into()), ("MCP_SUNUCU", adt::SERVER.into()),
+        ("MUSTERI", id.to_string()), ("BAGLANTI", main.name.clone()), ("BAGLANTI_ID", if vsp { main.name.clone() } else { main.name.to_lowercase() }), ("SID", or(sid, "<SID>")),
+        ("ABAP_URL", main.url.clone()), ("CLIENT", main.client.clone()), ("DIL", "TR".into()), ("MCP_SUNUCU", if vsp { main.name.clone() } else { adt::SERVER.into() }),
         ("DEV_HOST", host(&main.url)), ("QA_HOST", or(&find(&|s| !s.live), "<host>")), ("PRD_HOST", or(&find(&|s| s.live), "<host>")),
         ("SISTEM_TIPI", or(&p[0].1, "<S/4HANA on-premise ...>")), ("RELEASE", or(&p[1].1, "<755 / 758 ...>")), ("UI5", or(&p[2].1, "<1.96 / 1.108 ...>")),
         ("DEPLOY", or(&p[3].1, "<fiori deploy / nwabap-deployer / ...>")),
@@ -246,10 +313,10 @@ fn edit(kokpit: &Path, id: &str, p: &Path, f: impl Fn(&str) -> String) -> Result
     write(p, &new)
 }
 
-fn agents(t: &str, id: &str, dir: &Path, c: &Customer, main: &System, apps: &[uygulama::App]) -> String {
+fn agents(prefix: &str, t: &str, id: &str, dir: &Path, c: &Customer, main: &System, apps: &[uygulama::App]) -> String {
     let sid = Some(bilgi::cell(&bilgi::without_block(t), "SID")).filter(|s| !s.is_empty())
         .or(main.bilgi.as_ref().map(|i| i.sid.clone())).unwrap_or_default();
-    let template = agents_template(id, dir, c, main, &sid, apps);
+    let template = agents_template(prefix, id, dir, c, main, &sid, apps);
     let mut t = if t.trim().is_empty() || only_ours(t, id, main, &sid) { template } else { md::add_missing(t, &template) };
     for a in apps {
         t = md::add_sub(&t, "Uygulama notları", &a.klasor, APP_NOTE);
@@ -263,11 +330,11 @@ fn agents(t: &str, id: &str, dir: &Path, c: &Customer, main: &System, apps: &[uy
     }
     // Platformu kullanıcı elle yazmış olabilir; ikinci bir satır eklenmez.
     let own = t.contains("<!-- AUTO:PLATFORM:START") || !t.lines().any(|l| l.starts_with("Platform kodu:"));
-    if own { md::put_auto(&t, "PLATFORM", "Müşteri profili", &text("musteri/platform-gui.md")) } else { t }
+    if own { md::put_auto(&t, "PLATFORM", "Müşteri profili", &text(&format!("{prefix}musteri/platform-gui.md"))) } else { t }
 }
 
-fn claude(t: &str) -> String {
-    let template = text("musteri/CLAUDE.md");
+fn claude(prefix: &str, t: &str) -> String {
+    let template = text(&format!("{prefix}musteri/CLAUDE.md"));
     if t.trim().is_empty() {
         return template;
     }
@@ -319,10 +386,38 @@ fn settings(dir: &Path) -> Result<(), String> {
 pub fn customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<Vec<String>, String> {
     let (id, dir) = (c.id.as_str(), root.join(&c.id));
     let main = main_system(c).ok_or("sap-adt sistemi yok.")?;
+    let was_vsp = agent_manifest(kokpit, id).is_file();
+    if was_vsp {
+        leave_vsp(root, kokpit, &dir, id)?;
+    }
     let warn: Vec<String> = LINKS.iter().filter_map(|(l, to)| link(&dir.join(l), &root.join(to)).err()).collect();
     if !dir.join(".ai-rules\\shared\\AgentRules\\common.md").is_file() {
         return Err(warn.join(" "));
     }
+    base_folders(&dir)?;
+    let apps = uygulama::list(&dir);
+    // vsp'den geçişte, değiştirilmemiş vsp bölümlerinin yerini sap-adt'ninkiler alır.
+    let fresh = |t: &str, f: &str| if was_vsp { drop_same(t, &text(&format!("vsp/musteri/{f}"))) } else { t.to_string() };
+    edit(kokpit, id, &dir.join("AGENTS.md"), |t| {
+        let mut t = fresh(t, "AGENTS.md");
+        if was_vsp {
+            // Geçiş tabloyu yerinde güncellediği için bölümü şablonla aynı değildir: cümlesi ve bağlantı kimliği kalırdı.
+            let note = |f: &str| text(f).lines().find(|l| l.starts_with("Ajanlar ")).map(String::from);
+            if let (Some(old), Some(new)) = (note("vsp/musteri/AGENTS.md"), note("musteri/AGENTS.md")) {
+                t = t.replace(&old, &new);
+            }
+            t = adt::set_cell(&t, "MCP bağlantı kimliği", &main.name.to_lowercase()).unwrap_or(t);
+        }
+        agents("", &t, id, &dir, c, main, &apps)
+    })?;
+    edit(kokpit, id, &dir.join("CLAUDE.md"), |t| claude("", &fresh(t, "CLAUDE.md")))?;
+    settings(&dir)?;
+    uygulama::write_table(&dir)?;
+    Ok(warn)
+}
+
+/// Müşteri klasörünün kite özel olmayan kısmı.
+fn base_folders(dir: &Path) -> Result<(), String> {
     for (name, about) in LOCAL {
         let p = dir.join(".ai-rules\\local").join(name).join("README.md");
         if !p.exists() {
@@ -336,12 +431,208 @@ pub fn customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<Vec<String>,
     if !state.join("README.md").exists() {
         write(&state.join("README.md"), &text("musteri/ai-state.md"))?;
     }
+    Ok(())
+}
+
+/// Bölüm bölüm karşılaştırır; `template` ile aynı kalan (elle değiştirilmemiş) bölümleri çıkarır.
+fn drop_same(t: &str, template: &str) -> String {
+    let mut out = t.replace("\r\n", "\n");
+    let template = template.replace("\r\n", "\n");
+    let words = |x: &str| x.split_whitespace().map(String::from).collect::<Vec<_>>();
+    for title in template.lines().filter_map(|l| l.strip_prefix("## ")) {
+        if let (Some((a, b)), Some((x, y))) = (md::section(&out, title.trim()), md::section(&template, title.trim())) {
+            if words(&out[a..b]) == words(&template[x..y]) {
+                out.replace_range(a..b, "");
+            }
+        }
+    }
+    out
+}
+
+/// Kokpit'in vsp ile bağlanan müşterisi mi (Public Cloud ve yalnızca VS Code eklentisi değil).
+pub fn is_vsp(c: &Customer) -> bool {
+    c.cloud.is_none() && !c.systems.is_empty() && c.systems.iter().all(|s| s.launcher != adt::LAUNCHER)
+}
+
+fn vsp_main(c: &Customer) -> Option<&System> {
+    let l = || c.systems.iter();
+    l().find(|s| !s.live && s.read_only_source != "flag").or_else(|| l().find(|s| !s.live)).or_else(|| l().next())
+}
+
+/// Bağlantı kurulabilir mi: yok, boş klasör, hedefi gösteriyor veya `ours` içindeki bir Kokpit hedefini gösteriyor.
+fn free(link: &Path, to: &Path, ours: &[PathBuf]) -> bool {
+    let Ok(m) = fs::symlink_metadata(link) else { return true };
+    if m.is_dir() {
+        return fs::read_dir(link).is_ok_and(|mut d| d.next().is_none());
+    }
+    fs::canonicalize(link).is_ok_and(|now| std::iter::once(to.to_path_buf()).chain(ours.iter().cloned()).any(|t| fs::canonicalize(t).is_ok_and(|t| t == now)))
+}
+
+/// Kokpit'in sap-adt kurulumunun ana klasördeki hedefi; kullanıcının elle kurduğu klasörler sayılmaz.
+fn adt_targets(root: &Path, kokpit: &Path) -> Vec<PathBuf> {
+    let installed = load(kokpit).dosyalar;
+    PLACES.iter().filter(|p| installed.keys().any(|k| k.starts_with(&format!("{}\\", p.1)))).map(|p| root.join(p.1)).collect()
+}
+
+/// vsp kitinin kurulmasına engel olan şey. Hiçbir şeyi değiştirmez.
+fn vsp_blocked(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+    let dir = root.join(&c.id);
+    let ours = adt_targets(root, kokpit);
+    for (l, to) in VSP_LINKS {
+        if !free(&dir.join(l), &root.join(to), &ours) {
+            return Err(format!("{l} klasörü dolu veya başka yere bağlı."));
+        }
+    }
+    let agents = dir.join(AGENTS);
+    if !agent_manifest(kokpit, &c.id).is_file() && !free(&agents, &root.join(AGENTS), &ours) {
+        return Err(format!("{AGENTS} klasöründe başka ajanlar var."));
+    }
+    Ok(())
+}
+
+/// Bu vsp `--mode focused` bayrağını tanıyor mu; hiç çalışmayan dosya "eski" sayılmaz. Müşteri listesi sık okunduğu için cevap dosya değişene dek saklanır.
+fn knows_focused(exe: &Path) -> bool {
+    static SEEN: Mutex<BTreeMap<(PathBuf, u64, Option<SystemTime>), bool>> = Mutex::new(BTreeMap::new());
+    let Ok(m) = fs::metadata(exe) else { return false };
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()).entry((exe.to_path_buf(), m.len(), m.modified().ok())).or_insert_with(|| {
+        let help = Command::new(exe).arg("--help").creation_flags(0x0800_0000).output();
+        help.map_or(true, |o| String::from_utf8_lossy(&o.stdout).contains("focused"))
+    })
+}
+
+/// `--mode focused` eklenmiş `.mcp.json`; değişecek bir şey yoksa `None`. Hiçbir şeyi değiştirmez.
+fn focused_mcp(dir: &Path, c: &Customer) -> Result<Option<Value>, String> {
+    let mut v: Value = dosya::read_text(&dir.join(".mcp.json")).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı veya yorum içeriyor.")?;
+    let mut changed = false;
+    for s in &c.systems {
+        let command = v["mcpServers"][&s.name]["command"].as_str().unwrap_or_default().to_string();
+        let Some(args) = v["mcpServers"][&s.name]["args"].as_array_mut() else { continue };
+        if args.iter().any(|a| a == "--mode") {
+            continue;
+        }
+        // Eski vsp bu bayrağı tanımaz ve hiç açılmaz.
+        let exe = args.iter().filter_map(Value::as_str).chain([command.as_str()]).find(|a| a.to_lowercase().ends_with("vsp.exe")).map(|e| dir.join(e));
+        if let Some(e) = exe.filter(|e| e.is_file() && !knows_focused(e)) {
+            return Err(format!("{} eski bir sürüm; güncellenince ajan kiti kurulur.", e.display()));
+        }
+        args.extend([json!("--mode"), json!("focused")]);
+        changed = true;
+    }
+    Ok(changed.then_some(v))
+}
+
+/// `.mcp.json` içindeki vsp sunucularına `--mode focused` ekler.
+fn focused(kokpit: &Path, id: &str, dir: &Path, c: &Customer) -> Result<(), String> {
+    if let Some(v) = focused_mcp(dir, c)? {
+        let p = dir.join(".mcp.json");
+        dosya::backup(kokpit, id, &p)?;
+        write(&p, &(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n"))?;
+    }
+    Ok(())
+}
+
+/// Ajan dosyasındaki `vsp:<Araç>` adlarını müşterinin sunucularına açar. Yazma araçları yalnızca yazılabilen sunucuda.
+fn expand_tools(t: &str, c: &Customer) -> String {
+    let line = |l: &str| {
+        let tools: Vec<String> = l["tools: ".len()..].split(", ").flat_map(|x| match x.strip_prefix("vsp:") {
+            None => vec![x.to_string()],
+            Some(n) => c.systems.iter().filter(|s| !VSP_WRITE.contains(&n) || (!s.live && s.read_only_source != "flag"))
+                .map(|s| format!("mcp__{}__{n}", s.name)).collect(),
+        }).collect();
+        format!("tools: {}", tools.join(", "))
+    };
+    t.split('\n').map(|l| if l.starts_with("tools: ") { line(l) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
+}
+
+/// `.claude\settings.json`: her sunucunun izinleri bir kez eklenir; var olan izin değişmez.
+fn vsp_settings(dir: &Path, c: &Customer) -> Result<(), String> {
+    let p = dir.join(".claude").join("settings.json");
+    let want: Value = serde_json::from_str(&text("vsp/musteri/settings.json")).map_err(|e| e.to_string())?;
+    let mut v = if p.exists() {
+        dosya::read_text(&p).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)
+            .ok_or(".claude\\settings.json geçerli JSON değil; önce o düzeltilmeli.")?
+    } else {
+        json!({})
+    };
+    let before = v.clone();
+    let lists = ["allow", "ask", "deny"];
+    let known: Vec<String> = lists.iter().flat_map(|k| v["permissions"][k].as_array().cloned().unwrap_or_default())
+        .filter_map(|x| x.as_str().map(String::from)).collect();
+    let new: Vec<&System> = c.systems.iter().filter(|s| !known.iter().any(|k| k.starts_with(&format!("mcp__{}__", s.name)))).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut add: [Vec<Value>; 3] = lists.map(|k| want["permissions"][k].as_array().cloned().unwrap_or_default());
+    for s in &new {
+        let names = |l: &[&str]| l.iter().map(|t| json!(format!("mcp__{}__{t}", s.name))).collect::<Vec<_>>();
+        // Canlı sistemden okuma da sorulur; yazılamayan sistemde yazma aracı yasaktır.
+        add[usize::from(s.live)].extend(names(VSP_READ));
+        add[if s.live || s.read_only_source == "flag" { 2 } else { 1 }].extend(names(VSP_WRITE));
+        add[1].extend(names(VSP_ASK));
+        add[2].extend(names(VSP_DENY));
+    }
+    for k in ["agent", "env"] {
+        if v[k].is_null() && !want[k].is_null() {
+            v[k] = want[k].clone();
+        }
+    }
+    if !v["permissions"].is_object() {
+        v["permissions"] = json!({});
+    }
+    for (k, add) in lists.iter().zip(add) {
+        let mut l = v["permissions"][k].as_array().cloned().unwrap_or_default();
+        for x in add {
+            if !l.contains(&x) {
+                l.push(x);
+            }
+        }
+        v["permissions"][k] = Value::Array(l);
+    }
+    if v == before {
+        return Ok(());
+    }
+    write(&p, &(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n"))
+}
+
+/// vsp müşterisine kiti kurar. Bir engel varsa hiçbir şey değişmeden hata döner.
+pub fn vsp_customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+    let (id, dir) = (c.id.as_str(), root.join(&c.id));
+    let main = vsp_main(c).ok_or("vsp sistemi yok.")?;
+    vsp_blocked(root, kokpit, c)?;
+    install_vsp(root, kokpit)?;
+    focused(kokpit, id, &dir, c)?;
+    // sap-adt'den geri dönüş (yedekten): Kokpit'in eski bağlantıları kaldırılır.
+    for (l, _) in LINKS {
+        let p = dir.join(l);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) && adt_targets(root, kokpit).iter().any(|t| fs::canonicalize(t).ok() == fs::canonicalize(&p).ok()) {
+            fs::remove_dir(&p).map_err(|e| format!("{} bağlantısı kaldırılamadı: {e}", p.display()))?;
+        }
+    }
+    for (l, to) in VSP_LINKS {
+        link(&dir.join(l), &root.join(to))?;
+    }
+    base_folders(&dir)?;
+    let agents_files = FILES.iter().filter_map(|f| f.0.strip_prefix("vsp/agents/").map(|n| (format!("{AGENTS}\\{n}"), expand_tools(&f.1.replace("\r\n", "\n"), c)))).collect();
+    put_files(&dir, &agent_manifest(kokpit, id), agents_files)?;
     let apps = uygulama::list(&dir);
-    edit(kokpit, id, &dir.join("AGENTS.md"), |t| agents(t, id, &dir, c, main, &apps))?;
-    edit(kokpit, id, &dir.join("CLAUDE.md"), claude)?;
-    settings(&dir)?;
-    uygulama::write_table(&dir)?;
-    Ok(warn)
+    edit(kokpit, id, &dir.join("AGENTS.md"), |t| agents("vsp/", t, id, &dir, c, main, &apps))?;
+    edit(kokpit, id, &dir.join("CLAUDE.md"), |t| claude("vsp/", t))?;
+    vsp_settings(&dir, c)?;
+    uygulama::write_table(&dir)
+}
+
+/// sap-adt'ye geçerken vsp kitinin müşterideki parçaları kaldırılır; elle değiştirilen ajan kalır.
+fn leave_vsp(root: &Path, kokpit: &Path, dir: &Path, id: &str) -> Result<(), String> {
+    for (l, to) in VSP_LINKS {
+        let p = dir.join(l);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) && fs::canonicalize(&p).ok() == fs::canonicalize(root.join(to)).ok() {
+            fs::remove_dir(&p).map_err(|e| format!("{} bağlantısı kaldırılamadı: {e}", p.display()))?;
+        }
+    }
+    let m = agent_manifest(kokpit, id);
+    put_files(dir, &m, vec![])?;
+    let _ = fs::remove_dir(dir.join(AGENTS)); // yalnızca boşsa silinir
+    fs::remove_file(&m).map_err(|e| format!("{} silinemedi: {e}", m.display()))
 }
 
 /// Sunucunun denetlediği kurallardan, kitin bir dosyasında anlatılanlar (`enforced_by`).
@@ -452,8 +743,9 @@ mod tests {
         }
         let ekle = |rol: &str, client: &str| crate::sistem::add(&d.0, &k, &serde_json::from_value(json!({"musteri":"Yeni","rol":rol,"url":"https://dev.ornek.local:44300","sid":"ABC","client":client,"kullanici":"U","sifre":"","paketler":["ZPP"]})).unwrap(), |_, _, _| Ok(()));
         assert!(ekle("Dev", "100").unwrap().yeni);
+        fs::remove_file(a.join("tools/vsp/vsp.exe")).unwrap(); // sahte dosya "eski sürüm" sayılırdı
         kural::sync(&d.0, &k, "Yeni").unwrap();
-        assert!(a.join(".ai-rules/kokpit/temel.md").is_file() && !d.0.join(".ai-rules").exists());
+        assert!(oku(a.join(".claude/agents/sap-developer.md")).contains("mcp__SAP-Dev__EditSource") && !d.0.join(".ai-rules").exists());
 
         adt::migrate_with(&d.0, &k, "Yeni", &adt::Migration { sid: "ABC".into() }, |_| Ok(Some(adt::tests::sert()))).unwrap();
         kural::sync(&d.0, &k, "Yeni").unwrap();
@@ -461,6 +753,10 @@ mod tests {
         assert!(ag.starts_with("# Yeni — AI") && ag.contains("| SID | ABC |") && ag.matches("## Sistem ve bağlantı").count() == 1, "{ag}");
         assert!(ag.contains("| UI5 deploy aracı | henüz uygulama yok |") && !a.join(".ai-rules/kokpit").exists());
         assert!(a.join(".ai-rules/local/Overrides/kokpit.md").is_file() && !oku(a.join("CLAUDE.md")).contains("## Yazma onayı"));
+        // vsp kitinden kalan bir şey yok: ajanlar ve ortak kurallar sap-adt'ninkiler.
+        let cl = oku(a.join("CLAUDE.md"));
+        assert!(oku(a.join(".claude/agents/sap-developer.md")).contains("mcp__sap-adt__") && oku(a.join(".ai-rules/shared/AgentRules/common.md")).contains("sap-adt"));
+        assert!(cl.contains("`sap-adt`") && !cl.contains("Sunucu: vsp") && !ag.contains("bu klasörün MCP sunucularını") && ag.contains("| MCP bağlantı kimliği | sap-dev |"), "{cl}\n{ag}");
 
         // Sonradan eklenenler: test sistemi sap-adt'ye, canlı sistem vsp'de kilitli.
         let t = ekle("Test", "200").unwrap();
@@ -535,12 +831,92 @@ mod tests {
         assert!(install(&d.0, &k).unwrap_err().contains("ABAP FS"));
     }
 
+    /// vsp ile bağlı müşteri: yazılabilir geliştirme, kilitli salt okunur test sistemi.
+    fn kur_vsp(ad: &str) -> (Gecici, PathBuf, PathBuf) {
+        let d = Gecici::new(ad);
+        let (k, a) = (d.0.join("_kokpit"), d.0.join("Ornek"));
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join(".mcp.json"), r#"{"mcpServers":{
+            "SAP-Dev":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:Ornek:SAP-Dev","yok/vsp.exe","--url","https://dev.ornek.local","--client","100","--allowed-packages","ZPP"]},
+            "SAP-Test":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:Ornek:SAP-Test","yok/vsp.exe","--url","https://qas.ornek.local","--client","200","--read-only"]}}}"#).unwrap();
+        (d, k, a)
+    }
+
+    #[test]
+    fn vsp_musterisine_ajanlar_kurulur() {
+        let (d, k, a) = kur_vsp("kit-vsp");
+        kural::sync(&d.0, &k, "Ornek").unwrap();
+
+        let ajan = |n: &str| oku(a.join(".claude/agents").join(format!("{n}.md")));
+        let dev = ajan("sap-developer");
+        assert!(dev.contains("mcp__SAP-Dev__EditSource") && dev.contains("mcp__SAP-Test__GetSource") && !dev.contains("mcp__SAP-Test__EditSource") && !dev.contains("vsp:"), "{dev}");
+        for n in ["sap-explorer", "sap-reviewer", "sap-documenter"] {
+            let t = ajan(n);
+            assert!(t.contains("mcp__SAP-Dev__GetSource") && !t.contains("__EditSource") && !t.contains("__WriteSource") && !t.contains("__Activate"), "{t}");
+        }
+        assert!(a.join(".ai-rules/shared/AgentRules/common.md").is_file() && a.join(".claude/skills/deploy/SKILL.md").is_file());
+        assert!(d.0.join(".ai-rules-vsp").is_dir() && !d.0.join(".ai-rules").exists() && !d.0.join(".claude/agents").exists());
+
+        let mcp: Value = serde_json::from_str(&oku(a.join(".mcp.json"))).unwrap();
+        for s in ["SAP-Dev", "SAP-Test"] {
+            let l = mcp["mcpServers"][s]["args"].as_array().unwrap();
+            assert_eq!((l.iter().filter(|x| *x == "--mode").count(), l.last().unwrap()), (1, &json!("focused")), "{s}");
+        }
+        let s: Value = serde_json::from_str(&oku(a.join(".claude/settings.json"))).unwrap();
+        let var = |k: &str, x: &str| s["permissions"][k].as_array().unwrap().contains(&json!(x));
+        assert!(s["agent"] == "sap-developer" && var("allow", "mcp__SAP-Dev__GetSource") && var("ask", "mcp__SAP-Dev__EditSource") && var("ask", "mcp__SAP-Dev__Activate"));
+        assert!(var("deny", "mcp__SAP-Dev__SAP") && var("deny", "mcp__SAP-Test__EditSource") && !var("allow", "mcp__SAP-Dev__EditSource"));
+        for f in ["AGENTS.md", "CLAUDE.md"] {
+            let t = oku(a.join(f));
+            assert!(!t.contains("sap-adt") && !t.contains("set_work_plan") && !t.contains("{{"), "{f}\n{t}");
+        }
+        assert!(oku(a.join("AGENTS.md")).contains("| MCP sunucusu | `SAP-Dev` → .mcp.json |"));
+        assert!(musteri::find(&d.0, "Ornek").unwrap().problems.iter().all(|p| !p.contains("kural") && !p.contains("Ajan")));
+
+        // İkinci kez hiçbir dosya değişmez; elle değiştirilen ajan ezilmez.
+        let once = hepsi(&a);
+        kural::sync(&d.0, &k, "Ornek").unwrap();
+        assert!(hepsi(&a) == once);
+        fs::write(a.join(".claude/agents/sap-reviewer.md"), "benim").unwrap();
+        kural::sync(&d.0, &k, "Ornek").unwrap();
+        assert_eq!(ajan("sap-reviewer"), "benim");
+
+        // Müşteri silinince ortak klasör kalır.
+        unlink(&a).unwrap();
+        assert!(d.0.join(".ai-rules-vsp/AgentRules/common.md").is_file());
+    }
+
+    #[test]
+    fn kendi_ajani_olan_vsp_musterisine_dokunulmaz() {
+        let (d, k, a) = kur_vsp("kit-vsp-kendi");
+        fs::create_dir_all(a.join(".claude/agents")).unwrap();
+        fs::write(a.join(".claude/agents/benim.md"), "x").unwrap();
+        let mcp = oku(a.join(".mcp.json"));
+        kural::sync(&d.0, &k, "Ornek").unwrap();
+        assert_eq!(oku(a.join(".mcp.json")), mcp);
+        assert!(a.join(".ai-rules/kokpit/temel.md").is_file() && !a.join(".ai-rules/shared").exists() && !a.join(".claude/agents/sap-developer.md").exists());
+        assert!(musteri::find(&d.0, "Ornek").unwrap().problems.iter().any(|p| p.starts_with("Ajan kiti kurulmadı")));
+    }
+
+    #[test]
+    fn eski_vsp_li_musteri_uyarilir() {
+        let (d, k, a) = kur_vsp("kit-vsp-eski");
+        fs::create_dir_all(a.join("yok")).unwrap();
+        fs::copy(r"C:\Windows\System32\whoami.exe", a.join("yok/vsp.exe")).unwrap(); // --help çıktısında "focused" yok
+        let mcp = oku(a.join(".mcp.json"));
+        kural::sync(&d.0, &k, "Ornek").unwrap();
+        assert_eq!(oku(a.join(".mcp.json")), mcp);
+        assert!(!a.join(".claude/agents/sap-developer.md").exists());
+        let p = musteri::find(&d.0, "Ornek").unwrap().problems;
+        assert!(p.iter().any(|p| p.starts_with("Ajan kiti kurulmadı") && p.contains("eski bir sürüm")), "{p:?}");
+    }
+
     #[test]
     fn kit_eksiksiz() {
         for f in ["musteri/AGENTS.md", "musteri/CLAUDE.md", "musteri/settings.json", "musteri/ai-state.md", "musteri/platform-gui.md", "ortak/CHANGELOG.md", "ortak/_TEMPLATE.md"] {
             assert!(!text(f).is_empty(), "{f}");
         }
         assert!(covers("OBJECT_NAMING") && covers("CLIENT") && !covers("YOK"));
-        assert!(shared().count() > 45);
+        assert!(shared(&PLACES).count() > 45 && shared(&VSP_PLACES).count() > 40);
     }
 }

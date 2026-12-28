@@ -79,7 +79,7 @@ fn parse(text: &str) -> Result<Shared, String> {
 
 pub fn preview(text: &str) -> Result<Preview, String> {
     let v = parse(text)?;
-    let sistemler = v.sistemler.iter().map(|s| format!("{} · {} · client {} · {}", s.ad, s.url, s.client, s.paketler.join(", "))).collect();
+    let sistemler = v.sistemler.iter().map(|s| format!("{} · {} · client {} · {}", s.ad, s.url, s.client, if s.paketler == [crate::musteri::ALL_PACKAGES] { "tüm paketler".to_string() } else { s.paketler.join(", ") })).collect();
     Ok(Preview { ad: v.ad, sistemler, kurallar: v.kurallar })
 }
 

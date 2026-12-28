@@ -14,6 +14,7 @@ const state = {
   open: new Set(),     // ayrıntısı açık sistem kartları: 'id|sistem'
   editing: null,       // { key: 'id|sistem', draft: [...] }
   rules: {},           // id -> CLAUDE.md metni
+  ext: {},             // id -> { plugins, skills, hata } ; yoksa okunuyor
   apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
   last: {},            // id -> { zaman } ; Kokpit'ten son açılış
@@ -157,6 +158,7 @@ async function loadCustomers() {
   state.customers = await call('musteriler');
   state.customers.forEach((c) => c.systems.sort((a, b) => envOf(a) - envOf(b) || byName(a.name, b.name)));
   state.backups = {};
+  state.ext = {};
   state.apps = {};
   state.docs = {};
   state.docText.clear();
@@ -969,6 +971,8 @@ function renderSettings() {
         <div class="actions">${THEMES.map(([v, ad]) => `<button class="btn ${s.tema === v ? 'accent' : ''}" data-theme="${v}" aria-pressed="${s.tema === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div>
         <div class="row"><div class="row-main"><div class="row-label">Dil</div><div class="row-desc">Kokpit'in ve canlı sistem onay penceresinin dili.</div></div>
         <div class="actions">${LANGS.map(([v, ad, title]) => `<button class="btn ${LANG === v ? 'accent' : ''}" data-lang="${v}" lang="${v}" title="${title}" aria-pressed="${LANG === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div></div>
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">VS Code pencerelerini müşteri rengine boya</div><div class="row-desc">Kapalıyken başlık ve durum çubuğu boyanmaz; Kokpit'teki müşteri renkleri kalır.</div></div>
+        <label class="switch"><input type="checkbox" data-vsc-color aria-label="VS Code pencerelerini müşteri rengine boya" ${s.vscRenk ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
         <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
         <button type="submit" class="btn accent">Kaydet</button>
@@ -979,6 +983,16 @@ function renderSettings() {
       </div></div></div></div>
       ${toolsCard()}
       ${folderCard()}`);
+}
+
+async function togglePainting(acik) {
+  try {
+    const skipped = await call('vsc_renk_kaydet', { acik });
+    if (skipped.length) toast(T`Bu müşterilerin workspace dosyası değiştirilemedi: ${skipped.join(', ')}`, 'err');
+    else toast(acik ? T('VS Code pencereleri müşteri renginde.') : T('VS Code renkleri kaldırıldı.'));
+    await loadCustomers();
+  } catch {}
+  await loadSettings();
 }
 
 const TR_FIELDS = [
@@ -1246,11 +1260,13 @@ function systemCard(c, s) {
   const locked = s.readOnlySource === 'flag';
   const launcher = { exe: T('Windows kasası'), node: T('Kasa (eski başlatıcı)'), dogrudan: T('Doğrudan vsp'), 'sap-adt': T('sap-adt + kasa') }[s.launcher] || s.launcher;
 
-  const pkgView = s.packages.length
+  const all = allPackages(s);
+  const editAll = editing && state.editing.all;
+  const pkgView = all ? `<span class="warn-text">${T('Tüm paketler')}</span>` : s.packages.length
     ? s.packages.map((p) => `<span class="chip">${esc(p)}</span>`).join('')
     : `<span class="row-desc">${adt ? T('İzinli paket yok: yazma kapalı') : T('Kısıt yok: tüm paketlere erişim')}</span>`;
-  const pkgEdit = T`${state.editing?.draft.map((p, i) => T`<span class="chip">${esc(p)}<button data-chip-del="${i}" title="Kaldır">${ICON.x}</button></span>`).join('') ?? ''}
-    <input class="chip-input" id="chip-input" placeholder="Paket ekle ↵" spellcheck="false">`;
+  const pkgEdit = T`${state.editing?.draft.map((p, i) => T`<span class="chip">${esc(p)}<button data-chip-del="${i}" title="Kaldır" ${editAll ? 'disabled' : ''}>${ICON.x}</button></span>`).join('') ?? ''}
+    <input class="chip-input" id="chip-input" placeholder="Paket ekle ↵" spellcheck="false" ${editAll ? 'disabled' : ''}>`;
 
   let credRow = '';
   if (s.plainPassword) {
@@ -1274,7 +1290,7 @@ function systemCard(c, s) {
   const open = editing || state.open.has(key);
   const warn = (t) => `<span class="warn-text">${t}</span>`;
   const summary = [
-    s.packages.length ? T`Paketler: <span class="mono">${s.packages.map(esc).join(', ')}</span>`
+    all ? (s.readOnly ? T('Tüm paketler') : warn(T('Tüm paketlere yazılır'))) : s.packages.length ? T`Paketler: <span class="mono">${s.packages.map(esc).join(', ')}</span>`
       : adt ? T('İzinli paket yok: yazma kapalı') : s.readOnly ? T('Paket kısıtı yok') : warn(T('Kısıt yok: tüm paketlere erişim')),
     !adt && s.insecure ? warn(T('Sertifika kontrolü atlanıyor')) : T('Sertifika doğrulanıyor'),
     !adt && !s.readOnly && s.transportable ? warn(T('Taşınabilir paketlerde düzenleme açık')) : '',
@@ -1316,6 +1332,7 @@ function systemCard(c, s) {
           <div class="row-main">
             <div class="row-label">İzinli paketler</div>
             <div class="chips">${editing ? pkgEdit : pkgView}</div>
+            ${editing ? T`<label class="check"><input type="checkbox" data-pkg-all ${editAll ? 'checked' : ''}> Tüm paketler</label>${adt ? T('<div class="hint">Bu müşterinin bütün bağlantılarında geçerlidir.</div>') : ''}` : ''}
           </div>
           ${editing
             ? T`<button class="btn small" data-pkg-cancel>Vazgeç</button><button class="btn small accent" data-pkg-save="${esc(s.name)}">Kaydet</button>`
@@ -1626,6 +1643,7 @@ function renderDetail(c) {
       ${tabButton('kullanim', T('Kullanım'))}${tabButton('degisiklikler', T('Değişiklikler'))}
       ${tabButton('belgeler', T('Belgeler'))}
       ${c.hasRules ? T`<button class="tab ${state.tab === 'kurallar' ? 'active' : ''}" data-tab="kurallar" title="Claude'un bu müşteride okuduğu CLAUDE.md dosyası">Talimatlar</button>` : ''}
+      ${tabButton('uzantilar', T('Plugin ve skiller'))}
       <button class="tab ${state.tab === 'yedekler' ? 'active' : ''}" data-tab="yedekler">Yedekler</button>
     </div>`;
   let body;
@@ -1644,6 +1662,8 @@ function renderDetail(c) {
     body = customerChanges(c);
   } else if (state.tab === 'belgeler') {
     body = docsTab(c);
+  } else if (state.tab === 'uzantilar') {
+    body = extensionList(c);
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
@@ -1680,6 +1700,54 @@ function renderDetail(c) {
       ${tabs}
       ${body}
     </div>`;
+}
+
+// ---------- Plugin ve skiller ----------
+
+function extensionList(c) {
+  const x = state.ext[c.id];
+  if (!x) {
+    if (x === undefined) loadExtensions(c.id);
+    return T('<div class="empty">Okunuyor…</div>');
+  }
+  if (typeof x === 'string') return `<div class="note warn">${ICON.err}<div>${esc(TR(x))}</div></div>`;
+  const row = (kind, name, on, title, desc) => `<div class="row"><div class="row-main"><div class="row-label">${esc(title)}</div><div class="row-desc">${desc}</div></div>
+    <label class="switch"><input type="checkbox" data-ext="${kind}" data-name="${esc(name)}" aria-label="${esc(title)}" ${on ? 'checked' : ''}></label></div>`;
+  const parts = (p) => [p.skill && T`${p.skill} skill`, p.ajan && T`${p.ajan} ajan`, p.hook && T('hook (oturum başında çalışabilir)')].filter(Boolean).join(' · ');
+  const plugins = x.plugins.map((p) => row('plugin', p.id, p.acik, p.ad, [esc(p.id), parts(p)].filter(Boolean).join(' · '))).join('');
+  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [s.klasorde ? T('Müşteri klasöründe') : T('Kişisel'), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
+  return T`
+    <div class="section-title">Plugin'ler</div>
+    ${x.hata ? `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(x.hata))}</div></div>` : ''}
+    <div class="card"><div class="rows">${plugins || T('<div class="empty">Kurulu plugin yok.</div>')}</div></div>
+    <div class="section-title">Skill'ler</div>
+    <div class="card"><div class="rows">${skills || T('<div class="empty">Skill yok.</div>')}</div></div>
+    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. claude.ai'den eşitlenen tekil skill'ler burada listelenmez.</div></div>`;
+}
+
+async function loadExtensions(id) {
+  state.ext[id] = null; // okunuyor; ikinci kez istenmesin
+  try {
+    state.ext[id] = await invoke('uzantilar', { id });
+  } catch (e) {
+    state.ext[id] = String(e);
+  }
+  render();
+}
+
+async function toggleExtension(c, box) {
+  const plugin = box.dataset.ext === 'plugin';
+  const ad = box.dataset.name;
+  const acik = box.checked;
+  box.disabled = true;
+  try {
+    await call('uzanti_kaydet', { id: c.id, plugin, ad, acik });
+    const item = plugin ? state.ext[c.id].plugins.find((p) => p.id === ad) : state.ext[c.id].skills.find((s) => s.ad === ad);
+    item.acik = acik;
+    delete state.backups[c.id];
+    toast(T`${c.id} · ${ad}: ${acik ? T('açıldı') : T('kapatıldı')}. Açık Claude oturumlarını yeniden başlatın.`);
+  } catch {}
+  render();
 }
 
 // ---------- Basit Markdown (CLAUDE.md görüntüleme) ----------
@@ -2568,7 +2636,7 @@ function colorDialog(c) {
   openDialog(T`
     <div class="dialog-body">
       <h2>Pencere rengi</h2>
-      <p>${esc(c.id)} klasörünün VS Code penceresinde başlık ve durum çubuğu bu renk olur. Noktalı renkleri başka bir müşteri kullanıyor.</p>
+      <p>${state.settings?.vscRenk === false ? T('VS Code boyaması Ayarlar\'da kapalı; bu renk yalnızca Kokpit\'te kullanılır.') : T`${esc(c.id)} klasörünün VS Code penceresinde başlık ve durum çubuğu bu renk olur.`} Noktalı renkleri başka bir müşteri kullanıyor.</p>
       <div class="swatches">${colors.map((x) => { const o = owner(x); return `<button type="button" class="swatch ${o ? 'used' : ''}" data-hex="${x}" style="background:${x}" title="${o ? T`Kullanan: ${esc(o)}` : x}"></button>`; }).join('')}
         <label class="swatch custom" title="Başka bir renk seç"><input type="color" id="co-custom" value="${esc(color)}"></label></div>
       <div class="win-preview"><div class="win-bar">${esc(c.label)}</div><div class="mid"></div><div class="win-bar status">Önizleme</div></div>
@@ -2703,6 +2771,8 @@ function newSystemForm(s, used = [], target = null) {
           ${field(T('SID'), text('ns-sid', s?.sid ?? ''))}
           ${s ? field(T('Adres'), text('ns-url', s.url ?? '', T('Otomatik bulunur'))) : ''}
           ${field(T('İzinli paketler'), text('ns-pkg', 'ZPP, ZMM'))}
+          <label class="check"><input type="checkbox" id="ns-all"> Tüm paketler</label>
+          <div class="hint warn-text" id="ns-all-hint" hidden>Paket kısıtı olmaz: yazmaya açıldığında Claude her pakete yazabilir.</div>
         </details>
         <p>Bağlantılar <b>salt okunur</b> eklenir. Müşterinin ilk geliştirme bağlantısı dışındakilerde bu ayar kilitlidir.</p>
         <div class="error" id="ns-err"></div>
@@ -2713,6 +2783,7 @@ function newSystemForm(s, used = [], target = null) {
     const el = (id) => d.querySelector('#ns-' + id);
     const val = (id) => el(id).value.trim();
     d.querySelector('[data-no]').onclick = close;
+    el('all').addEventListener('change', (e) => { el('pkg').disabled = e.target.checked; el('all-hint').hidden = !e.target.checked; });
     if (s && !target) el('name').addEventListener('input', () => { el('who').textContent = val('name'); });
     el(s ? 'user' : target ? 'host' : 'name').focus();
 
@@ -2776,7 +2847,7 @@ function newSystemForm(s, used = [], target = null) {
         for (const x of list) {
           r = await invoke('sistem_ekle', { bilgi: {
           musteri: val('name'), ad: s?.ad ?? '', rol: x.rol, url, sid: val('sid'),
-          client: x.client, kullanici: val('user'), sifre: el('pass').value, paketler: val('pkg').split(/[\s,;]+/).filter(Boolean),
+          client: x.client, kullanici: val('user'), sifre: el('pass').value, paketler: el('all').checked ? [ALL_PACKAGES] : val('pkg').split(/[\s,;]+/).filter(Boolean),
           } });
           uyari ||= r.uyari ?? '';
           notlar.push(...r.notlar);
@@ -2963,7 +3034,7 @@ $('#main').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(t.closest('.code').querySelector('pre').textContent); toast(T('Kod kopyalandı.')); } catch { toast(T('Kopyalanamadı.'), 'err'); }
     return;
   }
-  if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
+  if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.ext[c.id]; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
 
   if (t.dataset.act && c) {
     t.disabled = true;
@@ -3026,28 +3097,43 @@ $('#main').addEventListener('click', async (e) => {
 
   if (t.dataset.pkgEdit && c) {
     const s = c.systems.find((x) => x.name === t.dataset.pkgEdit);
-    state.editing = { key: `${c.id}|${s.name}`, draft: [...s.packages] };
+    state.editing = { key: `${c.id}|${s.name}`, draft: allPackages(s) ? [] : [...s.packages], all: allPackages(s) };
     return render();
   }
   if (t.dataset.pkgCancel !== undefined) { state.editing = null; return render(); }
   if (t.dataset.chipDel !== undefined) { state.editing.draft.splice(Number(t.dataset.chipDel), 1); return render(); }
   if (t.dataset.pkgSave && c) {
     if (!state.editing) return;
-    addChipFromInput();
+    if (!state.editing.all) addChipFromInput();
     render(); // onay veya hata sırasında yazılan paket ekranda kalsın
-    const draft = [...state.editing.draft];
+    const draft = state.editing.all ? [ALL_PACKAGES] : [...state.editing.draft];
     if (!(await confirmPackages(c, c.systems.find((s) => s.name === t.dataset.pkgSave), draft))) return;
     try {
       const saved = await call('paketleri_kaydet', { id: c.id, sistem: t.dataset.pkgSave, paketler: draft });
       state.editing = null;
-      toast(T`${c.id} · ${t.dataset.pkgSave}: ${saved.length} paket kaydedildi (yedek alındı).`);
+      toast(saved[0] === ALL_PACKAGES ? T`${c.id} · ${t.dataset.pkgSave}: tüm paketlere izin verildi (yedek alındı).` : T`${c.id} · ${t.dataset.pkgSave}: ${saved.length} paket kaydedildi (yedek alındı).`);
       await loadCustomers();
     } catch {}
   }
 });
 
+/** `*` yalnız başına: paket kısıtı yok. */
+const ALL_PACKAGES = '*';
+const allPackages = (s) => s.packages.length === 1 && s.packages[0] === ALL_PACKAGES;
+
 /** Yazma alanı genişliyorsa onay ister. Kısıtsız sisteme paket eklemek daraltmadır, sorulmaz. */
 async function confirmPackages(c, s, draft) {
+  if (allPackages({ packages: draft })) {
+    // vsp'de boş liste zaten kısıtsızdır; sap-adt'de boş liste yazma kapalı demektir.
+    if (allPackages(s) || (!s.packages.length && s.launcher !== 'sap-adt')) return true;
+    return confirmDialog({
+      title: T('Tüm paketlere izin verilsin mi?'),
+      text: T`<b>${esc(c.id)} · ${esc(s.name)}</b> bağlantısında paket kısıtı kalkacak: yazmaya açıkken Claude her pakete yazabilir.`,
+      ok: T('İzin ver'),
+      danger: true,
+    });
+  }
+  if (allPackages(s)) return true; // daraltma
   const added = draft.filter((p) => !s.packages.includes(p));
   if (!s.packages.length || !added.length) return true;
   const wide = added.filter((p) => p.includes('*'));
@@ -3110,8 +3196,11 @@ $('#main').addEventListener('change', async (e) => {
     await call('kullanim_goster', { anahtar: e.target.dataset.usageHome, goster: e.target.checked }).catch(() => {});
     return loadSettings();
   }
-  const cb = e.target.closest('[data-ro]');
   const c = state.customers.find((x) => x.id === state.view);
+  if (e.target.dataset.ext && c) return toggleExtension(c, e.target);
+  if (e.target.dataset.pkgAll !== undefined && state.editing) { state.editing.all = e.target.checked; return render(); }
+  if (e.target.dataset.vscColor !== undefined) return togglePainting(e.target.checked);
+  const cb = e.target.closest('[data-ro]');
   if (!cb || !c) return;
   const value = cb.checked;
   cb.checked = !value; // onaydan sonra gerçek durumdan yeniden çizilecek

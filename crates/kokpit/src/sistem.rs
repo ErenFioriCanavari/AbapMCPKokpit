@@ -1,6 +1,6 @@
 //! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
 
-use crate::{adt, dosya, kurulum, musteri};
+use crate::{adt, ayar, dosya, kurulum, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -259,13 +259,51 @@ fn role_text(rol: &str) -> &'static str {
 
 fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) -> String {
     let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
-    let pk = r.paketler.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
+    let pk = package_text(&r.paketler);
     format!(
         "# {id}: Proje Kuralları\n\nBu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
          ## Sistem\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. Erişim için VPN gerekebilir.\n\
          - İzin verilen paketler: {pk}.\n",
         role_text(&r.rol), r.client
     )
+}
+
+const PACKAGE_LINE: &str = "- İzin verilen paketler: ";
+const SERVER_LINES: [&str; 2] = ["- Bağlantı: MCP sunucusu `", "- Ek bağlantı: MCP sunucusu `"];
+
+fn package_text(packages: &[String]) -> String {
+    if packages == [musteri::ALL_PACKAGES] {
+        "tümü (paket kısıtı yok)".to_string()
+    } else {
+        packages.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// `CLAUDE.md` içinde Kokpit'in yazdığı bağlantı ve paket satırlarını bugünkü ayara göre yeniler.
+pub fn refresh_rules(md: &str, c: &musteri::Customer) -> String {
+    let adt: Vec<&musteri::System> = c.systems.iter().filter(|s| s.launcher == adt::LAUNCHER).collect();
+    let main = adt.first().copied().or_else(|| c.systems.iter().find(|s| !s.live && s.read_only_source != "flag")).or_else(|| c.systems.first());
+    let Some(main) = main else { return md.to_string() };
+    let joined = format!("- Bağlantı: MCP sunucusu `{}`; sistemler `.sap-adt/config.json` dosyasındadır: {}.", adt::SERVER,
+        adt.iter().map(|s| format!("`{}` (client {})", s.name, s.client)).collect::<Vec<_>>().join(", "));
+    let mut written = false;
+    md.split_inclusive('\n').filter_map(|line| {
+        let text = line.trim_end_matches(['\r', '\n']);
+        let eol = &line[text.len()..];
+        // Yalnızca Kokpit'in biçimindeki paket satırı: elle yazılmış cümle kalır.
+        if let Some(v) = text.strip_prefix(PACKAGE_LINE) {
+            let ours = v.ends_with('.') && (v.starts_with('`') || v.starts_with(&package_text(&[musteri::ALL_PACKAGES.to_string()]))) && !main.packages.is_empty();
+            return Some(if ours { format!("{PACKAGE_LINE}{}.{eol}", package_text(&main.packages)) } else { line.to_string() });
+        }
+        let name = SERVER_LINES.iter().find_map(|p| text.strip_prefix(p)).and_then(|r| r.split('`').next());
+        // sap-adt müşterisinde kalmayan vsp sunucusunun satırı gider; yerine bir kez sap-adt satırı yazılır.
+        match name {
+            Some(n) if !adt.is_empty() && !c.systems.iter().any(|s| s.name == n && s.launcher != adt::LAUNCHER) => {
+                (!std::mem::replace(&mut written, true)).then(|| format!("{joined}{eol}"))
+            }
+            _ => Some(line.to_string()),
+        }
+    }).collect()
 }
 
 /// Var olan CLAUDE.md'de "## Sistem" bölümünün sonuna satır ekler; bölüm yoksa dosyanın sonuna.
@@ -358,18 +396,13 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
     write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
 
     let color = random_color(&COLORS, used);
-    let colors: serde_json::Map<String, Value> = color_settings(&color).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
     let title = format!("[{}]", upper_tr(&r.musteri).replace(['[', ']'], ""));
-    write(
-        &tmp.join(format!("{id}.code-workspace")),
-        &pretty(&json!({
-            "folders": [{ "path": "." }],
-            "settings": {
-                "window.title": format!("{title} ${{activeEditorShort}}"),
-                "workbench.colorCustomizations": colors
-            }
-        })),
-    )?;
+    let mut ws = json!({
+        "folders": [{ "path": "." }],
+        "settings": { "window.title": format!("{title} ${{activeEditorShort}}") }
+    });
+    apply_color(&mut ws, &color, ayar::painting(kokpit_dir));
+    write(&tmp.join(format!("{id}.code-workspace")), &pretty(&ws))?;
     Ok(server)
 }
 
@@ -589,13 +622,30 @@ fn color_settings(color: &str) -> [(&'static str, String); 5] {
     ]
 }
 
-/// Müşterinin VS Code penceresinin rengini değiştirir. Kokpit de aynı rengi kullanır.
-pub fn set_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: &str) -> Result<(), String> {
-    let color = color.trim().to_lowercase();
-    if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Renk #rrggbb biçiminde olmalı.".into());
+/// Rengi workspace'e yazar. `paint` kapalıysa yalnızca Kokpit'in anahtarı kalır, VS Code'un renkleri silinir.
+fn apply_color(ws: &mut Value, color: &str, paint: bool) {
+    if !ws["settings"].is_object() {
+        ws["settings"] = json!({});
     }
-    musteri::find(mcp_dir, id)?;
+    let Some(s) = ws["settings"].as_object_mut() else { return };
+    s.insert(musteri::COLOR_KEY.into(), json!(color));
+    let mut all = s.get("workbench.colorCustomizations").and_then(Value::as_object).cloned().unwrap_or_default();
+    for (k, v) in color_settings(color) {
+        if paint {
+            all.insert(k.into(), json!(v));
+        } else {
+            all.remove(k);
+        }
+    }
+    if all.is_empty() {
+        s.remove("workbench.colorCustomizations");
+    } else {
+        s.insert("workbench.colorCustomizations".into(), Value::Object(all));
+    }
+}
+
+/// `color` boşsa workspace'te kayıtlı renk kullanılır; hiç rengi yoksa dosyaya dokunulmaz.
+fn write_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: Option<&str>, paint: bool) -> Result<(), String> {
     let path = musteri::workspace_file(&mcp_dir.join(id)).ok_or("Workspace dosyası yok.")?;
     let text = dosya::read_text(&path).ok_or("Workspace dosyası okunamadı.")?;
     let mut ws: Value = serde_json::from_str(&text)
@@ -603,17 +653,40 @@ pub fn set_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: &str) -> Re
     if !ws.is_object() {
         return Err("Workspace dosyası geçerli değil.".into());
     }
-    for key in ["settings", "workbench.colorCustomizations"] {
-        let at = if key == "settings" { &mut ws } else { &mut ws["settings"] };
-        if !at[key].is_object() {
-            at[key] = json!({});
-        }
-    }
-    for (k, v) in color_settings(&color) {
-        ws["settings"]["workbench.colorCustomizations"][k] = json!(v);
+    let s = &ws["settings"];
+    let stored = s[musteri::COLOR_KEY].as_str().or_else(|| s["workbench.colorCustomizations"]["titleBar.activeBackground"].as_str());
+    let Some(color) = color.or(stored).filter(|c| is_color(c)).map(str::to_lowercase) else { return Ok(()) };
+    let before = ws.clone();
+    apply_color(&mut ws, &color, paint);
+    if ws == before {
+        return Ok(());
     }
     dosya::backup(kokpit_dir, id, &path)?;
     write(&path, &pretty(&ws))
+}
+
+fn is_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Müşterinin rengini değiştirir. VS Code penceresi, ayar açıksa aynı renge boyanır.
+pub fn set_color(mcp_dir: &Path, kokpit_dir: &Path, id: &str, color: &str) -> Result<(), String> {
+    let color = color.trim().to_lowercase();
+    if !is_color(&color) {
+        return Err("Renk #rrggbb biçiminde olmalı.".into());
+    }
+    musteri::find(mcp_dir, id)?;
+    write_color(mcp_dir, kokpit_dir, id, Some(&color), ayar::painting(kokpit_dir))
+}
+
+/// Bütün müşterilerin VS Code renklerini kaldırır veya geri yazar. Yazılamayan müşterileri döner.
+pub fn set_painting(mcp_dir: &Path, kokpit_dir: &Path, on: bool) -> Result<Vec<String>, String> {
+    ayar::save_painting(kokpit_dir, on)?;
+    Ok(musteri::scan(mcp_dir)
+        .into_iter()
+        .filter(|c| !c.workspace.is_empty() && write_color(mcp_dir, kokpit_dir, &c.id, None, on).is_err())
+        .map(|c| c.id)
+        .collect())
 }
 
 pub fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
@@ -777,6 +850,49 @@ mod tests {
     }
 
     #[test]
+    fn vsc_renksiz_yapilir_ve_geri_gelir() {
+        let (d, k) = kur("renksiz");
+        add(&d.0, &k, &req("R", "Dev", "https://10.0.0.1:44300"), |_, _, _| Ok(())).unwrap();
+        let ws = d.0.join("R").join("R.code-workspace");
+        let oku = || serde_json::from_str::<Value>(&fs::read_to_string(&ws).unwrap()).unwrap()["settings"].clone();
+        let renk = musteri::find(&d.0, "R").unwrap().color;
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&ws).unwrap()).unwrap();
+        v["settings"]["workbench.colorCustomizations"]["activityBar.background"] = json!("#123456");
+        // Eski sürümün kurduğu klasörde Kokpit'in renk anahtarı yoktur.
+        v["settings"].as_object_mut().unwrap().remove(musteri::COLOR_KEY);
+        fs::write(&ws, v.to_string()).unwrap();
+
+        assert!(set_painting(&d.0, &k, false).unwrap().is_empty());
+        assert_eq!(oku()["workbench.colorCustomizations"], json!({ "activityBar.background": "#123456" }));
+        assert_eq!(musteri::find(&d.0, "R").unwrap().color, renk);
+
+        set_color(&d.0, &k, "R", "#FACC15").unwrap();
+        assert_eq!(oku()["workbench.colorCustomizations"].get("titleBar.activeBackground"), None);
+        add(&d.0, &k, &req("Yeni", "Dev", "https://10.0.0.2:44300"), |_, _, _| Ok(())).unwrap();
+        let yeni = fs::read_to_string(d.0.join("Yeni").join("Yeni.code-workspace")).unwrap();
+        assert!(yeni.contains(musteri::COLOR_KEY) && !yeni.contains("colorCustomizations"));
+
+        assert!(set_painting(&d.0, &k, true).unwrap().is_empty());
+        let s = oku();
+        assert_eq!(s["workbench.colorCustomizations"]["titleBar.activeBackground"], "#facc15");
+        assert_eq!(s["workbench.colorCustomizations"]["activityBar.background"], "#123456");
+    }
+
+    #[test]
+    fn baglanti_ve_paket_satirlari_guncellenir() {
+        let sys = |name: &str, launcher: &str, client: &str, packages: &[&str]| musteri::System { name: name.into(), launcher: launcher.into(), client: client.into(), packages: packages.iter().map(|p| p.to_string()).collect(), ..Default::default() };
+        let md = "# R\r\n\r\n## Sistem\r\n- Bağlantı: MCP sunucusu `SAP-Dev` (geliştirme sistemi), client 100. Erişim için VPN gerekebilir.\r\n- İzin verilen paketler: `ZPP`, `ZMM`.\r\n- Ek bağlantı: MCP sunucusu `SAP-Test` (test sistemi), client 110. Salt okunurdur.\r\n- benim notum\r\n";
+        let mut c = musteri::Customer { systems: vec![sys("SAP-Dev", "exe", "100", &["*"]), sys("SAP-Test", "exe", "110", &["ZPP"])], ..Default::default() };
+        assert_eq!(refresh_rules(md, &c), md.replace("`ZPP`, `ZMM`.", "tümü (paket kısıtı yok)."));
+        // sap-adt'ye geçince sunucu satırları tek satır olur; paketler ana sistemindir.
+        c.systems = vec![sys("SAP-Dev", adt::LAUNCHER, "100", &["ZAB"]), sys("SAP-Test", adt::LAUNCHER, "110", &[]), sys("SAP-Prod", "exe", "300", &[])];
+        let prod = md.replace("- benim notum", "- Ek bağlantı: MCP sunucusu `SAP-Prod` (canlı sistem), client 300.\r\n- benim notum");
+        assert_eq!(refresh_rules(&prod, &c), "# R\r\n\r\n## Sistem\r\n- Bağlantı: MCP sunucusu `sap-adt`; sistemler `.sap-adt/config.json` dosyasındadır: `SAP-Dev` (client 100), `SAP-Test` (client 110).\r\n- İzin verilen paketler: `ZAB`.\r\n- Ek bağlantı: MCP sunucusu `SAP-Prod` (canlı sistem), client 300.\r\n- benim notum\r\n");
+        // Kokpit'in yazmadığı dosya değişmez.
+        assert_eq!(refresh_rules("# X\n- İzin verilen paketler: hepsi serbest\n", &c), "# X\n- İzin verilen paketler: hepsi serbest\n");
+    }
+
+    #[test]
     fn renk_degisir_diger_ayarlar_kalir() {
         let (d, k) = kur("renk");
         add(&d.0, &k, &req("R", "Dev", "https://10.0.0.1:44300"), |_, _, _| Ok(())).unwrap();
@@ -784,6 +900,7 @@ mod tests {
         let mut v: Value = serde_json::from_str(&fs::read_to_string(&ws).unwrap()).unwrap();
         v["settings"]["workbench.colorCustomizations"]["activityBar.background"] = json!("#123456");
         v["settings"]["editor.fontSize"] = json!(15);
+        v["settings"][musteri::COLOR_KEY] = json!("#000000"); // rastgele renk aşağıdakine denk gelmesin
         fs::write(&ws, v.to_string()).unwrap();
         set_color(&d.0, &k, "R", "#FACC15").unwrap();
         let v: Value = serde_json::from_str(&fs::read_to_string(&ws).unwrap()).unwrap();
@@ -836,7 +953,7 @@ mod tests {
             |r| r.url = "https://my1.s4hana.cloud.sap".into(),
             |r| r.musteri = "..\\".into(),
             |r| r.sid = "ABCD".into(),
-            |r| r.paketler = vec!["*".into()],
+            |r| r.paketler = vec!["*".into(), "ZPP".into()],
         ];
         for (i, f) in bozuk.iter().enumerate() {
             let mut r = req("Y", "Dev", "https://10.0.0.1:44300");

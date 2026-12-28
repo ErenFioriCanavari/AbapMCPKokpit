@@ -743,6 +743,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tum_paketler_secimi_vsp_ve_sap_adt_de_yazilir() {
+        let (d, k, a) = kur("tumu");
+        musteri::set_packages(&d.0, &k, "A", "SAP-Dev", &["*".into()]).unwrap();
+        assert_eq!(musteri::find(&d.0, "A").unwrap().systems.iter().find(|s| s.name == "SAP-Dev").unwrap().packages, ["*"]);
+        migrate(&d.0, &k, "A", &istek()).unwrap();
+        assert_eq!(oku(config_path(&a))["packages"]["allow"], json!(["*"]));
+    }
+
+    #[test]
     fn ayarlar_config_ve_agents_dosyasinda_degisir() {
         let (d, k, a) = kur("ayarla");
         migrate(&d.0, &k, "A", &istek()).unwrap();

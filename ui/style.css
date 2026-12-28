@@ -558,6 +558,8 @@ table.usage {
 .client-row .btn { height: 34px; padding: 0; }
 .client-row .btn svg { width: 10px; height: 10px; }
 .client-row:only-child .btn { visibility: hidden; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.check input { accent-color: var(--accent); margin: 0; }
 .hint { font-size: 12px; line-height: 17px; color: var(--text-2); margin-top: 6px; }
 .dialog .error .btn { margin-left: 8px; }
 

@@ -30,6 +30,7 @@ mod sistem;
 mod son;
 mod tasi;
 mod uygulama;
+mod uzanti;
 mod yedek;
 
 use serde::Serialize;
@@ -604,6 +605,22 @@ fn renk_degistir(p: State<'_, Paths>, id: String, renk: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn vsc_renk_kaydet(p: State<'_, Paths>, acik: bool) -> Result<Vec<String>, String> {
+    sistem::set_painting(&p.mcp, &p.kokpit, acik)
+}
+
+#[tauri::command]
+async fn uzantilar(p: State<'_, Paths>, id: String) -> Result<uzanti::Uzantilar, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || uzanti::list(&mcp, &id, &uzanti::claude_home(), uzanti::ask_claude)).await
+}
+
+#[tauri::command]
+fn uzanti_kaydet(p: State<'_, Paths>, id: String, plugin: bool, ad: String, acik: bool) -> Result<(), String> {
+    uzanti::set(&p.mcp, &p.kokpit, &id, plugin, &ad, acik)
+}
+
+#[tauri::command]
 async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
@@ -642,7 +659,9 @@ fn yedek_geri_yukle(p: State<'_, Paths>, id: String, yedek: String) -> Result<St
 
 #[tauri::command]
 fn paketleri_kaydet(p: State<'_, Paths>, id: String, sistem: String, paketler: Vec<String>) -> Result<Vec<String>, String> {
-    musteri::set_packages(&p.mcp, &p.kokpit, &id, &sistem, &paketler)
+    let notlar = musteri::set_packages(&p.mcp, &p.kokpit, &id, &sistem, &paketler)?;
+    let _ = kural::sync(&p.mcp, &p.kokpit, &id); // CLAUDE.md'deki paket satırı; yazılamazsa müşteri açılırken denenir
+    Ok(notlar)
 }
 
 #[tauri::command]
@@ -946,6 +965,9 @@ fn main() {
             musteri_duzenle,
             musteri_sil,
             renk_degistir,
+            vsc_renk_kaydet,
+            uzantilar,
+            uzanti_kaydet,
             yedekler,
             yedek_fark,
             yedek_geri_yukle,

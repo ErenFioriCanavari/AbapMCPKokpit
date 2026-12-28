@@ -1,14 +1,15 @@
 //! Müşteri klasöründeki kurallar: konu başına bir dosya, yolları `AGENTS.md` içinde.
 //!
-//! sap-adt ile çalışan müşteri ajan kitini kullanır (`kit.rs`): ortak kurallar `.ai-rules\shared`, Kokpit'in ayarları
-//! `.ai-rules\local\Overrides\kokpit.md`. Diğerlerine Kokpit'in konu dosyaları `.ai-rules\kokpit` altına yazılır.
+//! sap-adt ve vsp ile çalışan müşteriler ajan kitini kullanır (`kit.rs`): ortak kurallar `.ai-rules\shared`, Kokpit'in
+//! ayarları `.ai-rules\local\Overrides\kokpit.md`. Kit kurulamayanlara (Public Cloud, klasöründe başka ajanlar olan)
+//! Kokpit'in konu dosyaları `.ai-rules\kokpit` altına yazılır.
 //!
 //! Klasörde hangi yapay zekâ çalışırsa çalışsın `AGENTS.md`'den başlar, işe uyan dosyaları okur. Claude Code onu
 //! `CLAUDE.md`, Gemini `GEMINI.md` içindeki `@AGENTS.md` satırıyla yükler. Dosyalar müşteri klasörünün içindedir:
 //! üst klasördekini araçlar ya okuyamaz ya da onay sorar. Kodun yanlış yere yazılması ayrıca
 //! `.claude\settings.local.json` içindeki yasakla engellenir.
 
-use crate::{adt, ayar, bilgi, dosya, kit, musteri};
+use crate::{adt, ayar, bilgi, dosya, kit, musteri, sistem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -307,13 +308,17 @@ pub fn sync(mcp: &Path, kokpit: &Path, id: &str) -> Result<Vec<RuleFile>, String
     let (id, dir) = (c.id.as_str(), mcp.join(&c.id));
     let is_adt = c.systems.iter().any(|s| s.launcher == adt::LAUNCHER);
     // Kit kurulamıyorsa müşteri kuralsız kalmaz: Kokpit'in konu dosyaları yazılır.
-    let with_kit = is_adt && kit::install(mcp, kokpit).and_then(|_| kit::customer(mcp, kokpit, &c)).is_ok();
+    let with_kit = if is_adt {
+        kit::install(mcp, kokpit).and_then(|_| kit::customer(mcp, kokpit, &c)).is_ok()
+    } else {
+        kit::is_vsp(&c) && kit::vsp_customer(mcp, kokpit, &c).is_ok()
+    };
     let s = ayar::read(kokpit);
     let mut list = if with_kit { vec![kit_file(&s, id)] } else { files(&s, id, is_adt) };
     write_files(&dir, &list)?;
     let table = index(mcp, &dir, &list, with_kit);
     update(kokpit, id, &dir, "AGENTS.md", |t| with_index(t, &table))?;
-    update(kokpit, id, &dir, "CLAUDE.md", with_import)?;
+    update(kokpit, id, &dir, "CLAUDE.md", |t| with_import(&sistem::refresh_rules(t, &c)))?;
     let gemini = dir.join("GEMINI.md");
     if !gemini.exists() {
         dosya::write_safe(&gemini, &format!("# {id}\n\n{IMPORT}\n")).map_err(|e| format!("GEMINI.md yazılamadı: {e}"))?;
@@ -347,7 +352,9 @@ mod tests {
 
     fn kur(d: &Gecici) -> std::path::PathBuf {
         let a = d.0.join("Ornek");
-        fs::create_dir_all(a.join(".claude")).unwrap();
+        // Kendi ajanı olan müşteriye kit kurulmaz; Kokpit'in konu dosyaları yazılır.
+        fs::create_dir_all(a.join(".claude/agents")).unwrap();
+        fs::write(a.join(".claude/agents/kendi.md"), "x").unwrap();
         fs::write(a.join(".mcp.json"), r#"{"mcpServers":{"SAP-Dev":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:Ornek:SAP-Dev","vsp.exe","--url","https://dev:443","--client","100"]}}}"#).unwrap();
         fs::write(a.join("CLAUDE.md"), "# Ornek\r\n\r\nbenim kuralım\r\n").unwrap();
         fs::write(a.join(".claude/settings.local.json"), r#"{"permissions":{"deny":["Read(.env)"]},"x":1}"#).unwrap();

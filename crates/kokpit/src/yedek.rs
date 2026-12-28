@@ -49,7 +49,11 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
     // Ad listeden gelmeli: başka bir yolun okunmasını engeller.
     let b = dosya::backups(&dir).into_iter().find(|b| b.name == name).ok_or("Yedek bulunamadı.")?;
     let dir_target = mcp_dir.join(id);
-    let target = if b.file == "config.json" { adt::config_path(&dir_target) } else { dir_target.join(&b.file) };
+    let target = match b.file.as_str() {
+        "config.json" => adt::config_path(&dir_target),
+        "settings.local.json" => dir_target.join(".claude").join(&b.file),
+        _ => dir_target.join(&b.file),
+    };
     let path = dir.join(&b.name);
     let text = dosya::read_text(&path).ok_or("Yedek okunamadı.")?;
     if b.file == ".mcp.json" {

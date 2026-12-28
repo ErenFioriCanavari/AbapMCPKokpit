@@ -37,6 +37,8 @@ pub struct Settings {
     /// Haftalık kullanım uyarısı: `{ "<müşteri>": yüzde }`
     pub limits: Value,
     /// Dosya okunamadıysa nedeni; sunucu bu durumda bütün kuralları açık sayar.
+    /// VS Code pencereleri müşteri rengine boyanır mı.
+    pub vsc_renk: bool,
     pub hata: Option<String>,
 }
 
@@ -93,6 +95,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
         katalog: catalog(),
         rules_off: ids(&v["rulesOff"]),
         usage_hidden: ids(&v["usageHidden"]),
+        vsc_renk: paints(&v),
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
         limits: if v["limits"].is_object() { v["limits"].clone() } else { json!({}) },
         hata,
@@ -227,6 +230,25 @@ pub fn set_request_pattern(kokpit_dir: &Path, pattern: &str) -> Result<String, S
     }
     save(kokpit_dir, &v)?;
     Ok(pattern)
+}
+
+fn paints(v: &Value) -> bool {
+    v["vscColors"] != false
+}
+
+pub fn painting(kokpit_dir: &Path) -> bool {
+    load(kokpit_dir).map_or(true, |v| paints(&v))
+}
+
+/// Açık olan varsayılandır; dosyaya yalnızca kapalıyken yazılır.
+pub fn save_painting(kokpit_dir: &Path, on: bool) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    let root = v.as_object_mut().ok_or("ayarlar.json geçerli değil.")?;
+    root.remove("vscColors");
+    if !on {
+        root.insert("vscColors".into(), json!(false));
+    }
+    save(kokpit_dir, &v)
 }
 
 /// Boş verilirse Windows'un teması kullanılır.

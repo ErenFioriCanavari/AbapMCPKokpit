@@ -37,7 +37,11 @@ pub fn update(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &EditCloud) -> Res
     if let Some(o) = musteri::scan(mcp_dir).iter().find(|c| c.id != id && c.cloud.as_ref().is_some_and(|x| x.port == r.port)) {
         return Err(format!("{} portunu {} kullanıyor.", r.port, o.id));
     }
-    let packages = musteri::normalize_packages(&r.paketler)?.join(",");
+    let packages = musteri::normalize_packages(&r.paketler)?;
+    if packages == [musteri::ALL_PACKAGES] {
+        return Err("Public Cloud'da tüm paketler seçilemez; paketleri tek tek yazın.".into());
+    }
+    let packages = packages.join(",");
     let (path, mut ws) = workspace(mcp_dir, id)?;
     let before = ws.clone();
     let old = ws["settings"]["adt.mcpServer.accessRestrictions"]["destinations"].as_str().unwrap_or("").to_string();
@@ -139,7 +143,7 @@ mod tests {
         kur(&d, "W", 2235);
         let k = d.0.join("_kokpit");
         let r = |port, destination: &str, p: &str| EditCloud { port, destination: destination.into(), paketler: vec![p.into()] };
-        for (r, neden) in [(r(2235, "V_80", "Z*"), "W"), (r(80, "V_80", "Z*"), "1024"), (r(2236, "a b", "Z*"), "Destination"), (r(2236, "V_80", "*"), "*")] {
+        for (r, neden) in [(r(2235, "V_80", "Z*"), "W"), (r(80, "V_80", "Z*"), "1024"), (r(2236, "a b", "Z*"), "Destination"), (r(2236, "V_80", "*"), "tek tek")] {
             let e = update(&d.0, &k, "V", &r).unwrap_err();
             assert!(e.contains(neden), "{e}");
         }
