@@ -39,6 +39,8 @@ pub struct Settings {
     /// Dosya okunamadıysa nedeni; sunucu bu durumda bütün kuralları açık sayar.
     /// VS Code pencereleri müşteri rengine boyanır mı.
     pub vsc_renk: bool,
+    /// Pencere kapatılınca Kokpit sistem tepsisinde çalışmaya devam eder.
+    pub tepsi: bool,
     pub hata: Option<String>,
 }
 
@@ -96,6 +98,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
         rules_off: ids(&v["rulesOff"]),
         usage_hidden: ids(&v["usageHidden"]),
         vsc_renk: paints(&v),
+        tepsi: v["tray"] == true,
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
         limits: if v["limits"].is_object() { v["limits"].clone() } else { json!({}) },
         hata,
@@ -147,6 +150,12 @@ pub fn take_tools_request(kokpit_dir: &Path) -> bool {
     let Ok(mut v) = load(kokpit_dir) else { return false };
     let asked = v.as_object_mut().and_then(|o| o.shift_remove("installTools")).is_some_and(|x| x == true);
     asked && save(kokpit_dir, &v).is_ok()
+}
+
+pub fn set_tray(kokpit_dir: &Path, on: bool) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    v["tray"] = json!(on);
+    save(kokpit_dir, &v)
 }
 
 /// Seçilen dil ("tr" | "en"); seçilmemişse Windows'un dili.
@@ -451,6 +460,17 @@ mod tests {
         set_theme(&d.0, "dark").unwrap();
         set_theme(&d.0, "").unwrap();
         assert_eq!(language(&d.0), "en"); // öteki ayarlar dili silmez
+    }
+
+    #[test]
+    fn tepsi_secimi_saklanir() {
+        let d = Gecici::new("tepsi");
+        assert!(!read(&d.0).tepsi);
+        set_developer(&d.0, "ALI").unwrap();
+        set_tray(&d.0, true).unwrap();
+        assert!(read(&d.0).tepsi && read(&d.0).gelistirici == "ALI");
+        set_tray(&d.0, false).unwrap();
+        assert!(!read(&d.0).tepsi);
     }
 
     #[test]

@@ -35,6 +35,8 @@ mod yedek;
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -832,8 +834,12 @@ fn dil(p: State<'_, Paths>) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn dil_kaydet(p: State<'_, Paths>, dil: String) -> Result<(), String> {
-    ayar::set_language(&p.kokpit, &dil)
+fn dil_kaydet(app: tauri::AppHandle, p: State<'_, Paths>, dil: String) -> Result<(), String> {
+    ayar::set_language(&p.kokpit, &dil)?;
+    if let Some(t) = app.tray_by_id(TRAY) {
+        let _ = tray_menu(&app, &p.kokpit).and_then(|m| t.set_menu(Some(m)));
+    }
+    Ok(())
 }
 
 /// Başlık çubuğunun rengi (Windows 11). Eski Windows'ta çağrı etkisizdir.
@@ -851,6 +857,51 @@ fn baslik_rengi(w: tauri::WebviewWindow, r: u8, g: u8, b: u8) -> Result<(), Stri
 fn tema_kaydet(p: State<'_, Paths>, w: tauri::WebviewWindow, tema: String) -> Result<(), String> {
     ayar::set_theme(&p.kokpit, &tema)?;
     apply_theme(&w, &tema)
+}
+
+const TRAY: &str = "tepsi";
+
+fn show_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn tray_menu(app: &tauri::AppHandle, kokpit: &Path) -> tauri::Result<Menu<tauri::Wry>> {
+    let en = ayar::language(kokpit) == "en";
+    let open = MenuItem::with_id(app, "ac", if en { "Open SAP Kokpit" } else { "SAP Kokpit'i aç" }, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "cik", if en { "Quit" } else { "Çıkış" }, true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &quit])
+}
+
+/// Simge her zaman kurulur, yalnızca ayar açıkken görünür.
+fn build_tray(app: &tauri::AppHandle, kokpit: &Path) -> tauri::Result<()> {
+    let mut tray = TrayIconBuilder::with_id(TRAY)
+        .tooltip("SAP Kokpit")
+        .menu(&tray_menu(app, kokpit)?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "ac" => show_window(app),
+            "cik" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|t, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_window(t.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?.set_visible(ayar::read(kokpit).tepsi)
+}
+
+#[tauri::command]
+fn tepsi_kaydet(app: tauri::AppHandle, p: State<'_, Paths>, acik: bool) -> Result<(), String> {
+    ayar::set_tray(&p.kokpit, acik)?;
+    app.tray_by_id(TRAY).map_or(Ok(()), |t| t.set_visible(acik)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -889,20 +940,26 @@ fn main() {
         // İkinci kez açılırsa yeni pencere yerine mevcut pencere öne gelsin.
         // Müşteri adıyla açılmışsa (ör. masaüstü kısayolu) o sayfaya geç.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-                if let Some(id) = arg_customer(&args) {
-                    let _ = w.emit("goster", id);
-                }
+            show_window(app);
+            if let (Some(w), Some(id)) = (app.get_webview_window("main"), arg_customer(&args)) {
+                let _ = w.emit("goster", id);
             }
         }))
         .setup(move |app| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = apply_theme(&w, &tema);
             }
+            build_tray(app.handle(), &app.state::<Paths>().kokpit)?;
             Ok(())
+        })
+        .on_window_event(|w, e| {
+            // Ayar açıkken kapatmak pencereyi tepsiye indirir; çıkış tepsi menüsündendir.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.label() == "main" && ayar::read(&w.state::<Paths>().kokpit).tepsi && w.app_handle().tray_by_id(TRAY).is_some() {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
         })
         .manage(Paths { mcp, kokpit })
         .invoke_handler(tauri::generate_handler![
@@ -966,6 +1023,7 @@ fn main() {
             musteri_sil,
             renk_degistir,
             vsc_renk_kaydet,
+            tepsi_kaydet,
             uzantilar,
             uzanti_kaydet,
             yedekler,

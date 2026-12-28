@@ -212,12 +212,37 @@ async function refresh() {
 async function checkUpdate() {
   try {
     state.update = await invoke('guncelleme_bak');
-    $('#version').title = state.update ? '' : T('Yeni sürüm yok');
+    state.updateNote = state.update ? '' : T('Yeni sürüm yok');
+    state.updateFailed = false;
   } catch (e) {
-    $('#version').title = T`Güncelleme denetlenemedi: ${e}`;
+    state.updateNote = T`Güncelleme denetlenemedi: ${e}`;
+    state.updateFailed = true;
   }
+  state.updateAt = new Date();
+  $('#version').title = state.updateNote;
   $('#btn-update').hidden = !state.update && !state.oldLayout;
   $('#btn-update').textContent = state.update ? T`Güncelle (${state.update.surum})` : T('Kurulumu tamamla');
+}
+
+/** Ayarlar'daki butonla denetim; sonuç kartta ve bildirimde görünür. */
+async function checkUpdateNow() {
+  state.updateBusy = true;
+  render();
+  await checkUpdate();
+  state.updateBusy = false;
+  render();
+  toast(state.update ? T`Yeni sürüm var: ${state.update.surum}` : state.updateNote, state.updateFailed ? 'err' : 'ok');
+}
+
+function updateCard() {
+  const u = state.update;
+  const at = state.updateAt?.toLocaleTimeString(LANG, { hour: '2-digit', minute: '2-digit' });
+  const result = u ? T`Yeni sürüm var: ${u.surum}` : esc(state.updateNote ?? '');
+  return T`
+      <div class="card"><div class="rows"><div class="row"><div class="row-main"><div class="row-label">Güncelleme</div>
+          <div class="row-desc">Kokpit her açılışta ve saatte bir yeni sürüm arar. Kurulu sürüm: ${esc(state.version ?? '')}</div>
+          ${at ? T`<div class="row-desc">Son denetim ${at}: ${result}</div>` : ''}</div>
+        <div class="actions"><button class="btn" data-update="denetle" ${state.updateBusy ? 'disabled' : ''}>Güncellemeleri denetle</button>${u ? T`<button class="btn accent" data-update="kur">Güncelle</button>` : ''}</div></div></div></div>`;
 }
 
 async function installUpdate() {
@@ -971,6 +996,8 @@ function renderSettings() {
         <div class="actions">${THEMES.map(([v, ad]) => `<button class="btn ${s.tema === v ? 'accent' : ''}" data-theme="${v}" aria-pressed="${s.tema === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div>
         <div class="row"><div class="row-main"><div class="row-label">Dil</div><div class="row-desc">Kokpit'in ve canlı sistem onay penceresinin dili.</div></div>
         <div class="actions">${LANGS.map(([v, ad, title]) => `<button class="btn ${LANG === v ? 'accent' : ''}" data-lang="${v}" lang="${v}" title="${title}" aria-pressed="${LANG === v}" ${s.hata ? 'disabled' : ''}>${ad}</button>`).join('')}</div></div></div>
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Kapatınca sistem tepsisine küçült</div><div class="row-desc">Açıkken pencereyi kapatmak Kokpit'i kapatmaz; saatin yanındaki simgede çalışmaya devam eder. Tamamen çıkmak için simgeye sağ tıklayıp Çıkış'ı seçin.</div></div>
+        <label class="switch"><input type="checkbox" data-tray aria-label="Kapatınca sistem tepsisine küçült" ${s.tepsi ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><div class="row"><div class="row-main"><div class="row-label">VS Code pencerelerini müşteri rengine boya</div><div class="row-desc">Kapalıyken başlık ve durum çubuğu boyanmaz; Kokpit'teki müşteri renkleri kalır.</div></div>
         <label class="switch"><input type="checkbox" data-vsc-color aria-label="VS Code pencerelerini müşteri rengine boya" ${s.vscRenk ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
@@ -981,6 +1008,7 @@ function renderSettings() {
         <div class="row-label">Nerede kullanılır?</div>
         <div class="row-desc">Request açıklamasında, <button class="link" data-view="${RULES}">Kurallar</button> sekmesindeki kalıba göre bu ad aranır; revizyon notlarına bu ad yazılır. Ad boşken Claude request'e yazamaz; okuma ve $TMP çalışır.</div>
       </div></div></div></div>
+      ${updateCard()}
       ${toolsCard()}
       ${folderCard()}`);
 }
@@ -2995,6 +3023,7 @@ $('#main').addEventListener('click', async (e) => {
   }
   if (t.dataset.tool) return toolAction(t.dataset.tool, t.dataset.kod);
   if (t.dataset.folder) return folderAction(t.dataset.folder);
+  if (t.dataset.update) return t.dataset.update === 'kur' ? installUpdate() : checkUpdateNow();
   if (t.dataset.fold) {
     const k = t.dataset.fold;
     state.docFold.set(k, t.getAttribute('aria-expanded') !== 'true');
@@ -3200,6 +3229,7 @@ $('#main').addEventListener('change', async (e) => {
   if (e.target.dataset.ext && c) return toggleExtension(c, e.target);
   if (e.target.dataset.pkgAll !== undefined && state.editing) { state.editing.all = e.target.checked; return render(); }
   if (e.target.dataset.vscColor !== undefined) return togglePainting(e.target.checked);
+  if (e.target.dataset.tray !== undefined) return call('tepsi_kaydet', { acik: e.target.checked }).catch(() => {}).then(loadSettings);
   const cb = e.target.closest('[data-ro]');
   if (!cb || !c) return;
   const value = cb.checked;
@@ -3284,6 +3314,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   let start = null;
   try {
     const o = await invoke('ortam');
+    state.version = o.version;
     $('#version').textContent = T`Sürüm ${o.version}`;
     $('#btn-mcp').title = o.mcpDir;
     state.root = o.mcpDir;
@@ -3312,7 +3343,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   setInterval(() => {
     if (!document.hidden && !state.editing && !$('#modal-root').children.length) checkAll();
   }, 60000);
-  setInterval(checkUpdate, 6 * 3600 * 1000);
+  setInterval(() => checkUpdate().then(() => { if (state.view === SETTINGS && !state.editing && !$('#modal-root').children.length) render(); }), 3600 * 1000);
   loadVsp();
   // Uyarılar için kalan hak arka planda da izlenir.
   setInterval(() => loadUsage(true), 15 * 60000);

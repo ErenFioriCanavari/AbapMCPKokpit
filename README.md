@@ -107,6 +107,7 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 ![Genel sekmesi: tema, dil, geliştirici adı ve proje klasörü](docs/goruntuler/genel.png)
 
 - **Tema:** Windows ile aynı, açık veya koyu.
+- **Sistem tepsisi:** **Kapatınca sistem tepsisine küçült** açıksa pencereyi kapatmak Kokpit'i kapatmaz; çıkmak için saatin yanındaki simgeye sağ tıklayıp **Çıkış**'ı seçin.
 - **Dil:** Türkçe (TR) veya İngilizce (EN) seçilir. Seçim yapılana kadar Windows'un dili geçerlidir: Türkçeyse Türkçe, değilse İngilizce. Claude'a verilen kurallar, MCP sunucusunun mesajları ve belgeler Türkçe kalır.
 - **SAP geliştirici adı:** Request açıklamalarında aranır ve revizyon notlarına yazılır.
 
@@ -130,7 +131,7 @@ Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfa
 - **Aylar:** günlük toplamlar saklanır, her ay Excel'e aktarılabilir.
 
 ## Güncelleme
-Yeni sürüm çıkınca Kokpit'te **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Windows izin isteyince **Evet** deyin; Kokpit kapanıp yeni sürümle açılır. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
+Kokpit her açılışta ve saatte bir yeni sürüm arar; **Ayarlar > Genel > Güncellemeleri denetle** ile elle de bakılır. Yeni sürüm çıkınca **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Windows izin isteyince **Evet** deyin; Kokpit kapanıp yeni sürümle açılır. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
 
 ## Gizlilik
 Müşteri bilgileri, ayarlar ve şifreler yalnızca sizin bilgisayarınızda durur. Şifreler Windows kasasında saklanır, dosyaya yazılmaz.
