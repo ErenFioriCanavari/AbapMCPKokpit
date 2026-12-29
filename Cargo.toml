@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kasa", "crates/vsp-baslat", "crates/kokpit"]
 
 [workspace.package]
-version = "1.10.6"
+version = "1.10.7"
 edition = "2021"
 
 [profile.release]
