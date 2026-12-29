@@ -131,7 +131,7 @@ Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfa
 - **Aylar:** günlük toplamlar saklanır, her ay Excel'e aktarılabilir.
 
 ## Güncelleme
-Kokpit her açılışta ve saatte bir yeni sürüm arar; **Ayarlar > Genel > Güncellemeleri denetle** ile elle de bakılır. Yeni sürüm çıkınca **Güncelle** butonu görünür. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Windows izin isteyince **Evet** deyin; Kokpit kapanıp yeni sürümle açılır. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
+Kokpit her açılışta ve saatte bir yeni sürüm arar; **Ayarlar > Genel > Güncellemeleri denetle** ile elle de bakılır. Yeni sürüm çıkınca kurma penceresi açılır (her sürüm için bir kez); ana sayfadaki şerit ve sol menüdeki **Güncelle** butonu güncellenene kadar durur. Kokpit arkada veya tepsideyken Windows bildirimi gelir. Yalnızca yayıncının imzası doğrulanan sürüm kurulur. Windows izin isteyince **Evet** deyin; Kokpit kapanıp yeni sürümle açılır. Müşteri klasörlerine, ayarlara ve şifrelere dokunulmaz.
 
 ## Gizlilik
 Müşteri bilgileri, ayarlar ve şifreler yalnızca sizin bilgisayarınızda durur. Şifreler Windows kasasında saklanır, dosyaya yazılmaz.

@@ -431,6 +431,8 @@
   "Canlı sisteme bağlanılsın mı?": "Connect to the live system?",
   "Bağlan": "Connect",
   "Yeni sürüm yok": "No new version",
+  "Kurmak için SAP Kokpit'i açın.": "Open SAP Kokpit to install it.",
+  "Sonra": "Later",
   "Kapatınca sistem tepsisine küçült": "Minimize to the system tray on close",
   "Açıkken pencereyi kapatmak Kokpit'i kapatmaz; saatin yanındaki simgede çalışmaya devam eder. Tamamen çıkmak için simgeye sağ tıklayıp Çıkış'ı seçin.": "When on, closing the window does not quit Kokpit; it keeps running as an icon next to the clock. To quit, right-click the icon and choose Quit.",
   "Yeni sürüm var: {0}": "New version available: {0}",

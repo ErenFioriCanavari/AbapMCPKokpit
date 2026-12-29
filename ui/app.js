@@ -220,18 +220,54 @@ async function checkUpdate() {
   }
   state.updateAt = new Date();
   $('#version').title = state.updateNote;
-  $('#btn-update').hidden = !state.update && !state.oldLayout;
-  $('#btn-update').textContent = state.update ? T`Güncelle (${state.update.surum})` : T('Kurulumu tamamla');
+  paintUpdate();
 }
 
-/** Ayarlar'daki butonla denetim; sonuç kartta ve bildirimde görünür. */
+function paintUpdate() {
+  const b = $('#btn-update');
+  b.hidden = !state.update && !state.oldLayout;
+  b.disabled = !!state.updating;
+  b.textContent = state.updating ? T('İndiriliyor…') : state.update ? T`Güncelle (${state.update.surum})` : T('Kurulumu tamamla');
+}
+
+/** Açılıştaki ve saatlik denetim: yeni sürümü kullanıcıya haber verir. */
+async function autoCheckUpdate() {
+  await checkUpdate();
+  if (['home', SETTINGS].includes(state.view) && !state.editing) render();
+  announceUpdate();
+}
+
+/** Her sürüm için bir kez pencere açar; Kokpit arkada veya tepsideyse Windows bildirimi de gönderir.
+ *  Kullanıcı bir şey yazıyorsa veya başka pencere açıksa bekler; dakikada bir yeniden denenir. */
+function announceUpdate() {
+  const v = state.update?.surum ?? (state.oldLayout ? 'kurulum' : '');
+  if (!v || state.updating || state.announced === v) return;
+  if (state.update && localStorage.getItem('guncelleme-haberi') === v) return;
+  if (state.update && !document.hasFocus() && state.notified !== v) {
+    state.notified = v;
+    invoke('bildir', { baslik: T`Yeni sürüm var: ${v}`, metin: T("Kurmak için SAP Kokpit'i açın.") }).catch(() => {});
+  }
+  if (state.editing || $('#modal-root').children.length || document.activeElement?.matches('input, textarea')) return;
+  state.announced = v;
+  if (state.update) localStorage.setItem('guncelleme-haberi', v);
+  installUpdate();
+}
+
+const updateBtn = () => `<button class="btn accent" data-update="kur" ${state.updating ? 'disabled' : ''}>${state.updating ? T('İndiriliyor…') : T('Güncelle')}</button>`;
+
+/** Ana sayfadaki şerit; güncellenene kadar durur. */
+const updateNote = () => (!state.update ? '' : T`
+    <div class="note update-note">${ICON.info}<div><b>${T`Yeni sürüm var: ${esc(state.update.surum)}`}</b></div>${updateBtn()}</div>`);
+
+/** Ayarlar'daki butonla denetim; yeni sürüm varsa kurma penceresi açılır. */
 async function checkUpdateNow() {
   state.updateBusy = true;
   render();
   await checkUpdate();
   state.updateBusy = false;
   render();
-  toast(state.update ? T`Yeni sürüm var: ${state.update.surum}` : state.updateNote, state.updateFailed ? 'err' : 'ok');
+  if (state.updateFailed || !state.update) return toast(state.updateNote, state.updateFailed ? 'err' : 'ok');
+  if (!$('#modal-root').children.length) installUpdate();
 }
 
 function updateCard() {
@@ -242,7 +278,7 @@ function updateCard() {
       <div class="card"><div class="rows"><div class="row"><div class="row-main"><div class="row-label">Güncelleme</div>
           <div class="row-desc">Kokpit her açılışta ve saatte bir yeni sürüm arar. Kurulu sürüm: ${esc(state.version ?? '')}</div>
           ${at ? T`<div class="row-desc">Son denetim ${at}: ${result}</div>` : ''}</div>
-        <div class="actions"><button class="btn" data-update="denetle" ${state.updateBusy ? 'disabled' : ''}>Güncellemeleri denetle</button>${u ? T`<button class="btn accent" data-update="kur">Güncelle</button>` : ''}</div></div></div></div>`;
+        <div class="actions"><button class="btn" data-update="denetle" ${state.updateBusy ? 'disabled' : ''}>Güncellemeleri denetle</button>${u ? updateBtn() : ''}</div></div></div></div>`;
 }
 
 async function installUpdate() {
@@ -253,12 +289,12 @@ async function installUpdate() {
       + T('Windows izin isteyince <b>Evet</b> deyin; Kokpit kapanıp yeniden açılır. Müşterileriniz, ayarlarınız ve şifreleriniz değişmez.'),
     extra: u?.notlar ? `<div class="md">${markdown(u.notlar)}</div>` : '',
     ok: u ? T('Güncelle') : T('Kur'),
+    no: T('Sonra'),
   });
   if (!ok) return;
-  const b = $('#btn-update');
-  b.disabled = true;
-  b.textContent = T('İndiriliyor…');
-  try { await call('guncelle_kur'); } catch { b.disabled = false; checkUpdate(); }
+  const busy = (on) => { state.updating = on; paintUpdate(); render(); };
+  busy(true);
+  try { await call('guncelle_kur'); } catch { busy(false); }
 }
 
 /** MCP klasörü yokken (yeni bilgisayar) gösterilen ekran. */
@@ -477,6 +513,7 @@ function renderHome() {
         ${openBtns(c)}</div>`).join('');
   return `
     <div class="page home">
+      ${updateNote()}
       ${folderNote()}
       ${usageStrip()}
       ${first ? T`<h2 class="home-title">Kaldığın yer</h2>${resumeCard(first[0], dayText(first[1]))}` : ''}
@@ -2226,11 +2263,11 @@ function openDialog(html, onMount) {
   return close;
 }
 
-function confirmDialog({ title, text, extra = '', wide = false, ok = T('Onayla'), danger = false, single = false }) {
+function confirmDialog({ title, text, extra = '', wide = false, ok = T('Onayla'), no = T('Vazgeç'), danger = false, single = false }) {
   return new Promise((resolve) => {
     openDialog(T`
       <div class="dialog-body"><h2>${esc(title)}</h2><p>${text}</p>${extra}</div>
-      <div class="dialog-foot"><button class="btn" data-no>Vazgeç</button><button class="btn accent ${danger ? 'danger' : ''}" data-yes>${esc(ok)}</button></div>`,
+      <div class="dialog-foot"><button class="btn" data-no>${esc(no)}</button><button class="btn accent ${danger ? 'danger' : ''}" data-yes>${esc(ok)}</button></div>`,
     (d, close) => {
       d.classList.toggle('wide', wide);
       d.querySelector('[data-yes]').onclick = () => { close(); resolve(true); };
@@ -3324,7 +3361,7 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
     state.oldLayout = o.eskiDuzen;
   } catch {}
   renderFooter();
-  checkUpdate().then(() => { if (state.oldLayout && !$('#modal-root').children.length) installUpdate(); });
+  autoCheckUpdate();
   loadUsage().then(() => usageStale() && loadUsage(true));
   loadSettings().then(moveLimits);
   loadFolder();
@@ -3343,7 +3380,8 @@ window.__TAURI__.event.listen('goster', (e) => showCustomer(e.payload));
   setInterval(() => {
     if (!document.hidden && !state.editing && !$('#modal-root').children.length) checkAll();
   }, 60000);
-  setInterval(() => checkUpdate().then(() => { if (state.view === SETTINGS && !state.editing && !$('#modal-root').children.length) render(); }), 3600 * 1000);
+  setInterval(autoCheckUpdate, 3600 * 1000);
+  setInterval(announceUpdate, 60000);
   loadVsp();
   // Uyarılar için kalan hak arka planda da izlenir.
   setInterval(() => loadUsage(true), 15 * 60000);

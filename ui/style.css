@@ -372,6 +372,8 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .note.warn { background: var(--warn-bg); color: var(--warn); }
 .folder-note { align-items: center; margin-bottom: 16px; }
 .folder-note > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.update-note { align-items: center; margin-bottom: 16px; padding-right: 12px; background: var(--tonal); color: var(--on-tonal); }
+.update-note > div { flex: 1; min-width: 0; }
 .empty { color: var(--text-2); padding: 60px 0; text-align: center; }
 
 /* Proje klasörü seçenekleri */
