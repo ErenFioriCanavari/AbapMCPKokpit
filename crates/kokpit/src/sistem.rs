@@ -1,6 +1,6 @@
 //! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
 
-use crate::{adt, ayar, dosya, kurulum, musteri};
+use crate::{adt, ayar, bilgi, dosya, kurulum, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -33,6 +33,9 @@ pub struct NewSystem {
     /// Boşsa sonradan "Şifre gir" ile girilir.
     pub sifre: String,
     pub paketler: Vec<String>,
+    /// SAP oturum dili (ör. TR); boşsa TR.
+    #[serde(default)]
+    pub dil: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -187,12 +190,27 @@ pub fn check_sid(sid: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub const DEFAULT_LANGUAGE: &str = "TR";
+
+/// SAP oturum dili: iki harfli ISO kodu. Boşsa TR.
+pub fn check_language(lang: &str) -> Result<String, String> {
+    let lang = lang.trim().to_ascii_uppercase();
+    if lang.is_empty() {
+        return Ok(DEFAULT_LANGUAGE.into());
+    }
+    if lang.len() != 2 || !lang.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("Dil iki harfli olmalı (ör. TR, EN).".into());
+    }
+    Ok(lang)
+}
+
 fn validate(r: &NewSystem) -> Result<NewSystem, String> {
     let mut r = r.clone();
     r.url = normalize_url(&r.url)?;
     r.client = r.client.trim().to_string();
     r.kullanici = r.kullanici.trim().to_string();
     r.sid = r.sid.trim().to_uppercase();
+    r.dil = check_language(&r.dil)?;
     check_client(&r.client)?;
     if r.kullanici.is_empty() || r.kullanici.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'#=".contains(c)) {
         return Err("Kullanıcı adı boş olamaz; boşluk veya tırnak içeremez.".into());
@@ -222,7 +240,7 @@ fn server_entry(kokpit_dir: &Path, dir: &Path, target: &str, r: &NewSystem, own:
         // Kullanıcı yazılmaz: şifre penceresinden kullanıcı değişince bağlantı reddedilirdi.
         add(&["--expect", &format!("{}.{}", r.sid, r.client)]);
     }
-    add(&["--language", "TR"]);
+    add(&["--language", &r.dil]);
     json!({ "command": p(kurulum::program_dir(kokpit_dir).join("vsp-baslat.exe")), "args": args })
 }
 
@@ -351,7 +369,7 @@ pub fn add(
 fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String]) -> Result<String, String> {
     let dir = mcp_dir.join(id);
     if dir.exists() {
-        return Err(format!("{id} adında bir dosya var; başka bir müşteri adı yazın."));
+        return Err(format!("{id} adında bir klasör veya dosya var; başka bir müşteri adı yazın."));
     }
     let vsp = find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?;
     // Önce geçici klasörde kur: yarım kalan bir müşteri klasörü oluşmasın.
@@ -416,7 +434,7 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     }
     // Canlı sistem o sunucuya eklenmez; vsp'de kilitli salt okunur durur.
     if r.rol != "Prod" && c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
-        return adt::add_system(mcp_dir, kokpit_dir, &c.id, &r.rol, &r.url, &r.client, &r.kullanici);
+        return adt::add_system(mcp_dir, kokpit_dir, &c.id, &r.rol, &r.url, &r.client, &r.kullanici, &r.dil);
     }
     let dir = mcp_dir.join(&c.id);
     let mcp_path = dir.join(".mcp.json");
@@ -572,6 +590,37 @@ pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, cli
     Ok(())
 }
 
+/// Sistemin SAP oturum dilini değiştirir (--language veya config.json); AGENTS.md bu sistemi tanımlıyorsa oradaki satırı da.
+pub fn set_language(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, lang: &str) -> Result<(), String> {
+    let lang = check_language(lang)?;
+    let s = musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
+    if s.dil == lang {
+        return Ok(());
+    }
+    let dir = mcp_dir.join(id);
+    if s.launcher == adt::LAUNCHER {
+        adt::set_language(mcp_dir, kokpit_dir, id, system, &lang)?;
+    } else {
+        let path = dir.join(".mcp.json");
+        let mut mcp: Value = dosya::read_text(&path).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı")?;
+        let args = mcp["mcpServers"][system]["args"].as_array_mut().ok_or("Sunucunun args listesi yok")?;
+        match args.iter().position(|a| a == "--language").filter(|i| i + 1 < args.len()) {
+            Some(i) => args[i + 1] = json!(lang),
+            None => args.extend([json!("--language"), json!(lang)]),
+        }
+        dosya::backup(kokpit_dir, id, &path)?;
+        write(&path, &pretty(&mcp))?;
+    }
+    let agents = dir.join("AGENTS.md");
+    let Some(old) = dosya::read_text(&agents) else { return Ok(()) };
+    let own = bilgi::without_block(&old);
+    let ours = bilgi::address(&bilgi::cell(&own, "ADT URL")) == bilgi::address(&s.url) && bilgi::cell(&own, adt::CLIENT_ROW).starts_with(&s.client);
+    match adt::set_cell(&old, adt::CLIENT_ROW, &format!("{} / {lang}", s.client)).filter(|new| ours && *new != old) {
+        Some(new) => write(&agents, &new),
+        None => Ok(()),
+    }
+}
+
 /// Zemin rengine göre okunur yazı rengi (WCAG göreli parlaklık).
 fn text_color(hex: &str) -> &'static str {
     let ch = |i: usize| {
@@ -714,6 +763,7 @@ mod tests {
 
     fn req(musteri: &str, rol: &str, url: &str) -> NewSystem {
         NewSystem {
+            dil: String::new(),
             musteri: musteri.into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
             kullanici: "TESTKUL".into(), sifre: "gizli-sifre".into(), paketler: vec!["zpp".into(), "ZMM".into()],
         }
@@ -839,6 +889,10 @@ mod tests {
         assert!(set_client(&d.0, &k, "C", "SAP-Dev", "200").unwrap_err().contains("zaten ekli"));
         assert!(set_client(&d.0, &k, "C", "SAP-Dev", "2x0").is_err());
         set_client(&d.0, &k, "C", "SAP-Dev", "300").unwrap();
+        let dil = || musteri::find(&d.0, "C").unwrap().systems.iter().find(|s| s.name == "SAP-Dev").unwrap().dil.clone();
+        assert_eq!(dil(), "TR"); // seçilmediyse
+        set_language(&d.0, &k, "C", "SAP-Dev", "en").unwrap();
+        assert_eq!(dil(), "EN");
         set_client(&d.0, &k, "C", "SAP-Dev-200", "400").unwrap();
         let c = musteri::find(&d.0, "C").unwrap();
         assert_eq!((c.systems[0].client.as_str(), c.systems[1].client.as_str()), ("300", "400"));

@@ -272,7 +272,7 @@ fn agents_template(prefix: &str, id: &str, dir: &Path, c: &Customer, main: &Syst
     let mut t = text(&format!("{prefix}musteri/AGENTS.md"));
     for (k, v) in [
         ("MUSTERI", id.to_string()), ("BAGLANTI", main.name.clone()), ("BAGLANTI_ID", if vsp { main.name.clone() } else { main.name.to_lowercase() }), ("SID", or(sid, "<SID>")),
-        ("ABAP_URL", main.url.clone()), ("CLIENT", main.client.clone()), ("DIL", "TR".into()), ("MCP_SUNUCU", if vsp { main.name.clone() } else { adt::SERVER.into() }),
+        ("ABAP_URL", main.url.clone()), ("CLIENT", main.client.clone()), ("DIL", adt::language_of(main).into()), ("MCP_SUNUCU", if vsp { main.name.clone() } else { adt::SERVER.into() }),
         ("DEV_HOST", host(&main.url)), ("QA_HOST", or(&find(&|s| !s.live), "<host>")), ("PRD_HOST", or(&find(&|s| s.live), "<host>")),
         ("SISTEM_TIPI", or(&p[0].1, "<S/4HANA on-premise ...>")), ("RELEASE", or(&p[1].1, "<755 / 758 ...>")), ("UI5", or(&p[2].1, "<1.96 / 1.108 ...>")),
         ("DEPLOY", or(&p[3].1, "<fiori deploy / nwabap-deployer / ...>")),

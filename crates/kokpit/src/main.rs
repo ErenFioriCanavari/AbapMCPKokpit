@@ -612,6 +612,11 @@ fn vsc_renk_kaydet(p: State<'_, Paths>, acik: bool) -> Result<Vec<String>, Strin
 }
 
 #[tauri::command]
+fn musteri_tema_kaydet(p: State<'_, Paths>, acik: bool) -> Result<(), String> {
+    ayar::set_customer_theme(&p.kokpit, acik)
+}
+
+#[tauri::command]
 async fn uzantilar(p: State<'_, Paths>, id: String) -> Result<uzanti::Uzantilar, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || uzanti::list(&mcp, &id, &uzanti::claude_home(), uzanti::ask_claude)).await
@@ -1023,6 +1028,7 @@ fn main() {
             musteri_sil,
             renk_degistir,
             vsc_renk_kaydet,
+            musteri_tema_kaydet,
             tepsi_kaydet,
             uzantilar,
             uzanti_kaydet,

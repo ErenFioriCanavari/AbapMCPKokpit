@@ -1,7 +1,7 @@
 //! Fiori (UI5) uygulamaları: müşteri klasöründekileri listeleme, SAP'deki BSP uygulamasını indirme,
 //! bilgisayardaki bir uygulamayı müşteri klasörüne kopyalama. SAP'den yalnızca okunur.
 
-use crate::{detay, dosya, md};
+use crate::{adt, detay, dosya, md};
 use crate::musteri::System;
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -239,6 +239,7 @@ pub fn copy(dir: &Path, source: &str, folder: &str) -> Result<String, String> {
 pub struct Conn {
     url: String,
     client: String,
+    lang: String,
     user: String,
     password: String,
     insecure: bool,
@@ -257,7 +258,7 @@ pub fn connect(s: &System) -> Result<Conn, String> {
     if !s.user.is_empty() && !c.user.eq_ignore_ascii_case(&s.user) {
         return Err(format!("{}: kasadaki kullanıcı ({}) bağlantıdakiyle ({}) aynı değil. Şifreyi yeniden girin.", s.name, c.user, s.user));
     }
-    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone(), ca_pin: s.ca_pin.clone() })
+    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), lang: adt::language_of(s).into(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone(), ca_pin: s.ca_pin.clone() })
 }
 
 fn encode(s: &str) -> String {
@@ -452,7 +453,7 @@ pub fn remote(c: &Conn, tmp: &Path) -> Result<BspList, String> {
         full |= y.len() >= MAX;
         found.extend(y);
     }
-    let (icode, body) = c.get_text("/sap/bc/ui5_ui5/ui2/app_index/search?fields=sap.app/id,sap.app/title,repoName&sap-language=TR", &st.0)?;
+    let (icode, body) = c.get_text(&format!("/sap/bc/ui5_ui5/ui2/app_index/search?fields=sap.app/id,sap.app/title,repoName&sap-language={}", c.lang), &st.0)?;
     let index = if icode == 200 { parse_index(&body) } else { None };
     if code != 200 && index.is_none() {
         return Err(format!("Uygulama listesi alınamadı (arama: HTTP {code}, UI5 dizini: HTTP {icode}). BSP adını elle yazarak indirebilirsiniz."));
@@ -598,7 +599,7 @@ fn project_files(app: &Path, c: &Conn, bsp: &str, d: &Download) -> Result<(), St
     // JSON metni aynı zamanda geçerli YAML metnidir.
     let q = |s: &str| Value::from(s).to_string();
 
-    let query = format!("sap-client={}&sap-language=TR&sap-ui-xx-viewCache=false", encode(&c.client));
+    let query = format!("sap-client={}&sap-language={}&sap-ui-xx-viewCache=false", encode(&c.client), c.lang);
     let flp = webapp.join("test").join("flpSandbox.html").is_file();
     let index = webapp.join("index.html").is_file();
     let start = if flp { format!("test/flpSandbox.html?{query}#app-tile") } else if index { format!("index.html?{query}") } else { format!("test/flp.html?{query}#app-preview") };
@@ -760,7 +761,7 @@ mod tests {
                 });
             }
         });
-        (Conn { url, client: "200".into(), user: "ALI".into(), password: "p\"w\\ş".into(), insecure: false, ca_file: String::new(), ca_pin: String::new() }, log)
+        (Conn { url, client: "200".into(), lang: "TR".into(), user: "ALI".into(), password: "p\"w\\ş".into(), insecure: false, ca_file: String::new(), ca_pin: String::new() }, log)
     }
 
     const ARAMA: &str = "/sap/bc/adt/repository/informationsystem/search";

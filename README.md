@@ -107,6 +107,7 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 ![Genel sekmesi: tema, dil, geliştirici adı ve proje klasörü](docs/goruntuler/genel.png)
 
 - **Tema:** Windows ile aynı, açık veya koyu.
+- **Ekran rengi müşteriye göre değişsin:** Kapatılırsa Kokpit her müşteride aynı mavi görünür.
 - **Sistem tepsisi:** **Kapatınca sistem tepsisine küçült** açıksa pencereyi kapatmak Kokpit'i kapatmaz; çıkmak için saatin yanındaki simgeye sağ tıklayıp **Çıkış**'ı seçin.
 - **Dil:** Türkçe (TR) veya İngilizce (EN) seçilir. Seçim yapılana kadar Windows'un dili geçerlidir: Türkçeyse Türkçe, değilse İngilizce. Claude'a verilen kurallar, MCP sunucusunun mesajları ve belgeler Türkçe kalır.
 - **SAP geliştirici adı:** Request açıklamalarında aranır ve revizyon notlarına yazılır.
@@ -117,7 +118,7 @@ Seçimler `_kokpit\ayarlar.json` dosyasında durur.
 **Ayarlar > Genel > Proje klasörü > Değiştir…** ile bütün müşterilerin durduğu klasör değiştirilir. Seçtiğiniz klasör, dolu da olsa, proje klasörünün kendisi olur; içinde alt klasör açılmaz. Seçilen yer taranır ve uygun seçenekler sunulur:
 - **Buradaki klasöre bağlan:** Eski klasörü kendiniz taşıdıysanız Kokpit onu bulur, eksik müşterileri söyler ve içindeki yolları yeni yere göre düzeltir.
 - **Şu anki müşterileri buraya taşı:** Önce VS Code pencerelerini ve Claude oturumlarını kapatın. Bir klasör açıksa veya yeni yerde aynı adlı bir müşteri varsa taşıma yapılmaz, her şey eski yerinde kalır. Eski klasör, siz Ayarlar'dan silene kadar durur.
-- **Burada sıfırdan başla / Bu klasörü proje klasörü yap:** Yeni kurulum yapar; klasörde duran klasörler müşteri olarak görünür, içlerine ve eski klasöre dokunulmaz.
+- **Burada sıfırdan başla / Bu klasörü proje klasörü yap:** Yeni kurulum yapar; klasördeki Kokpit müşterileri (içinde `.mcp.json` veya `.code-workspace` olan klasörler) görünür, diğer klasörler listelenmez. İçlerine ve eski klasöre dokunulmaz.
 
 Claude Code eski sohbetleri klasör yoluna göre sakladığı için taşınan müşteride önceki sohbetler `--resume` listesinde görünmez ve araç izinleri bir kez yeniden sorulur.
 

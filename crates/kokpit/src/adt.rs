@@ -2,6 +2,7 @@
 //! Müşteri başına tek MCP sunucusu vardır; sistemleri config.json'dadır. Şifreyi vsp-baslat.exe kasadan verir.
 
 use crate::{arsiv, bilgi, dosya, kurulum, musteri};
+use crate::sistem::DEFAULT_LANGUAGE;
 use musteri::{Customer, System, Vault};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,6 +16,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SERVER: &str = "sap-adt";
 pub const SERVER_FILE: &str = "sap-adt-mcp.mjs";
 pub const LAUNCHER: &str = "sap-adt";
+/// AGENTS.md bağlantı tablosundaki satır: `100 / TR`.
+pub const CLIENT_ROW: &str = "Client / dil";
 const NODE_MIN: (u32, u32) = (22, 19);
 
 /// Geçişte CLAUDE.md'nin sonuna eklenen bölüm. Ajan kiti kurulunca yerini kitin bölümleri alır.
@@ -79,6 +82,7 @@ pub fn systems(dir: &Path, customer: &str, vault: &Vault, problems: &mut Vec<Str
             name: name.clone(),
             url: text(&s["host"]),
             client: text(&s["client"]),
+            dil: text(&s["language"]).to_uppercase(),
             sid: String::new(),
             user,
             user_locked: false,
@@ -153,7 +157,20 @@ pub fn set_user(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, user:
 }
 
 pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, client: &str) -> Result<(), String> {
-    set_connection(mcp_dir, kokpit_dir, id, system, "client", client, "Client / dil", &format!("{client} / TR"))
+    let lang = load(&mcp_dir.join(id))?["systems"][system]["language"].as_str().unwrap_or(DEFAULT_LANGUAGE).to_uppercase();
+    set_connection(mcp_dir, kokpit_dir, id, system, "client", client, CLIENT_ROW, &format!("{client} / {lang}"))
+}
+
+pub fn set_language(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, lang: &str) -> Result<(), String> {
+    edit(mcp_dir, kokpit_dir, id, |c| {
+        c["systems"][system]["language"] = json!(lang);
+        Ok(())
+    })
+}
+
+/// Sistemin dili; ayarında yazmıyorsa TR.
+pub fn language_of(s: &System) -> &str {
+    if s.dil.is_empty() { DEFAULT_LANGUAGE } else { &s.dil }
 }
 
 pub fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
@@ -298,15 +315,16 @@ fn env_name(system: &str) -> String {
     format!("SAP_ADT_{mid}_PASSWORD")
 }
 
-fn system_entry(name: &str, url: &str, client: &str, user: &str, read_only: bool) -> Value {
+fn system_entry(name: &str, url: &str, client: &str, user: &str, lang: &str, read_only: bool) -> Value {
     json!({
-        "host": url, "client": client, "language": "TR", "user": user,
+        "host": url, "client": client, "language": lang, "user": user,
         "password": format!("env:{}", env_name(name)), "readOnly": read_only,
     })
 }
 
 /// Geçmiş bir müşteriye salt okunur sistem ekler; sistemin adını döndürür.
-pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: &str, client: &str, user: &str) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: &str, client: &str, user: &str, lang: &str) -> Result<String, String> {
     if role == "Prod" {
         return Err("Canlı sistem sap-adt sunucusuna eklenmez.".into());
     }
@@ -324,7 +342,7 @@ pub fn add_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, role: &str, url: 
             name = format!("{base}-{n}");
             n += 1;
         }
-        systems.insert(name.clone(), system_entry(&name, url, client, user, true));
+        systems.insert(name.clone(), system_entry(&name, url, client, user, lang, true));
         Ok(())
     })?;
     Ok(name)
@@ -386,7 +404,7 @@ fn agents_text(old: &str, id: &str, main: &System, sid: &str) -> Result<String, 
     if !url.is_empty() && host(&url) != host(&main.url) {
         return conflict("ADT URL", &url, &main.url);
     }
-    let client = bilgi::cell(&own, "Client / dil");
+    let client = bilgi::cell(&own, CLIENT_ROW);
     if !client.is_empty() && client.get(..3) != Some(main.client.as_str()) {
         return conflict("client", &client, &main.client);
     }
@@ -399,7 +417,7 @@ fn agents_text(old: &str, id: &str, main: &System, sid: &str) -> Result<String, 
     // Eksik satırlar bağlantı kimliğinin altına eklenir.
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut rows = conn.clone();
-    for (label, now, value) in [("SID", &old_sid, sid.to_string()), ("Client / dil", &client, format!("{} / TR", main.client)), ("ADT URL", &url, main.url.clone())] {
+    for (label, now, value) in [("SID", &old_sid, sid.to_string()), (CLIENT_ROW, &client, format!("{} / {}", main.client, language_of(main))), ("ADT URL", &url, main.url.clone())] {
         if now.is_empty() {
             match set_cell(&text, label, &value) {
                 Some(t) => text = t,
@@ -421,7 +439,7 @@ pub struct Migration {
 /// Yazılabilecek ana sistem: `.env`'deki, yoksa AGENTS.md'de tanımlı olan, yoksa adında Dev geçen, yoksa ilki.
 pub fn main_system(dir: &Path, c: &Customer) -> Option<System> {
     let agents = bilgi::without_block(&dosya::read_text(&dir.join("AGENTS.md")).unwrap_or_default());
-    let (url, client) = (bilgi::cell(&agents, "ADT URL"), bilgi::cell(&agents, "Client / dil"));
+    let (url, client) = (bilgi::cell(&agents, "ADT URL"), bilgi::cell(&agents, CLIENT_ROW));
     let listed: Vec<&System> = c.systems.iter().filter(|s| !s.live).collect();
     let named = |s: &&&System| !url.is_empty() && bilgi::address(&s.url) == bilgi::address(&url) && client.starts_with(&s.client);
     listed.iter().find(|s| s.read_only_source == "env").or(listed.iter().find(named))
@@ -431,9 +449,9 @@ pub fn main_system(dir: &Path, c: &Customer) -> Option<System> {
 pub fn agents_section(main: &System, sid: &str) -> String {
     format!(
         "## Sistem ve bağlantı\n\nsap-adt sunucusu yazmadan önce bağlandığı sistemi bu tabloyla karşılaştırır.\n\n\
-         | Alan | Değer |\n|---|---|\n| MCP bağlantı kimliği | {} |\n| SID | {sid} |\n| Client / dil | {} / TR |\n| ADT URL | {} |\n\n\
+         | Alan | Değer |\n|---|---|\n| MCP bağlantı kimliği | {} |\n| SID | {sid} |\n| {CLIENT_ROW} | {} / {} |\n| ADT URL | {} |\n\n\
          Platform kodu: `gui`\n",
-        main.name.to_lowercase(), main.client, main.url
+        main.name.to_lowercase(), main.client, language_of(main), main.url
     )
 }
 
@@ -613,7 +631,7 @@ fn plan(dir: &Path, c: &Customer, req: &Migration) -> Result<Plan, String> {
             return Err(format!("{}: adı başka bir sistemle çakışıyor.", s.name));
         }
         names.push(env_name(&s.name));
-        systems.insert(s.name.clone(), system_entry(&s.name, &s.url, &s.client, &s.user, s.name != main.name || s.read_only));
+        systems.insert(s.name.clone(), system_entry(&s.name, &s.url, &s.client, &s.user, language_of(s), s.name != main.name || s.read_only));
     }
     if main.packages.is_empty() {
         notes.push("İzinli paket yok; paket eklenene kadar yazma kapalı.".into());
@@ -773,9 +791,21 @@ pub(crate) mod tests {
         let ag = fs::read_to_string(a.join("AGENTS.md")).unwrap();
         assert!(ag.contains("| Client / dil | 110 / TR |") && ag.contains("| ADT URL | https://d2:44300 |") && !ag.contains("210"));
 
-        assert!(add_system(&d.0, &k, "A", "Prod", "https://p", "300", "U").is_err());
-        assert_eq!(add_system(&d.0, &k, "A", "Test", "https://t2:44300", "300", "U").unwrap(), "SAP-Test-300");
+        assert!(add_system(&d.0, &k, "A", "Prod", "https://p", "300", "U", "TR").is_err());
+        assert_eq!(add_system(&d.0, &k, "A", "Test", "https://t2:44300", "300", "U", "EN").unwrap(), "SAP-Test-300");
         assert_eq!(oku(config_path(&a))["systems"]["SAP-Test-300"]["readOnly"], true);
+        assert_eq!(oku(config_path(&a))["systems"]["SAP-Test-300"]["language"], "EN");
+
+        // Dil değişince AGENTS.md yalnızca ana sistemde değişir; client değişimi dili korur.
+        let agents = || fs::read_to_string(a.join("AGENTS.md")).unwrap();
+        crate::sistem::set_language(&d.0, &k, "A", "SAP-Test-300", "DE").unwrap();
+        assert!(agents().contains("| Client / dil | 110 / TR |"));
+        crate::sistem::set_language(&d.0, &k, "A", "SAP-Dev", "en").unwrap();
+        assert!(agents().contains("| Client / dil | 110 / EN |"));
+        set_client(&d.0, &k, "A", "SAP-Dev", "120").unwrap();
+        assert!(agents().contains("| Client / dil | 120 / EN |"));
+        assert_eq!(oku(config_path(&a))["systems"]["SAP-Dev"]["language"], "EN");
+        assert!(crate::sistem::set_language(&d.0, &k, "A", "SAP-Dev", "ENG").is_err());
     }
 
     #[test]

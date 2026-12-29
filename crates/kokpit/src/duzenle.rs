@@ -3,7 +3,7 @@
 //! Dosyalar değişmeden önce yedeklenir. Müşteri klasörü kalıcı silinmez, Geri Dönüşüm Kutusu'na gider.
 //! Kasa işlemleri en sona bırakılır: olmazsa iş yine tamamlanmış sayılır ve nedeni uyarı olarak döner.
 
-use crate::sistem::{check_client, check_sid, copy_vsp, find_vsp, folder_name, normalize_url, pretty, set_address, set_client, upper_tr, write};
+use crate::sistem::{check_client, check_language, check_sid, copy_vsp, find_vsp, folder_name, normalize_url, pretty, set_address, set_client, set_language, upper_tr, write};
 use crate::{adt, ayar, dosya, kit, musteri, son};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +20,9 @@ pub struct EditSystem {
     pub client: String,
     /// Boşsa sistem kimliği denetlenmez (--expect kaldırılır).
     pub sid: String,
+    /// SAP oturum dili; boşsa değişmez.
+    #[serde(default)]
+    pub dil: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -138,6 +141,7 @@ pub fn update_system(
     check_server_name(name)?;
     check_client(client)?;
     check_sid(&sid)?;
+    let lang = if r.dil.trim().is_empty() { s.dil.clone() } else { check_language(&r.dil)? };
     let url = normalize_url(&r.url)?;
     let same_url = |u: &str| normalize_url(u).is_ok_and(|u| u.eq_ignore_ascii_case(&url));
     if let Some(o) = c.systems.iter().find(|o| o.name != system && same_url(&o.url) && o.client == client) {
@@ -149,13 +153,16 @@ pub fn update_system(
     }
     if s.launcher == adt::LAUNCHER {
         if name != system || sid != s.sid {
-            return Err("sap-adt ile bağlanan sistemde yalnızca adres ve client değiştirilebilir.".into());
+            return Err("sap-adt ile bağlanan sistemde yalnızca adres, client ve dil değiştirilebilir.".into());
         }
         if !same_url(&s.url) {
             adt::set_address(mcp_dir, kokpit_dir, id, system, &url)?;
         }
         if s.client != client {
             adt::set_client(mcp_dir, kokpit_dir, id, system, client)?;
+        }
+        if s.dil != lang {
+            set_language(mcp_dir, kokpit_dir, id, system, &lang)?;
         }
         return Ok(Done { id: id.into(), uyari: None });
     }
@@ -176,6 +183,9 @@ pub fn update_system(
     }
     if new_client {
         set_client(mcp_dir, kokpit_dir, id, system, client)?;
+    }
+    if s.dil != lang {
+        set_language(mcp_dir, kokpit_dir, id, system, &lang)?;
     }
     if name == system && sid == s.sid {
         return Ok(Done { id: id.into(), uyari: None });
@@ -502,7 +512,7 @@ mod tests {
         for (rol, url) in [("Dev", "https://10.0.0.1:44300"), ("Test", "https://10.0.0.2:44300"), ("Prod", "https://10.0.0.3:44300")] {
             let r = NewSystem {
                 musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
-                kullanici: "KUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()],
+                kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()],
             };
             add(&d.0, &k, &r, |_, _, _| Ok(())).unwrap();
         }
@@ -515,7 +525,7 @@ mod tests {
         musteri::find(&d.0, id).unwrap().systems.into_iter().map(|s| s.name).collect()
     }
     fn sistem(ad: &str, url: &str, client: &str, sid: &str) -> EditSystem {
-        EditSystem { ad: ad.into(), url: url.into(), client: client.into(), sid: sid.into() }
+        EditSystem { ad: ad.into(), url: url.into(), client: client.into(), sid: sid.into(), dil: String::new() }
     }
 
     #[test]

@@ -27,6 +27,8 @@ struct SharedSystem {
     #[serde(default)]
     sid: String,
     paketler: Vec<String>,
+    #[serde(default)]
+    dil: String,
 }
 
 fn role(name: &str) -> &'static str {
@@ -50,7 +52,7 @@ pub fn export(mcp_dir: &Path, id: &str) -> Result<String, String> {
         ad: s.name.clone(),
         // Kilitli salt okunur bağlantı, karşı tarafta da kilitli eklensin.
         rol: match role(&s.name) { "Dev" if s.read_only_source == "flag" => "Test", r => r }.into(),
-        url: s.url.clone(), client: s.client.clone(), sid: s.sid.clone(), paketler: s.packages.clone(),
+        url: s.url.clone(), client: s.client.clone(), sid: s.sid.clone(), paketler: s.packages.clone(), dil: s.dil.clone(),
     }).collect();
     systems.sort_by_key(|s| s.rol != "Dev");
     let v = Shared {
@@ -95,12 +97,12 @@ pub fn import(mcp_dir: &Path, kokpit_dir: &Path, text: &str, user: &str) -> Resu
         let rol = if kasa::is_live(&s.ad) { "Prod".into() } else { s.rol.clone() };
         let r = NewSystem {
             musteri: v.ad.clone(), ad: s.ad.clone(), rol, url: s.url.clone(), sid: s.sid.clone(), client: s.client.clone(),
-            kullanici: user.into(), sifre: String::new(), paketler: s.paketler.clone(),
+            kullanici: user.into(), sifre: String::new(), paketler: s.paketler.clone(), dil: s.dil.clone(),
         };
         let added = sistem::add(mcp_dir, kokpit_dir, &r, |_, _, _| Ok(()))?;
         // Canlı eklenenin adı ancak yine canlı bir adla değişir; onay penceresi ada bakar.
         if added.sistem != s.ad && (kasa::is_live(&s.ad) || !kasa::is_live(&added.sistem)) {
-            let e = duzenle::EditSystem { ad: s.ad.clone(), url: s.url.clone(), client: s.client.clone(), sid: s.sid.clone() };
+            let e = duzenle::EditSystem { ad: s.ad.clone(), url: s.url.clone(), client: s.client.clone(), sid: s.sid.clone(), dil: s.dil.clone() };
             duzenle::update_system(mcp_dir, kokpit_dir, &id, &added.sistem, &e, |_, _| Ok(()))?;
         }
         Ok(())
@@ -131,11 +133,11 @@ mod tests {
         }
         let k = |d: &Gecici| d.0.join("_kokpit");
         for (rol, url) in [("Prod", "https://10.0.0.2:44300"), ("Dev", "https://10.0.0.1:44300")] {
-            let r = NewSystem { musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "ABC".into(), client: "100".into(),
+            let r = NewSystem { dil: String::new(), musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "ABC".into(), client: "100".into(),
                 kullanici: "GIZLIKUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()] };
             sistem::add(&a.0, &k(&a), &r, |_, _, _| Ok(())).unwrap();
         }
-        let e = duzenle::EditSystem { ad: "SAP-Ozel".into(), url: "https://10.0.0.1:44300".into(), client: "100".into(), sid: "ABC".into() };
+        let e = duzenle::EditSystem { ad: "SAP-Ozel".into(), url: "https://10.0.0.1:44300".into(), client: "100".into(), sid: "ABC".into(), dil: String::new() };
         duzenle::update_system(&a.0, &k(&a), "Ornek", "SAP-Dev", &e, |_, _| Ok(())).unwrap();
         sistem::set_color(&a.0, &k(&a), "Ornek", "#123456").unwrap();
         fs::write(a.0.join("Ornek/CLAUDE.md"), "# Özel kural\n").unwrap();

@@ -35,6 +35,8 @@ pub struct System {
     pub name: String,
     pub url: String,
     pub client: String,
+    /// SAP oturum dili (ör. TR); ayarında yazmıyorsa boş.
+    pub dil: String,
     /// --expect ile denetlenen SID; yoksa boş.
     pub sid: String,
     /// vsp'nin gerçekten kullanacağı kullanıcı (bkz. `effective_user`).
@@ -152,11 +154,21 @@ pub fn workspace_file(dir: &Path) -> Option<PathBuf> {
 
 /// `_` ve `.` ile başlayan klasörler müşteri değildir.
 fn is_customer_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with(['_', '.']) && !name.contains(['/', '\\', ':'])
+    !name.is_empty() && name != "node_modules" && !name.starts_with(['_', '.']) && !name.contains(['/', '\\', ':'])
 }
 
-/// Kökteki bu klasör müşteri mi? İçinde kendi `_kokpit`i olan klasör ayrı bir Kokpit kurulumudur.
+/// Kokpit'in eklediği her müşteride workspace veya bağlantı dosyası bulunur. İkisi de olmayan klasör
+/// (ör. `node_modules`) müşteri değildir.
+fn has_customer_files(p: &Path) -> bool {
+    p.join(".mcp.json").is_file() || workspace_file(p).is_some()
+}
+
 pub fn is_customer_dir(p: &Path) -> bool {
+    is_project_dir(p) && has_customer_files(p)
+}
+
+/// Köke ait klasör; müşteri olmayabilir. İçinde kendi `_kokpit`i olan klasör ayrı bir Kokpit kurulumudur.
+pub fn is_project_dir(p: &Path) -> bool {
     p.is_dir() && p.file_name().is_some_and(|n| is_customer_name(&n.to_string_lossy())) && !p.join("_kokpit").is_dir()
 }
 
@@ -319,6 +331,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                     name: sname.clone(),
                     url: own_url.clone().unwrap_or_else(|| env.get("SAP_URL").unwrap_or("").to_string()),
                     client: arg_value(&args, "--client").unwrap_or_else(|| from_env("SAP_CLIENT")),
+                    dil: arg_value(&args, "--language").unwrap_or_default().to_uppercase(),
                     sid: arg_value(&args, "--expect").and_then(|e| e.split(['.', '/']).next().map(String::from)).unwrap_or_default(),
                     user,
                     user_locked: user_flag.is_some(),
@@ -530,6 +543,7 @@ pub(crate) mod tests {
             name: "SAP-Prod".into(),
             url: String::new(),
             client: String::new(),
+            dil: String::new(),
             sid: String::new(),
             user: user.into(),
             user_locked,
@@ -632,6 +646,13 @@ pub(crate) mod tests {
         sorun(kur(&d, "EnvYok", Some(WS), Some(MCP), None), "Dev: .env dosyasında SAP_URL yok");
         sorun(kur(&d, "Baska", Some(WS), Some(r#"{"mcpServers":{"X":{"command":"npx"}}}"#), None), "X: bu sunucuyu");
         fs::create_dir_all(d.0.join("_kokpit")).unwrap();
+        assert_eq!(scan(&d.0).len(), 7);
+        // Kokpit'in eklemediği klasörler listeye girmez.
+        for f in ["node_modules/x/package.json", "node_modules/.mcp.json", "baska/proje/a.txt", "bos/.claude/x"] {
+            let p = d.0.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "{}").unwrap();
+        }
         assert_eq!(scan(&d.0).len(), 7);
         for id in ["_kokpit", "..", "", "A\\..\\WsYok", "Olmayan"] {
             assert!(find(&d.0, id).is_err(), "{id}");

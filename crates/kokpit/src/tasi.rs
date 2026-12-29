@@ -98,7 +98,11 @@ pub struct Scan {
 }
 
 fn customers(root: &Path) -> Vec<String> {
-    let mut l: Vec<String> = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| musteri::is_customer_dir(&e.path()))
+    dirs(root, musteri::is_customer_dir)
+}
+
+fn dirs(root: &Path, keep: fn(&Path) -> bool) -> Vec<String> {
+    let mut l: Vec<String> = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| keep(&e.path()))
         .map(|e| e.file_name().to_string_lossy().to_string()).collect();
     l.sort_by_key(|n| n.to_lowercase());
     l
@@ -351,7 +355,7 @@ fn text_files(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
 /// Kökün yolunu yazan ayar dosyaları: kök, müşteriler ve Kokpit yedekleri (geri yüklenince de çalışsın).
 fn config_files(root: &Path) -> Vec<PathBuf> {
     let mut l = vec![];
-    for dir in std::iter::once(root.to_path_buf()).chain(customers(root).into_iter().map(|c| root.join(c))) {
+    for dir in std::iter::once(root.to_path_buf()).chain(dirs(root, musteri::is_project_dir).into_iter().map(|c| root.join(c))) {
         text_files(&dir, false, &mut l);
         for sub in [".sap-adt", ".claude", ".vscode", ".codex", ".cursor"] {
             // Bağlantıyla ortak kullanılan klasör kendi yerinde ele alınır.
@@ -549,7 +553,7 @@ fn move_by_rename(mcp: &Path, target: &Path) -> Result<(), String> {
 /// Başka sürücüye kopyalar ve doğrular; eski klasör olduğu gibi kalır.
 fn move_by_copy(mcp: &Path, target: &Path, list: &[(PathBuf, Kind)], say: Say) -> Result<(), String> {
     // Açık klasörün adı değişmez: kopyalanırken müşteride çalışılmasın.
-    for n in customers(mcp) {
+    for n in dirs(mcp, musteri::is_project_dir) {
         let (dir, probe) = (mcp.join(&n), mcp.join(format!(".{n}.kokpit-deneme")));
         fs::rename(&dir, &probe).map_err(|_| in_use(&n))?;
         fs::rename(&probe, &dir).map_err(|e| format!("Klasörün adı {} olarak kaldı: {e}", probe.display()))?;
@@ -823,7 +827,8 @@ mod tests {
         assert!(e(&k.join("alt")).contains("içinde olamaz"));
         assert!(e(&k).contains("içinde olamaz"));
         assert!(e(Path::new("C:\\")).contains("Sürücünün kendisi"));
-        yaz(d.0.join("dolu/a/x"), "");
+        yaz(d.0.join("dolu/a/.mcp.json"), "{}");
+        yaz(d.0.join("dolu/node_modules/x"), "");
         yaz(d.0.join("dolu/.gitignore"), "");
         assert!(check_target(&k, &d.0.join("dolu")).is_ok());
         let s = scan(&k, &text(&d.0.join("dolu"))).unwrap();
@@ -856,7 +861,7 @@ mod tests {
         let s = scan(&k, &text(&p)).unwrap();
         assert_eq!((s.kokler.len(), s.kokler[0].yol.clone()), (1, text(&b)));
         assert_eq!(s.kokler[0].eksik, ["Müşteri İ"]);
-        assert!(s.engel.is_none() && s.klasorler == ["SAP"]);
+        assert!(s.engel.is_none() && s.klasorler.is_empty());
         let s = scan(&k, &text(&b)).unwrap();
         assert!(s.engel.is_some() && s.kokler.len() == 1);
         assert!(cloud_warning(Path::new(r"C:\Users\x\OneDrive - Firma\MCP")).unwrap().contains("OneDrive"));
@@ -926,9 +931,9 @@ mod tests {
         assert_eq!((names(&p).len(), oku(p.join("x/y"))), (2, "1".into()));
         move_with(&ic, &p, same_volume, &|_| {}).unwrap();
         denetle(&ic, &p);
-        assert_eq!(customers(&p), ["A", "Müşteri İ", "x"]);
+        assert_eq!(customers(&p), ["A", "Müşteri İ"]);
         remove_old(&p, |p| fs::remove_dir_all(p).map_err(|e| e.to_string())).unwrap();
-        assert!(!ic.exists() && customers(&p).len() == 3);
+        assert!(!ic.exists() && customers(&p).len() == 2 && p.join("x/y").is_file());
     }
 
     #[test]
