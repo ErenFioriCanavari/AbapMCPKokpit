@@ -3,7 +3,7 @@
 
 use crate::{arsiv, bilgi, dosya, kurulum, musteri};
 use crate::sistem::DEFAULT_LANGUAGE;
-use musteri::{Customer, System, Vault};
+use musteri::{Customer, Problem, System, Vault};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -55,28 +55,22 @@ fn load(dir: &Path) -> Result<Value, String> {
     parse(&dosya::read_text(&config_path(dir)).ok_or("config.json okunamadı.")?)
 }
 
-/// Müşterinin config.json'daki sistemleri. Hatalar `problems` listesine yazılır.
-pub fn systems(dir: &Path, customer: &str, vault: &Vault, problems: &mut Vec<String>) -> Vec<System> {
-    let config = match load(dir) {
-        Ok(c) => c,
-        Err(e) => {
-            problems.push(e);
-            return vec![];
-        }
-    };
+/// Müşterinin config.json'daki sistemleri. Tek sistemi ilgilendiren hatalar `problems` listesine yazılır.
+pub fn systems(dir: &Path, customer: &str, vault: &Vault, problems: &mut Vec<Problem>) -> Result<Vec<System>, String> {
+    let config = load(dir)?;
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let packages: Vec<String> = config["packages"]["allow"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
     let main = config["defaultSystem"].as_str().unwrap_or("");
-    config["systems"].as_object().into_iter().flatten().map(|(name, s)| {
+    Ok(config["systems"].as_object().into_iter().flatten().map(|(name, s)| {
         let target = kasa::target(customer, name);
         let saved = vault.user(&target);
         let user = text(&s["user"]);
         if saved.as_ref().is_some_and(|u| !u.eq_ignore_ascii_case(&user)) {
-            problems.push(format!("{name}: kasadaki kullanıcı config.json'dakiyle aynı değil. \"Şifreyi değiştir\" ile düzeltin."));
+            problems.push(Problem::fix(format!("{name}: kasadaki kullanıcı config.json'dakiyle aynı değil. \"Şifreyi değiştir\" ile düzeltin."), "sifre").on(name));
         }
         let ca = text(&s["caFile"]);
         if !ca.is_empty() && !Path::new(&ca).is_file() {
-            problems.push(format!("{name}: sertifika dosyası bulunamadı: {ca}"));
+            problems.push(Problem::fix(format!("{name}: sertifika dosyası bulunamadı: {ca}"), "sertifika").on(name));
         }
         System {
             name: name.clone(),
@@ -103,7 +97,7 @@ pub fn systems(dir: &Path, customer: &str, vault: &Vault, problems: &mut Vec<Str
             bilgi: None,
             giris_red: false,
         }
-    }).collect()
+    }).collect())
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
@@ -690,7 +684,7 @@ pub(crate) mod tests {
         migrate(&d.0, &k, "A", &istek()).unwrap();
         let vault = Vault::new([("SAP-Kokpit:a:sap-dev".to_string(), "U1".to_string())]);
         let mut problems = vec![];
-        let list = systems(&a, "A", &vault, &mut problems);
+        let list = systems(&a, "A", &vault, &mut problems).unwrap();
         let sis = |n: &str| list.iter().find(|s| s.name == n).unwrap();
         assert!(sis("SAP-Dev").cred_saved && sis("SAP-Dev").cred_user == "U1");
         assert!(!sis("SAP-Test").cred_saved);

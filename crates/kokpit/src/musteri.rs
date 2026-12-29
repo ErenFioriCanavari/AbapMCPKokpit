@@ -7,6 +7,45 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Kullanıcıya gösterilen ayar hatası.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Problem {
+    pub mesaj: String,
+    /// "Düzelt" düğmesinin işi: `onarim::run` türü veya arayüzün açacağı pencere. Kokpit'ten düzeltilemiyorsa yok.
+    pub duzelt: Option<&'static str>,
+    /// Hatanın ait olduğu bağlantı; müşteri geneliyse boş.
+    pub sistem: String,
+}
+
+impl Problem {
+    pub fn fix(mesaj: impl Into<String>, duzelt: &'static str) -> Self {
+        Problem { mesaj: mesaj.into(), duzelt: Some(duzelt), sistem: String::new() }
+    }
+    pub fn on(mut self, system: &str) -> Self {
+        self.sistem = system.into();
+        self
+    }
+}
+
+impl<T: Into<String>> From<T> for Problem {
+    fn from(m: T) -> Self {
+        Problem { mesaj: m.into(), ..Default::default() }
+    }
+}
+
+impl std::ops::Deref for Problem {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.mesaj
+    }
+}
+
+/// Okunamayan ayar dosyası; Kokpit'te yedeği varsa oradan geri yüklenebilir.
+fn unreadable(mcp_dir: &Path, id: &str, file: &str, mesaj: String) -> Problem {
+    let saved = dosya::backups(&mcp_dir.join("_kokpit").join("yedek").join(id)).iter().any(|b| b.file == file);
+    Problem { mesaj, duzelt: saved.then_some("yedek"), sistem: String::new() }
+}
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Customer {
@@ -26,7 +65,7 @@ pub struct Customer {
     /// Süreli yazma izninin bitişi (Unix ms). Dolmuşsa veya süresizse yok.
     pub yazma_bitis: Option<i64>,
     /// Kullanıcıya gösterilecek ayar hataları (bozuk JSON, eksik dosya...).
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -212,11 +251,12 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
     let ws_path = workspace_file(&dir);
     let ws = match &ws_path {
         None => {
-            problems.push("Workspace dosyası (.code-workspace) yok; VS Code buradan açılamaz.".to_string());
+            problems.push(Problem::fix("Workspace dosyası (.code-workspace) yok; VS Code buradan açılamaz.", "workspace"));
             Value::Null
         }
         Some(p) => dosya::read_text(p).and_then(|t| dosya::parse_jsonc(&t)).unwrap_or_else(|| {
-            problems.push("Workspace dosyası okunamadı veya geçerli JSON değil.".to_string());
+            let file = p.file_name().unwrap_or_default().to_string_lossy();
+            problems.push(unreadable(mcp_dir, name, &file, "Workspace dosyası okunamadı veya geçerli JSON değil.".into()));
             Value::Null
         }),
     };
@@ -266,12 +306,12 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
     let mcp = mcp_text.as_deref().and_then(dosya::parse_jsonc);
     if mcp_path.exists() {
         if mcp.is_none() {
-            c.problems.push(".mcp.json okunamadı veya geçerli JSON değil; bağlantılar gösterilemiyor.".into());
+            c.problems.push(unreadable(mcp_dir, name, ".mcp.json", ".mcp.json okunamadı veya geçerli JSON değil; bağlantılar gösterilemiyor.".into()));
         } else if mcp_text.is_some_and(|t| serde_json::from_str::<Value>(&t).is_err()) {
-            c.problems.push(".mcp.json yorum veya fazladan virgül içeriyor; paketler buradan kaydedilemez.".into());
+            c.problems.push(Problem::fix(".mcp.json yorum veya fazladan virgül içeriyor; paketler buradan kaydedilemez.", "yorum"));
         }
     } else if c.cloud.is_none() && !ws.is_null() {
-        c.problems.push(".mcp.json yok; bağlantı tanımlı değil.".into());
+        c.problems.push(Problem::fix(".mcp.json yok; bağlantı tanımlı değil.", "ekle"));
     }
     if let Some(mcp) = mcp {
         if c.kind == "bilinmiyor" {
@@ -291,7 +331,10 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                     .unwrap_or_default();
                 if adt::is_launcher(command, &raw_args) {
-                    let list = adt::systems(&dir, name, vault, &mut c.problems);
+                    let list = adt::systems(&dir, name, vault, &mut c.problems).unwrap_or_else(|e| {
+                        c.problems.push(unreadable(mcp_dir, name, "config.json", e));
+                        vec![]
+                    });
                     c.systems.extend(list);
                     continue;
                 }
@@ -301,7 +344,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                         let client = r["client"].as_str().unwrap_or("");
                         c.eklenti.push(if client.is_empty() { conn.clone() } else { format!("{conn} · client {client}") });
                         if kasa::is_live_system(name, conn) {
-                            c.problems.push(format!("{conn}: canlı sistem ama VS Code eklentisiyle bağlanırken onay sorulamıyor. Workspace dosyasından kaldırın."));
+                            c.problems.push(format!("{conn}: canlı sistem ama VS Code eklentisiyle bağlanırken onay sorulamıyor. Workspace dosyasından kaldırın.").into());
                         }
                     }
                     if c.eklenti.is_empty() {
@@ -310,7 +353,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                     continue;
                 }
                 let Some((cred_target, args, launcher)) = split_launcher(command, &raw_args) else {
-                    c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp veya sap-adt ile başlamıyor)."));
+                    c.problems.push(format!("{sname}: bu sunucuyu kokpit yönetmiyor (vsp veya sap-adt ile başlamıyor).").into());
                     continue;
                 };
                 let own_url = arg_value(&args, "--url");
@@ -320,7 +363,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                 let env_on = |k: &str| env.get(k).is_some_and(dosya::is_true);
                 let has_flag = |f: &str| args.iter().any(|a| a == f);
                 if own_url.is_none() && env.get("SAP_URL").unwrap_or("").is_empty() {
-                    c.problems.push(format!("{sname}: .env dosyasında SAP_URL yok."));
+                    c.problems.push(Problem::fix(format!("{sname}: .env dosyasında SAP_URL yok."), "duzenle").on(sname));
                 }
                 let saved = cred_target.as_ref().and_then(|t| vault.user(t));
                 let cred_saved = saved.is_some();
@@ -358,7 +401,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
         for s in &mut c.systems {
             s.live = kasa::is_live_system(name, &s.name);
             if s.live && !["exe", adt::LAUNCHER].contains(&s.launcher.as_str()) {
-                c.problems.push(format!("{}: canlı sistem ama bağlanırken onay sorulamıyor. .mcp.json kaydı vsp-baslat.exe ile başlamalı.", s.name));
+                c.problems.push(format!("{}: canlı sistem ama bağlanırken onay sorulamıyor. .mcp.json kaydı vsp-baslat.exe ile başlamalı.", s.name).into());
             }
         }
         bilgi::attach(&dir, &mut c.systems, &mut c.problems);
@@ -367,7 +410,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
         c.problems.extend(kit_problems);
         if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
             for s in c.systems.iter().filter(|s| s.launcher != adt::LAUNCHER && !s.read_only) {
-                c.problems.push(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name));
+                c.problems.push(Problem::fix(format!("{}: vsp kaydı yazılabilir durumda; Ayarlar'daki kurallar bu bağlantıda uygulanmaz. Salt okunur yapın veya kaydı kaldırın.", s.name), "salt").on(&s.name));
             }
         }
     }

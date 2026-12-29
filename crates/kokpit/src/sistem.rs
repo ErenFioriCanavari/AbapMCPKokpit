@@ -413,15 +413,29 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
     write(&tmp.join("CLAUDE.md"), &rules_text(id, &server, &target, r, own))?;
     write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
 
+    write_workspace(tmp, kokpit_dir, id, &r.musteri, used)?;
+    Ok(server)
+}
+
+fn write_workspace(dir: &Path, kokpit_dir: &Path, id: &str, label: &str, used: &[String]) -> Result<(), String> {
     let color = random_color(&COLORS, used);
-    let title = format!("[{}]", upper_tr(&r.musteri).replace(['[', ']'], ""));
+    let title = format!("[{}]", upper_tr(label).replace(['[', ']'], ""));
     let mut ws = json!({
         "folders": [{ "path": "." }],
         "settings": { "window.title": format!("{title} ${{activeEditorShort}}") }
     });
     apply_color(&mut ws, &color, ayar::painting(kokpit_dir));
-    write(&tmp.join(format!("{id}.code-workspace")), &pretty(&ws))?;
-    Ok(server)
+    write(&dir.join(format!("{id}.code-workspace")), &pretty(&ws))
+}
+
+/// Workspace dosyası olmayan müşteriye yenisini yazar.
+pub fn create_workspace(mcp_dir: &Path, kokpit_dir: &Path, id: &str) -> Result<(), String> {
+    let dir = mcp_dir.join(id);
+    if musteri::workspace_file(&dir).is_some() {
+        return Ok(());
+    }
+    let used: Vec<String> = musteri::scan(mcp_dir).into_iter().map(|c| c.color).collect();
+    write_workspace(&dir, kokpit_dir, id, id, &used)
 }
 
 fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: &NewSystem) -> Result<String, String> {
@@ -438,7 +452,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     }
     let dir = mcp_dir.join(&c.id);
     let mcp_path = dir.join(".mcp.json");
-    let mut mcp: Value = dosya::read_text(&mcp_path)
+    let new_file = !mcp_path.exists();
+    let text = if new_file { Some(r#"{"mcpServers":{}}"#.to_string()) } else { dosya::read_text(&mcp_path) };
+    let mut mcp: Value = text
         .and_then(|t| serde_json::from_str(&t).ok())
         .filter(|v: &Value| v["mcpServers"].is_object())
         .ok_or_else(|| format!("{} klasöründeki .mcp.json okunamadı; önce o düzeltilmeli.", c.id))?;
@@ -473,7 +489,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     let target = kasa::target(&c.id, &server);
     servers.insert(server.clone(), server_entry(kokpit_dir, &dir, &target, r, own));
 
-    dosya::backup(kokpit_dir, &c.id, &mcp_path)?;
+    if !new_file {
+        dosya::backup(kokpit_dir, &c.id, &mcp_path)?;
+    }
     if !own {
         dosya::backup(kokpit_dir, &c.id, &env_path)?;
         for (k, v) in env_values(r) {

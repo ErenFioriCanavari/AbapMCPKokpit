@@ -23,6 +23,7 @@ mod kural;
 mod kurulum;
 mod md;
 mod musteri;
+mod onarim;
 mod paylas;
 mod gui;
 mod sapgui;
@@ -101,6 +102,13 @@ fn ortam(p: State<'_, Paths>) -> Ortam {
 fn musteriler(p: State<'_, Paths>) -> Vec<musteri::Customer> {
     musteri::expire_writes(&p.mcp, &p.kokpit);
     musteri::scan(&p.mcp)
+}
+
+/// Müşteri sayfasındaki "Düzelt" düğmesi.
+#[tauri::command]
+async fn musteri_onar(p: State<'_, Paths>, id: String, tur: String, sistem: String) -> Result<String, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || onarim::run(&mcp, &kokpit, &id, &tur, &sistem)).await
 }
 
 #[tauri::command]
@@ -986,6 +994,7 @@ fn main() {
             bildir,
             yazma_suresi,
             musteriler,
+            musteri_onar,
             durum,
             calistir,
             son_calisma,

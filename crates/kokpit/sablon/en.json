@@ -1,5 +1,12 @@
 {
  "arayuz": {
+  "Düzelt": "Fix",
+  "Yeni sürümü kullan": "Use the new version",
+  "Düzenle": "Edit",
+  "Yedekten geri yükle": "Restore from backup",
+  "vsp'yi güncelle": "Update vsp",
+  "Dosyadaki yorumlar silinir. Eski hâli yedeklenir; <b>Yedekler</b> sekmesinden geri alınabilir.": "The comments in the file are removed. The old version is backed up; you can restore it on the <b>Backups</b> tab.",
+  "Elle değiştirdiğiniz ortak kural dosyalarının yerine Kokpit'in yeni sürümleri konur. Bu, bütün müşterileri etkiler. Sizin dosyalarınız <code>_kokpit\\yedek\\_ortak</code> klasöründe saklanır.": "The shared rule files you edited are replaced with Kokpit's new versions. This affects all customers. Your files are kept in <code>_kokpit\\yedek\\_ortak</code>.",
   "Ayar hataları": "Configuration errors",
   "Hataları göster": "Show the errors",
   "Ekran rengi müşteriye göre değişsin": "Change the screen colour by customer",
@@ -887,6 +894,15 @@
   "Node.js güncel uzun süreli sürüme getirilir. Bilgisayarda eski bir sürüm varsa ona bağlı başka projeleriniz etkilenebilir.": "Node.js is brought to the current long-term support version. If this computer has an older version, other projects that depend on it may be affected."
  },
  "mesaj": {
+  "Sistemin ABAP sürümü bilinmiyor; sistem kartındaki \"Şimdi oku\" ile okuyun.": "The system's ABAP release is not known; read it with \"Read now\" on the system card.",
+  "AGENTS.md'de ABAP release satırı yok.": "AGENTS.md has no ABAP release line.",
+  "Ortak kurallar, ajanlar ve skill'ler bağlandı.": "The shared rules, agents and skills are linked.",
+  "{0} ortak dosya yeni sürümüne geçti. Eski hâlleri _kokpit\\yedek\\_ortak klasöründe.": "Shared files updated to the new version: {0}. The old versions are in _kokpit\\yedek\\_ortak.",
+  "AGENTS.md düzeltildi.": "AGENTS.md was fixed.",
+  "Workspace dosyası oluşturuldu.": "The workspace file was created.",
+  ".mcp.json temizlendi.": ".mcp.json was cleaned up.",
+  "Bağlantı salt okunur yapıldı.": "The connection is now read-only.",
+  "Bu hata buradan düzeltilemez.": "This problem cannot be fixed here.",
   "Public Cloud'da tüm paketler seçilemez; paketleri tek tek yazın.": "All packages cannot be selected on Public Cloud; enter the packages one by one.",
   "tümü (paket kısıtı yok)": "all (no package limit)",
   "tüm paketler": "all packages",

@@ -6,7 +6,7 @@
 //! İki sürümü vardır: sap-adt müşterileri `.ai-rules`, vsp müşterileri `.ai-rules-vsp` kullanır. vsp sunucularının
 //! adı müşteriden müşteriye değiştiği için ajanları bağlantıyla değil, kopyalanarak kurulur.
 
-use crate::musteri::{Customer, System};
+use crate::musteri::{Customer, Problem, System};
 use crate::{adt, bilgi, detay, dosya, guncelle, md, tasi, uygulama};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -180,6 +180,36 @@ fn put_files(root: &Path, manifest: &Path, files: Vec<(String, String)>) -> Resu
     Ok(())
 }
 
+/// Klasör yok, açılamıyor veya boş.
+fn empty(p: &Path) -> bool {
+    fs::read_dir(p).map_or(true, |mut d| d.next().is_none())
+}
+
+/// Kiti yeniden kurar. `kural::sync`'in aksine, kurulamayan parçanın nedenini döndürür.
+pub fn repair(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+    install(root, kokpit)?;
+    let warn = customer(root, kokpit, c)?;
+    if warn.is_empty() { Ok(()) } else { Err(warn.join(" ")) }
+}
+
+/// Elle değiştirilmiş ortak dosyaların yerine yeni sürümlerini koyar; eskiler `yedek\_ortak` altına alınır.
+pub fn accept_new(root: &Path, kokpit: &Path) -> Result<usize, String> {
+    let mut n = 0;
+    for rel in load(kokpit).bekleyen {
+        let (p, side) = (root.join(&rel), root.join(format!("{rel}.yeni")));
+        if !side.is_file() {
+            continue;
+        }
+        if p.is_file() {
+            dosya::backup(kokpit, "_ortak", &p)?;
+        }
+        fs::rename(&side, &p).map_err(|e| err(&p, e))?;
+        n += 1;
+    }
+    install(root, kokpit)?;
+    Ok(n)
+}
+
 /// Klasör bağlantısını kurar. Dolu klasöre ve başka yeri gösteren bağlantıya dokunulmaz.
 fn link(link: &Path, to: &Path) -> Result<(), String> {
     if let Ok(m) = fs::symlink_metadata(link) {
@@ -189,7 +219,10 @@ fn link(link: &Path, to: &Path) -> Result<(), String> {
             }
         } else if let Ok(now) = fs::canonicalize(link) {
             let same = fs::canonicalize(to).is_ok_and(|t| t == now);
-            return if same { Ok(()) } else { Err(format!("{} başka bir klasöre bağlı ({}); değiştirilmedi.", link.display(), now.display().to_string().trim_start_matches(r"\\?\"))) };
+            // Boş bir klasörü gösteren bağlantı işe yaramaz; yenisiyle değiştirilir.
+            if same || !empty(link) {
+                return if same { Ok(()) } else { Err(format!("{} başka bir klasöre bağlı ({}); değiştirilmedi.", link.display(), now.display().to_string().trim_start_matches(r"\\?\"))) };
+            }
         }
     }
     link.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| tasi::junction(link, to))
@@ -208,11 +241,12 @@ pub fn unlink(dir: &Path) -> Result<(), String> {
 }
 
 /// Müşteri kartındaki uyarılar.
-pub fn problems(root: &Path, c: &Customer, out: &mut Vec<String>) {
+pub fn problems(root: &Path, c: &Customer, out: &mut Vec<Problem>) {
     let dir = &root.join(&c.id);
     if is_vsp(c) {
         if let Err(e) = vsp_blocked(root, &root.join("_kokpit"), c).and_then(|_| focused_mcp(dir, c).map(drop)) {
-            out.push(format!("Ajan kiti kurulmadı: {e}"));
+            let old = e.contains("ajan kiti kurulur");
+            out.push(Problem { duzelt: old.then_some("vsp"), ..format!("Ajan kiti kurulmadı: {e}").into() });
         }
         return;
     }
@@ -223,14 +257,14 @@ pub fn problems(root: &Path, c: &Customer, out: &mut Vec<String>) {
         out.push(FOREIGN_TEXT.into());
         return;
     }
-    for (l, to) in LINKS {
-        if manifest(&root.join("_kokpit")).is_file() && root.join(to).is_dir() && fs::read_dir(dir.join(l)).map_or(true, |mut d| d.next().is_none()) {
-            out.push(format!("{l} ortak klasöre bağlı değil; yapay zekâ oradaki kuralları okuyamaz."));
-        }
+    let installed = manifest(&root.join("_kokpit")).is_file();
+    let broken: Vec<&str> = LINKS.iter().filter(|(l, to)| installed && root.join(to).is_dir() && empty(&dir.join(l))).map(|x| x.0).collect();
+    if !broken.is_empty() {
+        out.push(Problem::fix(format!("{} ortak klasöre bağlı değil; yapay zekâ oradaki kuralları okuyamaz.", broken.join(", ")), "kurallar"));
     }
     let n = load(&root.join("_kokpit")).bekleyen.iter().filter(|r| root.join(format!("{r}.yeni")).is_file()).count();
     if n > 0 {
-        out.push(format!("Ortak kuralların {n} dosyası elle değiştirilmiş; yeni sürümleri yanlarında .yeni uzantısıyla duruyor. Birleştirip .yeni dosyasını silin."));
+        out.push(Problem::fix(format!("Ortak kuralların {n} dosyası elle değiştirilmiş; yeni sürümleri yanlarında .yeni uzantısıyla duruyor. Birleştirip .yeni dosyasını silin."), "ortak"));
     }
 }
 

@@ -85,7 +85,7 @@ let LOC = 'tr-TR';
 let { T, TR } = dilKur(null);
 
 /** Rust'ın kullanıcıya gösterilmek üzere yazdığı alanlar; veri alanlarına (ad, yol, açıklama) dokunulmaz. */
-const MESSAGE_FIELDS = new Set(['hata', 'mesaj', 'uyari', 'uyarilar', 'problems', 'engel']);
+const MESSAGE_FIELDS = new Set(['hata', 'mesaj', 'uyari', 'uyarilar', 'engel']);
 function messages(v) {
   if (LANG === 'tr' || !v || typeof v !== 'object') return v;
   for (const k of Object.keys(v)) {

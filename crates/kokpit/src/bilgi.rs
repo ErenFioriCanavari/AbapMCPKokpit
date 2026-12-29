@@ -3,8 +3,8 @@
 //! Yalnızca okuma yapılır. Kayıt adres ve client ile eşleşir: bağlantının adı değişse de geçerli kalır,
 //! adresi veya client'ı değişirse yeniden okunması gerekir.
 
-use crate::musteri::{self, System};
-use crate::{dosya, uygulama};
+use crate::musteri::{self, Problem, System};
+use crate::{adt, dosya, uygulama};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -85,7 +85,7 @@ pub fn key(url: &str, client: &str) -> String {
 }
 
 /// Sistemlere kayıtlı bilgileri ekler; çelişkileri `problems` listesine yazar.
-pub fn attach(dir: &Path, systems: &mut [System], problems: &mut Vec<String>) {
+pub fn attach(dir: &Path, systems: &mut [System], problems: &mut Vec<Problem>) {
     let store = load(dir);
     for s in systems.iter_mut() {
         let k = key(&s.url, &s.client);
@@ -93,10 +93,12 @@ pub fn attach(dir: &Path, systems: &mut [System], problems: &mut Vec<String>) {
         s.bilgi = store.sistemler.iter().find(|i| key(&i.url, &i.client) == k).cloned();
         let Some(i) = &s.bilgi else { continue };
         if i.rol == "P" && !s.live {
-            problems.push(format!("{}: SAP'de canlı (üretim) client olarak tanımlı ama adında Canlı veya Prod yok; bağlanırken onay sorulmuyor. Düzenle ile adını değiştirin.", s.name));
+            let p = Problem::from(format!("{}: SAP'de canlı (üretim) client olarak tanımlı ama adında Canlı veya Prod yok; bağlanırken onay sorulmuyor. Düzenle ile adını değiştirin.", s.name));
+            // sap-adt bağlantısının adı Kokpit'ten değişmez.
+            problems.push(if s.launcher == adt::LAUNCHER { p } else { Problem { duzelt: Some("duzenle"), ..p }.on(&s.name) });
         }
         if !s.sid.is_empty() && !i.sid.is_empty() && s.sid != i.sid {
-            problems.push(format!("{}: beklenen sistem {}, bağlanılan sistem {}. Adresi veya SID'yi düzeltin.", s.name, s.sid, i.sid));
+            problems.push(Problem::fix(format!("{}: beklenen sistem {}, bağlanılan sistem {}. Adresi veya SID'yi düzeltin.", s.name, s.sid, i.sid), "duzenle").on(&s.name));
         }
     }
     let agents = dosya::read_text(&dir.join("AGENTS.md")).unwrap_or_default();
@@ -107,10 +109,33 @@ pub fn attach(dir: &Path, systems: &mut [System], problems: &mut Vec<String>) {
         let Some(i) = &s.bilgi else { continue };
         for (ad, want, got) in [("ABAP release", cell(&own, "ABAP release (SAP_BASIS)"), &i.release), ("SID", cell(&own, "SID"), &i.sid)] {
             if !want.is_empty() && !got.is_empty() && !want.eq_ignore_ascii_case(got) {
-                problems.push(format!("AGENTS.md'de {ad} {want} yazıyor, {} sisteminde {got}. AGENTS.md düzeltilmeli.", s.name));
+                let p = Problem::from(format!("AGENTS.md'de {ad} {want} yazıyor, {} sisteminde {got}. AGENTS.md düzeltilmeli.", s.name));
+                // SID farkı yanlış sisteme bağlanıldığını da gösterebilir; kendiliğinden değiştirilmez.
+                problems.push(if ad == "SID" { p } else { Problem { duzelt: Some("agents"), ..p } });
             }
         }
     }
+}
+
+/// AGENTS.md'deki ABAP sürümünü, bağlı sistemden okunanla değiştirir.
+pub fn fix_release(mcp: &Path, kokpit: &Path, c: &musteri::Customer) -> Result<(), String> {
+    let path = mcp.join(&c.id).join("AGENTS.md");
+    let t = dosya::read_text(&path).ok_or("AGENTS.md okunamadı.")?;
+    let own = without_block(&t);
+    let (url, client) = (cell(&own, "ADT URL"), cell(&own, "Client / dil"));
+    let client = client.get(..3).unwrap_or("");
+    let release = c.systems.iter().filter(|s| address(&s.url) == address(&url) && s.client == client)
+        .filter_map(|s| s.bilgi.as_ref()).map(|i| i.release.clone()).find(|r| !r.is_empty())
+        .ok_or("Sistemin ABAP sürümü bilinmiyor; sistem kartındaki \"Şimdi oku\" ile okuyun.")?;
+    // Kokpit'in kendi bölümü değil, müşterinin tablosu değişir.
+    let (a, b) = find_block(&t).unwrap_or((t.len(), t.len()));
+    let set = |x: &str| adt::set_cell(x, "ABAP release (SAP_BASIS)", &release);
+    let new = match set(&t[..a]) {
+        Some(x) => format!("{x}{}", &t[a..]),
+        None => format!("{}{}", &t[..b], set(&t[b..]).ok_or("AGENTS.md'de ABAP release satırı yok.")?),
+    };
+    dosya::backup(kokpit, &c.id, &path)?;
+    dosya::write_safe(&path, &new).map_err(|e| format!("AGENTS.md yazılamadı: {e}"))
 }
 
 /// `| etiket | değer |` satırındaki değer; doldurulmamışsa (`<...>`) boş.

@@ -420,7 +420,7 @@ function todos() {
     add(T('geliştirici adı boş'), T('Ayarlar'), T("Geliştirici adı boş; Claude request'e yazamaz"), T`<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
   }
   for (const c of state.customers) {
-    for (const p of c.problems) add('ayar', esc(c.id), esc(TR(p)), T`<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
+    c.problems.forEach((p, i) => add('ayar', esc(c.id), esc(TR(p.mesaj)), fixButton(c, i) || T`<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`));
     for (const s of c.systems.filter(pwMissing)) {
       const pw = s.credTarget && !s.credSaved;
       add('şifre', `${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? T('Şifre .env dosyasında açık metin olarak duruyor') : T('Şifre girilmemiş; bağlantı açılmaz'),
@@ -430,17 +430,48 @@ function todos() {
   return list;
 }
 
+/** Hatanın düğmesinde yazan. İlk grubu Rust düzeltir (onarim.rs), ikincisi ilgili pencereyi açar. */
+const FIXES = {
+  kurallar: T('Düzelt'), agents: T('Düzelt'), workspace: T('Düzelt'), yorum: T('Düzelt'), ortak: T('Yeni sürümü kullan'), salt: T('Salt okunur yap'),
+  duzenle: T('Düzenle'), sifre: T('Şifreyi değiştir'), sertifika: T('Sertifika'), ekle: T('Sistem ekle'), yedek: T('Yedekten geri yükle'), vsp: T('vsp\'yi güncelle'),
+};
+const fixButton = (c, i) => (FIXES[c.problems[i].duzelt] ? `<button class="btn small" data-cust="${esc(c.id)}" data-fix="${i}">${FIXES[c.problems[i].duzelt]}</button>` : '');
+
+async function fixProblem(c, p, button) {
+  const s = c.systems.find((x) => x.name === p.sistem);
+  switch (p.duzelt) {
+    case 'duzenle': return editSystemDialog(c, s);
+    case 'sifre': return passwordDialog(c, s);
+    case 'sertifika': return certDialog(c, s);
+    case 'ekle': return addSystemDialog(c);
+    case 'yedek': return go(c.id, 'yedekler');
+    case 'vsp': await updateVsp(button); return loadCustomers();
+  }
+  const ask = {
+    yorum: T('Dosyadaki yorumlar silinir. Eski hâli yedeklenir; <b>Yedekler</b> sekmesinden geri alınabilir.'),
+    ortak: T('Elle değiştirdiğiniz ortak kural dosyalarının yerine Kokpit\'in yeni sürümleri konur. Bu, bütün müşterileri etkiler. Sizin dosyalarınız <code>_kokpit\\yedek\\_ortak</code> klasöründe saklanır.'),
+  }[p.duzelt];
+  if (ask && !await confirmDialog({ title: FIXES[p.duzelt] + '?', text: ask, ok: FIXES[p.duzelt] })) return;
+  button.disabled = true;
+  try { toast(`${c.id}: ${TR(await call('musteri_onar', { id: c.id, tur: p.duzelt, sistem: p.sistem }))}`); } catch {}
+  await loadCustomers();
+}
+
 /** Ayar hatalarının tam metinleri; `id` boşsa bütün müşterilerinki. */
 function problemsDialog(id = '') {
   const cs = state.customers.filter((c) => c.problems.length && (!id || c.id === id));
   openDialog(T`
     <div class="dialog-body scroll"><h2>Ayar hataları</h2>
       ${cs.map((c) => T`<div class="problem"><div class="problem-head"><b>${esc(c.id)}</b><button class="btn small" data-open="${esc(c.id)}">Müşteriyi aç</button></div>
-        <ul>${c.problems.map((p) => `<li>${esc(TR(p))}</li>`).join('')}</ul></div>`).join('')}</div>
+        <ul>${c.problems.map((p, i) => `<li><span>${esc(TR(p.mesaj))}</span>${fixButton(c, i)}</li>`).join('')}</ul></div>`).join('')}</div>
     <div class="dialog-foot"><button class="btn accent" data-yes>Kapat</button></div>`,
   (d, close) => {
     d.classList.add('wide');
     d.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => { close(); go(b.dataset.open); }; });
+    d.querySelectorAll('[data-fix]').forEach((b) => {
+      const c = cs.find((x) => x.id === b.dataset.cust);
+      b.onclick = () => { close(); fixProblem(c, c.problems[b.dataset.fix], b); };
+    });
     d.querySelector('[data-yes]').onclick = close;
     d.querySelector('[data-yes]').focus();
   });
@@ -1754,7 +1785,7 @@ function renderDetail(c) {
     body = backupList(c);
   } else {
     body = c.cloud ? '' : T`<div class="tab-bar"><span>${c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-sys-add>Bu müşteriye sistem ekle</button></div>`;
-    body += c.problems.map((p) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(p))}</div></div>`).join('');
+    body += c.problems.map((p, i) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div class="grow">${esc(TR(p.mesaj))}</div>${fixButton(c, i)}</div>`).join('');
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
     if (!c.systems.length && !c.cloud && !c.eklenti.length) body += T('<div class="empty">Bu klasörde bağlantı tanımı yok.</div>');
@@ -3068,6 +3099,7 @@ $('#main').addEventListener('click', async (e) => {
     sessionStorage.setItem('sayfa', state.view);
     return location.reload();
   }
+  if (t.dataset.fix && c) return fixProblem(c, c.problems[t.dataset.fix], t);
   if ('problems' in t.dataset) return problemsDialog(t.dataset.problems);
   if ('sysAdd' in t.dataset && c) return addSystemDialog(c);
   if (t.dataset.group) {
