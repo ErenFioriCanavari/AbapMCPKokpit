@@ -1,5 +1,14 @@
 {
  "arayuz": {
+  "Oluşturuldu": "Created",
+  "Güncellendi": "Updated",
+  "Kurulamadı": "Not set up",
+  "{0}: kurulum {1}": "{0}: setup {1}",
+  "uyarılarla bitti": "finished with warnings",
+  "tamam": "complete",
+  "Yeniden kur": "Set up again",
+  "Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.": "The change applies to <b>newly opened</b> Claude sessions.",
+  "Müşteri klasörünün kurulumunu baştan yapar: kural bağlantılarını, ajanları ve ayar dosyalarını tamamlar. Elle yazdıklarınız silinmez.": "Sets up the customer folder again: completes the rule links, agents and settings files. What you wrote yourself is not deleted.",
   "Düzelt": "Fix",
   "Yeni sürümü kullan": "Use the new version",
   "Düzenle": "Edit",
@@ -894,6 +903,9 @@
   "Node.js güncel uzun süreli sürüme getirilir. Bilgisayarda eski bir sürüm varsa ona bağlı başka projeleriniz etkilenebilir.": "Node.js is brought to the current long-term support version. If this computer has an older version, other projects that depend on it may be affected."
  },
  "mesaj": {
+  "Bağlantılar kurulu, ama Windows bu açılışta Kokpit'in onları okumasını engelliyor. Kokpit'i kapatıp Başlat menüsünden yeniden açın.": "The links are in place, but Windows is not letting Kokpit read them in this session. Close Kokpit and open it again from the Start menu.",
+  "Bağlantılar kuruldu, ama ortak kurallar okunamıyor (AgentRules\\common.md yok).": "The links were made, but the shared rules cannot be read (AgentRules\\common.md is missing).",
+  "Sistemin ABAP sürümü bilinmiyor; önce \"Bilgileri oku\" ile okuyun.": "The system's ABAP release is not known; read it with \"Read details\" first.",
   "Sistemin ABAP sürümü bilinmiyor; sistem kartındaki \"Şimdi oku\" ile okuyun.": "The system's ABAP release is not known; read it with \"Read now\" on the system card.",
   "AGENTS.md'de ABAP release satırı yok.": "AGENTS.md has no ABAP release line.",
   "Ortak kurallar, ajanlar ve skill'ler bağlandı.": "The shared rules, agents and skills are linked.",

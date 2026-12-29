@@ -2,6 +2,8 @@
 //! Adres, şifre ve sertifika gibi kullanıcının bilgisi gerekenleri arayüz kendi pencerelerinde açar.
 
 use crate::{bilgi, dosya, kit, kural, musteri, sistem};
+use serde::Serialize;
+use std::fs;
 use std::path::Path;
 
 /// `tur`, `musteri::Problem::duzelt` değeridir. Yapılanı anlatan metni döndürür.
@@ -43,11 +45,70 @@ pub fn run(mcp: &Path, kokpit: &Path, id: &str, tur: &str, system: &str) -> Resu
     left.map_or(Ok(done.into()), |p| Err(p.mesaj))
 }
 
+/// Kurulumun bir parçası. `durum`: "yeni" | "guncel" (değişti) | "tamam" | "eksik".
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Step {
+    pub yol: String,
+    pub durum: &'static str,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Report {
+    pub adimlar: Vec<Step>,
+    pub uyarilar: Vec<String>,
+}
+
+/// Karşılaştırma için: bağlantının hedefi ve okunabilirliği, klasörün varlığı veya dosyanın içeriği.
+fn state(p: &Path) -> Option<String> {
+    let m = fs::symlink_metadata(p).ok()?;
+    if m.file_type().is_symlink() {
+        return Some(format!("{:?} {}", fs::read_link(p).ok(), fs::read_dir(p).is_ok()));
+    }
+    Some(if m.is_dir() { String::new() } else { dosya::read_text(p).unwrap_or_default() })
+}
+
+/// Müşteri klasörünün kurulumunu baştan yapar: eksikler tamamlanır, elle yazılan silinmez.
+/// Dolu klasöre ve başka yeri gösteren bağlantıya dokunulmaz; bunlar uyarı olarak döner.
+pub fn setup(mcp: &Path, kokpit: &Path, id: &str) -> Result<Report, String> {
+    let c = musteri::find(mcp, id)?;
+    let dir = mcp.join(&c.id);
+    let workspace = || musteri::workspace_file(&dir).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    let mut paths: Vec<String> = kit::folders(&c).into_iter().map(String::from).collect();
+    if !paths.is_empty() {
+        paths.extend([".ai-rules\\local", ".ai-state", ".claude\\settings.json"].map(String::from));
+    }
+    paths.extend(["AGENTS.md", "CLAUDE.md", "GEMINI.md"].map(String::from));
+    let had_workspace = workspace().is_some();
+    let before: Vec<_> = paths.iter().map(|p| state(&dir.join(p))).collect();
+
+    let mut warn = vec![];
+    warn.extend(sistem::create_workspace(mcp, kokpit, &c.id).err());
+    warn.extend(kit::repair(mcp, kokpit, &c).err());
+    warn.extend(kural::sync(mcp, kokpit, &c.id).err());
+
+    let mut steps: Vec<Step> = workspace().map(|yol| Step { yol, durum: if had_workspace { "tamam" } else { "yeni" } }).into_iter().collect();
+    for (yol, old) in paths.into_iter().zip(before) {
+        let durum = match (old, state(&dir.join(&yol))) {
+            (_, None) => "eksik",
+            (None, _) => "yeni",
+            (Some(a), Some(b)) if a == b => "tamam",
+            _ => "guncel",
+        };
+        steps.push(Step { yol, durum });
+    }
+    // Kurulumun gideremediği ayar hataları da görünsün.
+    for p in musteri::find(mcp, &c.id)?.problems {
+        if !warn.iter().any(|w| p.mesaj.contains(w.as_str())) {
+            warn.push(p.mesaj);
+        }
+    }
+    Ok(Report { adimlar: steps, uyarilar: warn })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dosya::tests::Gecici;
-    use std::fs;
     use std::path::PathBuf;
 
     fn kur(ad: &str) -> (Gecici, PathBuf, PathBuf) {
@@ -79,6 +140,62 @@ mod tests {
         run(&d.0, &k, "Ornek", "kurallar", "").unwrap();
         assert!(!turler(&d).contains(&"kurallar") && bos.is_dir());
         assert!(a.join(".ai-rules/shared/AgentRules/common.md").is_file() && a.join(".claude/agents/sap-developer.md").is_file() && a.join(".claude/skills/deploy/SKILL.md").is_file());
+    }
+
+    fn durumu(r: &Report, yol: &str) -> &'static str {
+        r.adimlar.iter().find(|s| s.yol == yol).unwrap_or_else(|| panic!("{yol}: {r:?}")).durum
+    }
+
+    #[test]
+    fn kurulum_bastan_yapilir() {
+        let (d, k, a) = kur("onar-kur");
+        let r = setup(&d.0, &k, "Ornek").unwrap();
+        for y in [".ai-rules\\shared", ".claude\\agents", ".claude\\skills", ".ai-state", ".claude\\settings.json", "AGENTS.md", "CLAUDE.md"] {
+            assert_eq!(durumu(&r, y), "yeni", "{y}");
+        }
+        assert!(musteri::workspace_file(&a).is_some());
+        // Kullanıcının yazdığı kalır, silinen parça geri gelir, gerisi değişmez.
+        let t = fs::read_to_string(a.join("AGENTS.md")).unwrap() + "\n## Benim notum\n\nkalsın\n";
+        fs::write(a.join("AGENTS.md"), &t).unwrap();
+        fs::remove_dir(a.join(".claude/skills")).unwrap();
+        let r = setup(&d.0, &k, "Ornek").unwrap();
+        assert_eq!((durumu(&r, ".claude\\skills"), durumu(&r, ".claude\\agents"), durumu(&r, "CLAUDE.md")), ("yeni", "tamam", "tamam"));
+        assert!(fs::read_to_string(a.join("AGENTS.md")).unwrap().contains("kalsın"));
+        assert!(d.0.join(".claude/skills/deploy/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn kurulum_dolu_klasore_dokunmaz() {
+        let (d, k, a) = kur("onar-kur-dolu");
+        fs::create_dir_all(a.join(".claude/agents")).unwrap();
+        fs::write(a.join(".claude/agents/benim.md"), "x").unwrap();
+        let r = setup(&d.0, &k, "Ornek").unwrap();
+        assert!(r.uyarilar.iter().any(|u| u.contains("dolu bir klasör")), "{r:?}");
+        assert_eq!(fs::read_to_string(a.join(".claude/agents/benim.md")).unwrap(), "x");
+        assert_eq!(durumu(&r, ".ai-rules\\shared"), "yeni");
+    }
+
+    /// Kurulum programının kısıtı: bağlantı sağlamken de okunamaz ve nedeni söylenir. Kısıt geri alınamadığı için ayrı süreçte denenir.
+    #[test]
+    fn kisitli_surecte_neden_soylenir() {
+        use windows_sys::Win32::System::Threading::{ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy};
+        const ORTAM: &str = "KOKPIT_KISIT_DENEMESI";
+        if std::env::var_os(ORTAM).is_none() {
+            let ad = "onarim::tests::kisitli_surecte_neden_soylenir";
+            let o = std::process::Command::new(std::env::current_exe().unwrap()).args([ad, "--exact"]).env(ORTAM, "1").output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+            return;
+        }
+        assert!(!crate::guncelle::links_blocked());
+        let v = 1u32;
+        assert_ne!(unsafe { SetProcessMitigationPolicy(ProcessRedirectionTrustPolicy, (&raw const v).cast(), 4) }, 0);
+        assert!(crate::guncelle::links_blocked());
+        let (d, k, a) = kur("onar-kisit");
+        let r = setup(&d.0, &k, "Ornek").unwrap();
+        // Yönetici olarak kurulan bağlantıya Windows güvenir; testler öyle çalışıyorsa engel oluşmaz.
+        if !a.join(".ai-rules/shared/AgentRules/common.md").is_file() {
+            assert!(r.uyarilar.iter().any(|u| u.contains("Başlat menüsünden")), "{r:?}");
+        }
     }
 
     #[test]

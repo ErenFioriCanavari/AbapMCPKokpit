@@ -111,6 +111,13 @@ async fn musteri_onar(p: State<'_, Paths>, id: String, tur: String, sistem: Stri
     arka_planda(move || onarim::run(&mcp, &kokpit, &id, &tur, &sistem)).await
 }
 
+/// Müşteri sayfasındaki "Yeniden kur" düğmesi.
+#[tauri::command]
+async fn musteri_kur(p: State<'_, Paths>, id: String) -> Result<onarim::Report, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || onarim::setup(&mcp, &kokpit, &id)).await
+}
+
 #[tauri::command]
 async fn durum(p: State<'_, Paths>, id: String) -> Result<islem::Status, String> {
     let mcp = p.mcp.clone();
@@ -943,6 +950,9 @@ fn main() {
         }
         std::process::exit(r.is_err().into());
     }
+    if guncelle::restart_unblocked() {
+        return;
+    }
     let tema = ayar::read(&kokpit).tema;
     if !mcp.as_os_str().is_empty() {
         kurulum::adopt(&mcp, &kokpit);
@@ -995,6 +1005,7 @@ fn main() {
             yazma_suresi,
             musteriler,
             musteri_onar,
+            musteri_kur,
             durum,
             calistir,
             son_calisma,

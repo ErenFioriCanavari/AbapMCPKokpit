@@ -477,6 +477,28 @@ function problemsDialog(id = '') {
   });
 }
 
+const SETUP_STATE = { yeni: ['ok', T('Oluşturuldu')], guncel: ['ok', T('Güncellendi')], tamam: ['', T('Tamam')], eksik: ['bad', T('Kurulamadı')] };
+
+/** Müşteri klasörünün kurulumunu baştan yapar ve ne yapıldığını gösterir. */
+async function setupCustomer(c, button) {
+  button.disabled = true;
+  button.textContent = T('Kuruluyor…');
+  const r = await call('musteri_kur', { id: c.id }).catch(() => null);
+  await loadCustomers();
+  if (!r) return;
+  openDialog(T`
+    <div class="dialog-body scroll"><h2>${esc(c.id)}: kurulum ${r.uyarilar.length ? T('uyarılarla bitti') : T('tamam')}</h2>
+      ${r.uyarilar.map((u) => `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div class="grow">${esc(u)}</div></div>`).join('')}
+      <div class="problem"><ul>${r.adimlar.map((s) => `<li><code class="mono">${esc(s.yol)}</code><span class="badge ${SETUP_STATE[s.durum][0]}">${SETUP_STATE[s.durum][1]}</span></li>`).join('')}</ul></div>
+      <p>Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</p></div>
+    <div class="dialog-foot"><button class="btn accent" data-yes>Kapat</button></div>`,
+  (d, close) => {
+    d.classList.add('wide');
+    d.querySelector('[data-yes]').onclick = close;
+    d.querySelector('[data-yes]').focus();
+  });
+}
+
 /** Eksikler tek satırda; istenirse altında açılır. */
 function todoBar() {
   const list = todos();
@@ -1784,7 +1806,7 @@ function renderDetail(c) {
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
-    body = c.cloud ? '' : T`<div class="tab-bar"><span>${c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-sys-add>Bu müşteriye sistem ekle</button></div>`;
+    body = `<div class="tab-bar"><span>${!c.cloud && c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-setup title="${T('Müşteri klasörünün kurulumunu baştan yapar: kural bağlantılarını, ajanları ve ayar dosyalarını tamamlar. Elle yazdıklarınız silinmez.')}">${T('Yeniden kur')}</button>${c.cloud ? '' : T('<button class="btn" data-sys-add>Bu müşteriye sistem ekle</button>')}</div>`;
     body += c.problems.map((p, i) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div class="grow">${esc(TR(p.mesaj))}</div>${fixButton(c, i)}</div>`).join('');
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
@@ -3099,6 +3121,7 @@ $('#main').addEventListener('click', async (e) => {
     sessionStorage.setItem('sayfa', state.view);
     return location.reload();
   }
+  if ('setup' in t.dataset && c) return setupCustomer(c, t);
   if (t.dataset.fix && c) return fixProblem(c, c.problems[t.dataset.fix], t);
   if ('problems' in t.dataset) return problemsDialog(t.dataset.problems);
   if ('sysAdd' in t.dataset && c) return addSystemDialog(c);

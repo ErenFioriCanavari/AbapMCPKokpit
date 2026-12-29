@@ -542,7 +542,8 @@ table.usage {
 .rule.off .row-label, .rule.off .row-desc { opacity: .6; }
 
 /* ---------- Fiori uygulamaları ---------- */
-.tab-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; color: var(--text-2); }
+.tab-bar { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 12px; color: var(--text-2); }
+.tab-bar > :first-child { margin-right: auto; }
 .app-find { display: flex; gap: 8px; }
 .app-find .grow { flex: 1; }
 .app-find select { min-width: 150px; }

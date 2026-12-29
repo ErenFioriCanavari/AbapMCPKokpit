@@ -185,8 +185,33 @@ fn empty(p: &Path) -> bool {
     fs::read_dir(p).map_or(true, |mut d| d.next().is_none())
 }
 
+/// Bağlantı kurulu ama içi okunamıyor.
+fn unreadable() -> &'static str {
+    if guncelle::links_blocked() {
+        "Bağlantılar kurulu, ama Windows bu açılışta Kokpit'in onları okumasını engelliyor. Kokpit'i kapatıp Başlat menüsünden yeniden açın."
+    } else {
+        "Bağlantılar kuruldu, ama ortak kurallar okunamıyor (AgentRules\\common.md yok)."
+    }
+}
+
+/// Kitin müşteri klasöründeki klasörleri.
+pub fn folders(c: &Customer) -> Vec<&'static str> {
+    let links: &[(&'static str, &str)] = if is_vsp(c) { &VSP_LINKS } else if c.systems.is_empty() { &[] } else { &LINKS };
+    let mut l: Vec<_> = links.iter().map(|x| x.0).collect();
+    if is_vsp(c) {
+        l.push(AGENTS);
+    }
+    l
+}
+
 /// Kiti yeniden kurar. `kural::sync`'in aksine, kurulamayan parçanın nedenini döndürür.
 pub fn repair(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+    if is_vsp(c) {
+        return vsp_customer(root, kokpit, c);
+    }
+    if c.systems.is_empty() {
+        return Ok(()); // Public Cloud ve VS Code eklentisi: kit yok
+    }
     install(root, kokpit)?;
     let warn = customer(root, kokpit, c)?;
     if warn.is_empty() { Ok(()) } else { Err(warn.join(" ")) }
@@ -426,7 +451,7 @@ pub fn customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<Vec<String>,
     }
     let warn: Vec<String> = LINKS.iter().filter_map(|(l, to)| link(&dir.join(l), &root.join(to)).err()).collect();
     if !dir.join(".ai-rules\\shared\\AgentRules\\common.md").is_file() {
-        return Err(warn.join(" "));
+        return Err(if warn.is_empty() { unreadable().into() } else { warn.join(" ") });
     }
     base_folders(&dir)?;
     let apps = uygulama::list(&dir);

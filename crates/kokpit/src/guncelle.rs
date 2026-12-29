@@ -467,6 +467,28 @@ pub fn start_after_exit(exe: &Path) -> Result<(), String> {
         .map_err(|e| format!("Kokpit yeniden başlatılamadı; elle açın: {e}"))
 }
 
+/// Windows bu sürece klasör bağlantılarını kapatmış mı. Kurulum programı bu kısıtla çalışır ve başlattığı her sürece geçirir;
+/// öyle açılan Kokpit, ondan açılan Claude ve VS Code da ortak kuralları okuyamaz ("güvenilmeyen bağlama noktası").
+pub fn links_blocked() -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy};
+    let mut v = 0u32;
+    unsafe { GetProcessMitigationPolicy(GetCurrentProcess(), ProcessRedirectionTrustPolicy, (&raw mut v).cast(), 4) != 0 && v & 1 != 0 }
+}
+
+/// Kısıtlı açılmışsa Kokpit'i Gezgin'e açtırır; onun başlattığı süreç kısıtı almaz. `true`: bu süreç kapanmalı.
+pub fn restart_unblocked() -> bool {
+    if !links_blocked() {
+        return false;
+    }
+    // Gezgin'den açılan da kısıtlıysa sonsuz döngüye girilmez.
+    let mark = std::env::temp_dir().join("sap-kokpit-yeniden.txt");
+    let recent = fs::metadata(&mark).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 60));
+    if recent || fs::write(&mark, "").is_err() {
+        return false;
+    }
+    std::env::current_exe().and_then(|exe| Command::new("explorer.exe").arg(exe).spawn()).is_ok()
+}
+
 pub fn wait_for_previous(args: &[String]) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
