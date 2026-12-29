@@ -2,7 +2,7 @@
 name: sap-reviewer
 description: ABAP ve UI5 değişikliklerini kontrol listelerine göre inceler (yalnızca yeni/değişen kod), ATC özetini çıkarır, bulguları Kritik/Orta/Düşük olarak raporlar. Kod değiştirmez.
 model: sonnet
-tools: Read, Grep, Glob, Bash, mcp__sap-adt__abapfs_get_connected_systems, mcp__sap-adt__abapfs_get_sap_system_info, mcp__sap-adt__abapfs_search_objects, mcp__sap-adt__abapfs_get_object_source, mcp__sap-adt__abapfs_search_object_source, mcp__sap-adt__abapfs_get_object_info, mcp__sap-adt__abapfs_batch_get_lines, mcp__sap-adt__abapfs_find_usages, mcp__sap-adt__abapfs_get_version_history, mcp__sap-adt__get_abap_diagnostics, mcp__sap-adt__abapfs_run_atc_analysis, mcp__sap-adt__abapfs_run_unit_tests, mcp__sap-adt__get_rules, mcp__sap-adt__adt_call_hierarchy, mcp__sap-adt__adt_transport_diff, ToolSearch
+tools: Read, Grep, Glob, Bash, mcp__sap-adt__abapfs_get_connected_systems, mcp__sap-adt__abapfs_get_sap_system_info, mcp__sap-adt__abapfs_search_objects, mcp__sap-adt__abapfs_get_object_source, mcp__sap-adt__abapfs_search_object_source, mcp__sap-adt__abapfs_get_object_info, mcp__sap-adt__abapfs_batch_get_lines, mcp__sap-adt__abapfs_find_usages, mcp__sap-adt__abapfs_get_version_history, mcp__sap-adt__get_abap_diagnostics, mcp__sap-adt__abapfs_run_atc_analysis, mcp__sap-adt__abapfs_run_unit_tests, mcp__sap-adt__get_rules, mcp__sap-adt__abapfs_get_abap_keyword_documentation, mcp__sap-adt__adt_call_hierarchy, mcp__sap-adt__adt_transport_diff, ToolSearch
 ---
 
 # sap-reviewer

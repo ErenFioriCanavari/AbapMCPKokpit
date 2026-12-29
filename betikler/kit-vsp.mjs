@@ -19,7 +19,7 @@ export const TOOLS = {
   adt_debug_set_breakpoint: 'SetBreakpoint', adt_debug_delete_breakpoint: 'DeleteBreakpoint', adt_debug_listen: 'DebuggerListen',
   adt_debug_stack: 'DebuggerGetStack', adt_debug_variables: 'DebuggerGetVariables', adt_debug_step: 'DebuggerStep',
   adt_debug_stop: 'DebuggerDetach', adt_debug_set_watchpoint: null, adt_debug_delete_watchpoint: null, adt_debug_goto_stack: null,
-  adt_value_help: null, adt_auth_check: null, get_rules: null, set_work_plan: null, archive_objects: null,
+  adt_value_help: null, adt_auth_check: null, get_rules: null, abapfs_get_abap_keyword_documentation: null, set_work_plan: null, archive_objects: null,
 };
 // Araç listesine karşılığına ek olarak girenler.
 const ALSO = { abapfs_manage_transports: ['ListTransports'], abapfs_analyze_dumps: ['GetDump'], abapfs_manage_text_elements: ['GetTextElements'] };
