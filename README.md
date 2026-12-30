@@ -118,7 +118,7 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 - **sap-adt'ye geç:** Müşteriyi vsp'den geçiren buton. Bir şey sorulmaz: adres, client, kullanıcı, paketler ve şifre bugünkü bağlantılardan, SID SAP'den okunan bilgiden gelir; sunucunun sertifikası alınıp `.sap-adt` klasöründe saklanır ve sonraki bağlantılarda yalnızca o kabul edilir. Sertifika yenilenirse sistem kartındaki **Sertifika > Değiştir > Sunucudan al** kullanılır. Geçiş için VPN'in açık olması ve [Node.js](https://nodejs.org/) 22.19 veya üstü gerekir. Geri dönmek için Yedekler sayfasından eski `.mcp.json` geri yüklenir.
 
 ## Ayarlar
-![Genel sekmesi: tema, dil, geliştirici adı ve proje klasörü](docs/goruntuler/genel.png)
+![Genel sekmesi: tema, dil, ekran renkleri, geliştirici adı ve güncelleme](docs/goruntuler/genel.png)
 
 - **Tema:** Windows ile aynı, açık veya koyu.
 - **Ekran rengi müşteriye göre değişsin:** Kapatılırsa Kokpit her müşteride aynı mavi görünür.
