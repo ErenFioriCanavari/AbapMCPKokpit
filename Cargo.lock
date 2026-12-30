@@ -2500,6 +2500,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfc"
+version = "1.20.0"
+dependencies = [
+ "quick-xml",
+ "serde_json",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
