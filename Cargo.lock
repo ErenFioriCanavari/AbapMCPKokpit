@@ -1704,6 +1704,7 @@ version = "1.20.0"
 dependencies = [
  "kasa",
  "quick-xml",
+ "rfc",
  "serde",
  "serde_json",
  "tauri",

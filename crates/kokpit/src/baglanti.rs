@@ -1,4 +1,4 @@
-//! Bağlantıyı deneme: kasadaki kullanıcı ve şifreyle ADT'ye tek bir okuma isteği.
+//! Bağlantıyı deneme: kasadaki kullanıcı ve şifreyle ADT'ye (ADT'siz sistemde SOAP-RFC'ye) tek bir okuma isteği.
 //!
 //! Hatalı denemeler SAP hesabını kilitleyebildiği için istek bir kez gönderilir, kendiliğinden yinelenmez.
 
@@ -39,7 +39,20 @@ fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// ADT'siz sistemde deneme: tek bir SOAP-RFC çağrısı.
+fn test_rfc(s: &System) -> Result<Outcome, String> {
+    use rfc::Caller;
+    Ok(match crate::uygulama::rfc_client(s)?.call("RFC_SYSTEM_INFO", &[]) {
+        Ok(_) => Outcome { ok: true, giris_hatasi: false, mesaj: "Giriş başarılı, SAP-RFC yanıt veriyor.".into() },
+        Err(e) if e.code == rfc::AUTH => explain("401", ""),
+        Err(e) => Outcome { ok: false, giris_hatasi: false, mesaj: e.message },
+    })
+}
+
 pub fn test(s: &System) -> Result<Outcome, String> {
+    if s.launcher == crate::musteri::RFC {
+        return test_rfc(s);
+    }
     let target = s.cred_target.as_deref().ok_or("Bu sistem Windows kasasını kullanmıyor.")?;
     let cred = kasa::read(target).ok_or("Önce şifreyi girin.")?;
     // --user bayrağı kasadaki kullanıcıdan önceliklidir.
@@ -76,6 +89,10 @@ mod tests {
 
     /// Tek isteğe yanıt veren sahte sunucu; gelen istekleri döner.
     fn serve(status: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        serve_body(status, "")
+    }
+
+    fn serve_body(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         (url, std::thread::spawn(move || {
@@ -87,10 +104,29 @@ mod tests {
                 let mut b = [0; 4096];
                 let n = s.read(&mut b).unwrap();
                 got.push(String::from_utf8_lossy(&b[..n]).to_string());
-                write!(s, "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"SAP\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                write!(s, "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"SAP\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             got
         }))
+    }
+
+    #[test]
+    fn rfc_denemesi() {
+        const OK: &str = "<e:Envelope xmlns:e=\"x\"><e:Body><u:RFC_SYSTEM_INFO.Response xmlns:u=\"y\"><RFCSI_EXPORT><RFCSYSID>ABC</RFCSYSID></RFCSI_EXPORT></u:RFC_SYSTEM_INFO.Response></e:Body></e:Envelope>";
+        let target = kasa::target(&format!("_DeneRfc{}", std::process::id()), "Dev");
+        kasa::write(&target, "KUL", "gizli-p").unwrap();
+        let sistem = |url: &str| System { launcher: crate::musteri::RFC.into(), ..crate::musteri::tests::baglanti(url, "100", &target) };
+        for (status, body, ok, giris, metin) in [("200 OK", OK, true, false, "SAP-RFC"), ("401 Unauthorized", "", false, true, "kilitlenebilir"), ("404 Not Found", "", false, false, "/sap/bc/soap/rfc")] {
+            let (url, h) = serve_body(status, body);
+            let r = test(&sistem(&url)).unwrap();
+            assert_eq!((r.ok, r.giris_hatasi), (ok, giris), "{r:?}");
+            assert!(r.mesaj.contains(metin) && !r.mesaj.contains("gizli-p"), "{r:?}");
+            let got = h.join().unwrap();
+            assert_eq!(got.len(), 1, "yalnızca bir istek gitmeli");
+            assert!(got[0].starts_with("POST /sap/bc/soap/rfc?sap-client=100"), "{}", got[0]);
+        }
+        kasa::delete(&target).unwrap();
+        assert!(test(&sistem("http://127.0.0.1:1")).is_err());
     }
 
     #[test]
