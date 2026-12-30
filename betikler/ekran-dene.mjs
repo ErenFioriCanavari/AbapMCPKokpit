@@ -1,7 +1,7 @@
 // Kokpit'in ekranlarını uydurma veriyle, görünmeyen bir Edge/Chrome penceresinde dener:  node betikler/ekran-dene.mjs [görüntü klasörü] [adım süzgeci]
 // Görüntü almak yavaştır; süzgeç yalnızca adı uyan adımların görüntüsünü aldırır (ör. "durum|kod-farki").
 // Her sayfayı açıp düğmelere basar; JavaScript hatası, taşan sayfa, boş değer veya çevrilmemiş metin varsa hata koduyla biter.
-// Gerçek müşterilere, SAP'ye ve ayarlara dokunmaz. yayinla.ps1 her sürümden önce çalıştırır.
+// Gerçek müşterilere, SAP'ye ve ayarlara dokunmaz. paketle.ps1 her sürümden önce çalıştırır.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';

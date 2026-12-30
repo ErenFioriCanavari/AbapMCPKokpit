@@ -1,0 +1,94 @@
+# Yeni sürüm: Actions > Yayın > Run workflow. Sürüm numarası Cargo.toml'dan, not docs/surum-notlari.md dosyasından gelir.
+# Derleme, imza anahtarını görmez. Anahtar yalnızca "yayin" ortamındadır ve onaydan sonra ikinci işe verilir.
+name: Yayın
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yayin
+jobs:
+  hazirla:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      surum: ${{ steps.surum.outputs.surum }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: surum
+        name: Sürüm yayınlanabilir mi?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $s = [regex]::Match([IO.File]::ReadAllText("$PWD\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($s -notmatch '^\d+\.\d+\.\d+$') { throw "Cargo.toml version: $s" }
+          if (@([IO.File]::ReadAllLines("$PWD\crates\kokpit\imza.pub") | Where-Object { $_.Trim() }).Count -lt 2) { throw 'GitHub signing key is not set up yet: betikler\yayin-anahtari.ps1' }
+          $son = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" -q .tag_name
+          if ($LASTEXITCODE -ne 0) { throw 'Latest release could not be read.' }
+          if ([version]$s -le [version]$son.TrimStart('v')) { throw "Version $s is not newer than $son. Raise it in Cargo.toml." }
+          $j = [IO.File]::ReadAllText("$PWD\betikler\sunucu.json") | ConvertFrom-Json
+          Add-Content $env:GITHUB_OUTPUT "surum=$s`nsunucu=$($j.depo)`ncommit=$($j.commit)" -Encoding ascii
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ steps.surum.outputs.sunucu }}
+          ref: ${{ steps.surum.outputs.commit }}
+          ssh-key: ${{ secrets.SUNUCU_ANAHTARI }}
+          persist-credentials: false
+          path: sunucu
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: sunucu
+      - name: Inno Setup
+        run: |
+          $f = "$env:RUNNER_TEMP\inno.exe"
+          curl.exe -sSfL -o $f https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          if ((Get-FileHash $f).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup hash mismatch' }
+          $p = Start-Process $f '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup: $($p.ExitCode)" }
+      - name: Test, derleme ve paket
+        run: .\betikler\paketle.ps1 -Sunucu "$PWD\sunucu" -Cikti "$env:RUNNER_TEMP\paket"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: paket
+          path: ${{ runner.temp }}/paket
+          if-no-files-found: error
+          retention-days: 7
+  yayinla:
+    needs: hazirla
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: yayin
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: paket
+          path: paket
+      - name: İmzala
+        env:
+          IMZA_ANAHTARI: ${{ secrets.IMZA_ANAHTARI }}
+        run: node betikler/imzala.mjs paket
+      - name: Yayınla
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ needs.hazirla.outputs.surum }}
+        run: |
+          node -p 'JSON.parse(fs.readFileSync("paket/surum.json", "utf8")).notlar' > notlar.md
+          cd paket
+          gh release create "v$SURUM" SAP-Kokpit-Setup.exe Kokpit.exe vsp-baslat.exe sap-adt-mcp.mjs surum.json surum.json.imza \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SURUM" --notes-file ../notlar.md --latest

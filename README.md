@@ -168,10 +168,17 @@ Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (`winget install JRSoft
 
 - Derleme: `powershell -ExecutionPolicy Bypass -File betikler\derle.ps1`
   Kurulum dosyasını `%LOCALAPPDATA%\SAP-Kokpit\kurulum` klasörüne koyar.
-- Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
-  Derler, test eder, imzalar ve GitHub'a yüklenecek 6 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
+- Yeni sürüm, GitHub'dan:
+  1. `Cargo.toml` içindeki sürümü yükseltin, `cargo check` çalıştırın (`Cargo.lock` yenilenir) ve `docs/surum-notlari.md` dosyasına o sürümün bölümünü yazın; PR ile `main` dalına alın.
+  2. **Actions > Yayın > Run workflow**. GitHub test eder ve paketi derler.
+  3. Onaylayanlardan biri (başlatan da olabilir) **Review deployments** ile kabul edince paket imzalanır ve yayınlanır.
+
+  Yazma yetkisi olan herkes başlatabilir; imza anahtarı onaydan önce hiçbir adıma verilmez. sap-adt sunucusu `betikler/sunucu.json` içindeki depo ve commit'ten alınır.
+- Yayın düzeninin bir kerelik kurulumu (depo sahibi): `powershell -ExecutionPolicy Bypass -File betikler\yayin-anahtari.ps1`
+- Elle yayın, yedek yol: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0`
+  Yalnızca ilk imza anahtarının olduğu bilgisayarda çalışır; 6 dosyayı hazırlar, `gh` kuruluysa taslak sürüme yükler. sap-adt sunucusunu yandaki `sap-adt-mcp-tp` klasöründen alır.
 - Testler: `cargo test --release --locked`. Her PR'da GitHub'da da çalışır (`.github/workflows/test.yml`).
-- Ekran denemesi: `node betikler/ekran-dene.mjs` bütün sayfaları uydurma veriyle görünmeyen bir Edge penceresinde açıp düğmelere basar; hata, taşma veya çevrilmemiş metin varsa söyler. `yayinla.ps1` her sürümden önce çalıştırır. Yeni bir Rust komutu eklenince uydurma karşılığı `betikler/ekran-veri.js` dosyasına yazılır.
+- Ekran denemesi: `node betikler/ekran-dene.mjs` bütün sayfaları uydurma veriyle görünmeyen bir Edge penceresinde açıp düğmelere basar; hata, taşma veya çevrilmemiş metin varsa söyler. Her sürümden önce kendiliğinden çalışır. Yeni bir Rust komutu eklenince uydurma karşılığı `betikler/ekran-veri.js` dosyasına yazılır.
 - Dil: Yeni bir metin eklenince İngilizcesi `crates/kokpit/sablon/en.json` dosyasına yazılır; `node betikler/dil-denetle.mjs` eksikleri listeler.
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) veya sap-adt sunucusu sağlar; ikisi de kurulum dosyasının içindedir. ADT'siz sistemlerde bağlantıyı `vsp-baslat.exe` kendisi kurar.
