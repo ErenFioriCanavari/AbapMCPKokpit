@@ -45,6 +45,9 @@ pub fn export(mcp_dir: &Path, id: &str) -> Result<String, String> {
     if c.cloud.is_some() || c.systems.is_empty() {
         return Err("Yalnızca on-premise bağlantısı olan müşteriler dışa aktarılabilir.".into());
     }
+    if musteri::is_rfc(&c) {
+        return Err("ADT'siz (SOAP-RFC) müşteri henüz paylaşılamıyor.".into());
+    }
     if c.systems.iter().any(|s| s.launcher == adt::LAUNCHER) {
         return Err("sap-adt'ye geçmiş müşteri paylaşılamaz: kuralları ve sistem bilgisi karşı tarafta vsp ile çalışmaz.".into());
     }
@@ -97,7 +100,7 @@ pub fn import(mcp_dir: &Path, kokpit_dir: &Path, text: &str, user: &str) -> Resu
         let rol = if kasa::is_live(&s.ad) { "Prod".into() } else { s.rol.clone() };
         let r = NewSystem {
             musteri: v.ad.clone(), ad: s.ad.clone(), rol, url: s.url.clone(), sid: s.sid.clone(), client: s.client.clone(),
-            kullanici: user.into(), sifre: String::new(), paketler: s.paketler.clone(), dil: s.dil.clone(),
+            kullanici: user.into(), sifre: String::new(), paketler: s.paketler.clone(), dil: s.dil.clone(), tur: String::new(),
         };
         let added = sistem::add(mcp_dir, kokpit_dir, &r, |_, _, _| Ok(()))?;
         // Canlı eklenenin adı ancak yine canlı bir adla değişir; onay penceresi ada bakar.
@@ -134,7 +137,7 @@ mod tests {
         let k = |d: &Gecici| d.0.join("_kokpit");
         for (rol, url) in [("Prod", "https://10.0.0.2:44300"), ("Dev", "https://10.0.0.1:44300")] {
             let r = NewSystem { dil: String::new(), musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "ABC".into(), client: "100".into(),
-                kullanici: "GIZLIKUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()] };
+                kullanici: "GIZLIKUL".into(), sifre: String::new(), paketler: vec!["ZPP".into()], tur: String::new() };
             sistem::add(&a.0, &k(&a), &r, |_, _, _| Ok(())).unwrap();
         }
         let e = duzenle::EditSystem { ad: "SAP-Ozel".into(), url: "https://10.0.0.1:44300".into(), client: "100".into(), sid: "ABC".into(), dil: String::new() };

@@ -36,6 +36,9 @@ pub struct NewSystem {
     /// SAP oturum dili (ör. TR); boşsa TR.
     #[serde(default)]
     pub dil: String,
+    /// Boşsa ADT; "rfc" ise ADT'si olmayan sistem (SOAP-RFC, salt okunur, paket gerekmez).
+    #[serde(default)]
+    pub tur: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -225,7 +228,11 @@ fn validate(r: &NewSystem) -> Result<NewSystem, String> {
     if r.rol != "Prod" && kasa::is_live(&r.ad) {
         return Err(format!("\"{}\" canlı bir sistem; türü Canlı olmalı.", r.ad));
     }
-    r.paketler = musteri::normalize_packages(&r.paketler)?;
+    r.paketler = match r.tur.as_str() {
+        musteri::RFC => vec![],
+        "" => musteri::normalize_packages(&r.paketler)?,
+        _ => return Err("Bağlantı türü geçersiz.".into()),
+    };
     Ok(r)
 }
 
@@ -233,12 +240,15 @@ fn validate(r: &NewSystem) -> Result<NewSystem, String> {
 /// değilse .env'den okunur.
 fn server_entry(kokpit_dir: &Path, dir: &Path, target: &str, r: &NewSystem, own: bool) -> Value {
     let p = |p: PathBuf| p.to_string_lossy().to_string();
-    let mut args = vec![target.to_string(), p(dir.join("tools").join("vsp").join("vsp.exe"))];
+    let rfc = r.tur == musteri::RFC;
+    let mut args = vec![target.to_string(), if rfc { musteri::RFC_FLAG.into() } else { p(dir.join("tools").join("vsp").join("vsp.exe")) }];
     let mut add = |l: &[&str]| args.extend(l.iter().map(|s| s.to_string()));
     if own {
         add(&["--url", &r.url, "--client", &r.client, "--insecure", "--read-only"]);
     }
-    add(&["--allowed-packages", &r.paketler.join(",")]);
+    if !rfc {
+        add(&["--allowed-packages", &r.paketler.join(",")]);
+    }
     if !r.sid.is_empty() {
         // Kullanıcı yazılmaz: şifre penceresinden kullanıcı değişince bağlantı reddedilirdi.
         add(&["--expect", &format!("{}.{}", r.sid, r.client)]);
@@ -291,11 +301,15 @@ fn role_text(rol: &str) -> &'static str {
 
 fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) -> String {
     let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
-    let pk = package_text(&r.paketler);
+    let last = if r.tur == musteri::RFC {
+        "- ADT'si olmayan sistem: bağlantı SOAP-RFC ile yalnızca okur, salt okunurdur.\n".to_string()
+    } else {
+        format!("{PACKAGE_LINE}{}.\n", package_text(&r.paketler))
+    };
     format!(
         "# {id}: Proje Kuralları\n\nBu dosya yalnızca bu sisteme özgü bilgileri içerir.\n\n\
          ## Sistem\n- Bağlantı: MCP sunucusu `{server}` ({}), client {}. Bağlantı bilgileri {place}; şifre Windows kasasında (`{target}`), SAP Kokpit'ten değiştirilir. Erişim için VPN gerekebilir.\n\
-         - İzin verilen paketler: {pk}.\n",
+         {last}",
         role_text(&r.rol), r.client
     )
 }
@@ -398,13 +412,13 @@ fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, use
     if dir.exists() {
         return Err(format!("{id} adında bir klasör veya dosya var; başka bir müşteri adı yazın."));
     }
-    let vsp = find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?;
+    let vsp = if r.tur == musteri::RFC { None } else { Some(find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?) };
     // Önce geçici klasörde kur: yarım kalan bir müşteri klasörü oluşmasın.
     let tmp = mcp_dir.join(format!(".{id}.kokpit-gecici"));
     if tmp.exists() {
         fs::remove_dir_all(&tmp).map_err(|e| format!("Önceki yarım kurulum temizlenemedi: {e}"))?;
     }
-    let result = fill_folder(&tmp, &dir, kokpit_dir, id, r, used, &vsp)
+    let result = fill_folder(&tmp, &dir, kokpit_dir, id, r, used, vsp.as_deref())
         .and_then(|s| fs::rename(&tmp, &dir).map(|_| s).map_err(|e| format!("Klasör oluşturulamadı: {e}")));
     if result.is_err() {
         let _ = fs::remove_dir_all(&tmp);
@@ -412,15 +426,20 @@ fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, use
     result
 }
 
-fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String], vsp: &Path) -> Result<String, String> {
-    copy_vsp(vsp, tmp)?;
+fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String], vsp: Option<&Path>) -> Result<String, String> {
+    if let Some(vsp) = vsp {
+        copy_vsp(vsp, tmp)?;
+    }
     fs::create_dir_all(tmp.join(".claude")).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
     // Test ve canlı sistemler .env yerine bayraklarla, kilitli salt okunur tanımlanır.
-    let own = r.rol != "Dev";
+    let rfc = r.tur == musteri::RFC;
+    let own = rfc || r.rol != "Dev";
     let server = format!("SAP-{}", r.rol);
     let target = kasa::target(id, &server);
 
-    write(&tmp.join(".env"), &env_text(r, own))?;
+    if !rfc {
+        write(&tmp.join(".env"), &env_text(r, own))?;
+    }
 
     let mut servers = serde_json::Map::new();
     servers.insert(server.clone(), server_entry(kokpit_dir, dir, &target, r, own));
@@ -430,7 +449,9 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
         &pretty(&json!({ "enabledMcpjsonServers": [server], "enableAllProjectMcpServers": true })),
     )?;
     write(&tmp.join("CLAUDE.md"), &rules_text(id, &server, &target, r, own))?;
-    write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
+    if !rfc {
+        write(&tmp.join("start-claude.ps1"), START_SCRIPT)?;
+    }
 
     write_workspace(tmp, kokpit_dir, id, &r.musteri, used)?;
     Ok(server)
@@ -460,6 +481,14 @@ pub fn create_workspace(mcp_dir: &Path, kokpit_dir: &Path, id: &str) -> Result<(
 fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: &NewSystem) -> Result<String, String> {
     if c.cloud.is_some() {
         return Err(format!("{} bir Public Cloud müşterisi; on-premise sistem için başka bir müşteri adı yazın.", c.id));
+    }
+    let rfc = r.tur == musteri::RFC;
+    if !c.systems.is_empty() && musteri::is_rfc(c) != rfc {
+        return Err(if rfc {
+            format!("{} müşterisinin sistemlerine ADT ile bağlanılıyor; ADT'siz sistem için başka bir müşteri adı yazın.", c.id)
+        } else {
+            format!("{} ADT'siz (SOAP-RFC) bir müşteri; ADT ile bağlanılan sistem için başka bir müşteri adı yazın.", c.id)
+        });
     }
     let same_host = |s: &&musteri::System| normalize_url(&s.url).is_ok_and(|u| u.eq_ignore_ascii_case(&r.url));
     if let Some(s) = c.systems.iter().filter(same_host).find(|s| s.client == r.client) {
@@ -499,12 +528,12 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     let env_path = dir.join(".env");
     let env = dosya::read_env(&env_path);
     let first = c.systems.is_empty();
-    let new_env = first && !env_path.exists();
-    let own = r.rol != "Dev" || (!env_path.exists() && !first) || env.get("SAP_URL").is_some_and(|u| !u.is_empty());
+    let new_env = !rfc && first && !env_path.exists();
+    let own = rfc || r.rol != "Dev" || (!env_path.exists() && !first) || env.get("SAP_URL").is_some_and(|u| !u.is_empty());
     if !own && env.has_plain_password {
         return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
     }
-    if !dir.join("tools").join("vsp").join("vsp.exe").exists() {
+    if !rfc && !dir.join("tools").join("vsp").join("vsp.exe").exists() {
         copy_vsp(&find_vsp(mcp_dir).ok_or("vsp.exe hiçbir müşteri klasöründe bulunamadı.")?, &dir)?;
     }
     let target = kasa::target(&c.id, &server);
@@ -534,7 +563,7 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
             (settings.clone(), pretty(&json!({ "enabledMcpjsonServers": [server], "enableAllProjectMcpServers": true }))),
             (dir.join("CLAUDE.md"), rules_text(&c.id, &server, &target, r, own)),
         ] {
-            if !p.exists() {
+            if !p.exists() && !(rfc && p.ends_with("start-claude.ps1")) {
                 let _ = write(&p, &t);
             }
         }
@@ -557,6 +586,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
 /// Var olan bir sistemin adresini yeniden arar; ADT farklı bir portta yanıt verirse ayarı günceller.
 pub fn refresh_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str) -> Result<String, String> {
     let s = musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
+    if s.launcher == musteri::RFC {
+        return Err("Bu sistem ADT ile bağlanmıyor; adresi Düzenle ile değiştirin.".into());
+    }
     let url = normalize_url(&s.url)?;
     let authority = url.split_once("://").map_or("", |(_, a)| a);
     let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(0);
@@ -840,8 +872,85 @@ mod tests {
         NewSystem {
             dil: String::new(),
             musteri: musteri.into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
-            kullanici: "TESTKUL".into(), sifre: "gizli-sifre".into(), paketler: vec!["zpp".into(), "ZMM".into()],
+            kullanici: "TESTKUL".into(), sifre: "gizli-sifre".into(), paketler: vec!["zpp".into(), "ZMM".into()], tur: String::new(),
         }
+    }
+
+    fn rfc_req(musteri: &str, rol: &str, url: &str) -> NewSystem {
+        NewSystem { tur: musteri::RFC.into(), paketler: vec![], ..req(musteri, rol, url) }
+    }
+
+    #[test]
+    fn rfc_musteri_eklenir() {
+        let d = Gecici::new("rfc-yeni"); // vsp.exe hiçbir yerde yok
+        let k = d.0.join("_kokpit");
+        let kayit = RefCell::new(vec![]);
+        let u = "http://dev.ornek.local:8000";
+        let a = add(&d.0, &k, &rfc_req("Eski", "Dev", u), |t, _, _| { kayit.borrow_mut().push(t.to_string()); Ok(()) }).unwrap();
+        assert_eq!((a.id.as_str(), a.sistem.as_str(), a.yeni), ("Eski", "SAP-Dev", true));
+        assert_eq!(*kayit.borrow(), ["SAP-Kokpit:Eski:SAP-Dev"]);
+        let dir = d.0.join("Eski");
+        let mcp: Value = serde_json::from_str(&fs::read_to_string(dir.join(".mcp.json")).unwrap()).unwrap();
+        let s = &mcp["mcpServers"]["SAP-Dev"];
+        assert!(s["command"].as_str().unwrap().ends_with("vsp-baslat.exe"));
+        assert_eq!(s["args"], json!(["SAP-Kokpit:Eski:SAP-Dev", "--sap-rfc", "--url", u, "--client", "100", "--insecure", "--read-only", "--expect", "ABC.100", "--language", "TR"]));
+        assert!(!dir.join("tools").exists() && !dir.join(".env").exists() && !dir.join("start-claude.ps1").exists());
+        assert!(!all_text(&dir).contains("gizli-sifre"));
+        let md = fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
+        assert!(md.contains("alt okunur") && !md.contains(PACKAGE_LINE), "{md}");
+        let c = musteri::find(&d.0, "Eski").unwrap();
+        assert!(c.problems.is_empty() && musteri::is_rfc(&c), "{:?}", c.problems);
+
+        // İkinci ve canlı sistem de aynı türle eklenir; canlı olan onay ister.
+        assert_eq!(add(&d.0, &k, &rfc_req("Eski", "Prod", "http://prd.ornek.local:8000"), |_, _, _| Ok(())).unwrap().sistem, "SAP-Prod");
+        let c = musteri::find(&d.0, "Eski").unwrap();
+        assert!(c.problems.is_empty() && c.systems[1].live && c.systems[1].launcher == musteri::RFC, "{:?}", c.problems);
+        assert!(!dir.join("tools").exists() && !dir.join(".env").exists());
+        assert!(add(&d.0, &k, &NewSystem { tur: "baska".into(), ..rfc_req("Z", "Dev", u) }, |_, _, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn karisik_eklenmez() {
+        let (d, k) = kur("rfc-karisik");
+        let ok = |_: &str, _: &str, _: &str| Ok(());
+        add(&d.0, &k, &req("V", "Dev", "https://10.0.0.1:44300"), ok).unwrap();
+        add(&d.0, &k, &rfc_req("R", "Dev", "http://10.0.0.2:8000"), ok).unwrap();
+        let once = (all_text(&d.0.join("V")), all_text(&d.0.join("R")));
+        assert!(add(&d.0, &k, &rfc_req("V", "Test", "http://10.0.0.3:8000"), ok).unwrap_err().contains("ADT"));
+        assert!(add(&d.0, &k, &req("R", "Test", "https://10.0.0.3:44300"), ok).unwrap_err().contains("ADT"));
+        assert_eq!(once, (all_text(&d.0.join("V")), all_text(&d.0.join("R"))));
+    }
+
+    #[test]
+    fn rfc_client_adres_dil_degisir() {
+        let d = Gecici::new("rfc-degis");
+        let k = d.0.join("_kokpit");
+        add(&d.0, &k, &rfc_req("R", "Dev", "http://10.0.0.2:8000"), |_, _, _| Ok(())).unwrap();
+        set_client(&d.0, &k, "R", "SAP-Dev", "200").unwrap();
+        set_address(&d.0, &k, "R", "SAP-Dev", "http://10.0.0.5:8001").unwrap();
+        set_language(&d.0, &k, "R", "SAP-Dev", "en").unwrap();
+        let c = musteri::find(&d.0, "R").unwrap();
+        let s = &c.systems[0];
+        assert_eq!((s.url.as_str(), s.client.as_str(), s.dil.as_str(), s.launcher.as_str()), ("http://10.0.0.5:8001", "200", "EN", musteri::RFC));
+        assert!(fs::read_to_string(d.0.join("R/.mcp.json")).unwrap().contains("ABC.200"));
+        assert!(!d.0.join("R/.env").exists());
+        // ADT adresi aranmaz; paket ayarı ve yazma izni yoktur.
+        assert!(refresh_address(&d.0, &k, "R", "SAP-Dev").unwrap_err().contains("ADT"));
+        assert!(musteri::set_packages(&d.0, &k, "R", "SAP-Dev", &["ZPP".into()]).is_err());
+        assert!(musteri::set_read_only(&d.0, &k, "R", "SAP-Dev", false, None).is_err());
+    }
+
+    #[test]
+    fn rfc_paylasilmaz_ve_gecirilmez() {
+        let d = Gecici::new("rfc-paylas");
+        let k = d.0.join("_kokpit");
+        add(&d.0, &k, &rfc_req("R", "Dev", "http://10.0.0.2:8000"), |_, _, _| Ok(())).unwrap();
+        let once = all_text(&d.0.join("R"));
+        assert!(crate::paylas::export(&d.0, "R").unwrap_err().contains("ADT"));
+        assert!(adt::migrate(&d.0, &k, "R", &adt::Migration { sid: "ABC".into() }).unwrap_err().contains("ADT"));
+        assert_eq!(once, all_text(&d.0.join("R")));
+        let s = musteri::find(&d.0, "R").unwrap().systems[0].clone();
+        assert!(crate::uygulama::connect(&s).err().unwrap().contains("ADT"));
     }
 
     /// İçinde vsp.exe bulunan bir müşterisi olan geçici MCP klasörü.

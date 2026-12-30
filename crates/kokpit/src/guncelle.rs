@@ -591,7 +591,7 @@ mod tests {
         fs::write(vsp.join("vsp.exe"), "vsp").unwrap();
         let yeni = crate::sistem::NewSystem {
             musteri: "Ilk".into(), ad: String::new(), rol: "Dev".into(), url: "https://10.0.0.1:44300".into(), sid: "ABC".into(),
-            client: "100".into(), kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()],
+            client: "100".into(), kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()], tur: String::new(),
         };
         crate::sistem::add(&mcp, &mcp.join("_kokpit"), &yeni, |_, _, _| Ok(())).unwrap();
         assert_eq!(fs::read_to_string(mcp.join("Ilk/tools/vsp/vsp.exe")).unwrap(), "vsp");

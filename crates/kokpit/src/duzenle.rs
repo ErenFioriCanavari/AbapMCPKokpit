@@ -512,7 +512,7 @@ mod tests {
         for (rol, url) in [("Dev", "https://10.0.0.1:44300"), ("Test", "https://10.0.0.2:44300"), ("Prod", "https://10.0.0.3:44300")] {
             let r = NewSystem {
                 musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
-                kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()],
+                kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()], tur: String::new(),
             };
             add(&d.0, &k, &r, |_, _, _| Ok(())).unwrap();
         }

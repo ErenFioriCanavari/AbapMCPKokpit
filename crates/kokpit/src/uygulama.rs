@@ -252,6 +252,9 @@ pub const LOGIN_REJECTED: &str = "SAP kullanıcı veya şifreyi kabul etmedi. He
 
 /// Sistemin kasadaki şifresiyle bağlantı bilgisi.
 pub fn connect(s: &System) -> Result<Conn, String> {
+    if s.launcher == crate::musteri::RFC {
+        return Err(format!("{}: ADT'siz (SOAP-RFC) bağlantıda bu işlem yapılamaz.", s.name));
+    }
     let c = s.cred_target.as_deref().and_then(kasa::read).filter(|c| !c.password.is_empty())
         .ok_or_else(|| format!("{}: şifre Windows kasasında yok. Bağlantılar sekmesinden \"Şifre gir\" ile girin.", s.name))?;
     // Yanlış kullanıcıyla deneme SAP hesabını kilitleyebilir.
