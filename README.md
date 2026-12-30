@@ -27,6 +27,7 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
    Windows "bilgisayarınızı korudu" uyarısı gösterirse: **Ek bilgi → Yine de çalıştır**. Uygulamanın Microsoft onaylı sertifikası olmadığı için çıkar. Ardından gelen izin sorusuna **Evet** deyin.
 2. **Proje klasörünü** seçin, SAP'deki **geliştirici adınızı** yazın ve **Kur** deyin. **Eksik olanları da kur** işaretliyse Kokpit ilk açılışta VS Code'u, Node.js'i ve Claude Code'u kurar. Masaüstüne ve Başlat menüsüne **SAP Kokpit** kısayolu konur.
 3. **+** (Sistem ekle) ile SAP sisteminizi seçin, kendi kullanıcınızı ve şifrenizi girin. Liste SAP GUI'deki klasörlere göre gruplanır; klasör adı müşteri adı olur, aynı klasördeki sistemler aynı müşteride toplanır. Aynı sistemde client'lar farklı amaçlıysa (ör. 100 geliştirme, 200 test) hepsini aynı formda türüyle ekleyin; her biri ayrı bağlantı olur.
+   Sistemde **ADT yoksa** (ör. NetWeaver 7.00 / 7.01) **Bağlantı türü** olarak **ADT'siz (SOAP-RFC, salt okunur)** seçin. SAP'ye kurulum gerekmez; `SICF` içinde `/sap/bc/soap/rfc` servisi açık, kullanıcının `S_RFC` yetkisi tam olmalıdır. Adres `http` ise şifre ağda şifrelenmeden gider: yalnızca VPN içinde kullanın.
 
 | Nerede | Ne durur |
 |---|---|
@@ -66,6 +67,7 @@ Bir müşterinin sistemleri, uygulamaları, belgeleri ve yedekleri tek sayfadad�
 - **Sistem bilgileri:** Bir sisteme ilk bağlanıldığında (şifre girilince, sistem eklenince, bağlantı denenince veya Claude / VS Code açılırken) Kokpit ürünü, ABAP ve SAPUI5 sürümünü, veritabanını, client rolünü ve yüklü dilleri SAP'den okur; yalnızca okuma yapar. Bilgiler sistem kartında görünür ve müşterinin `CLAUDE.md` dosyasında (`CLAUDE.md` içinde `@AGENTS.md` varsa `AGENTS.md` dosyasında) işaretli bir bölüme yazılır; o bölümün dışındaki metne dokunulmaz. **Yeniden oku** ile yenilenir. Canlı sistem yalnızca onayınızla okunur, SAP'nin reddettiği şifre kendiliğinden yeniden denenmez.
 - **Süreli yazma izni:** Yazma izni 1, 2, 4 veya 8 saat için açılabilir. Süre dolunca bağlantı kesilir ve yeniden salt okunur açılır. sap-adt ile bağlanan müşteride izin süresizdir; siz kapatana kadar açık kalır.
 - **Değişiklikler:** Claude'un bu müşteride yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç); Çalışma'daki listenin aynısıdır ve oradaki gibi silinebilir. Kesin durum için SAP sürüm yönetimine bakın.
+- **ADT'siz sistem:** Bağlantı SOAP-RFC ile yalnızca okur: program, fonksiyon ve sınıf kaynağı, tablo yapısı ve içeriği. Yazmaya açılamaz; Claude değişikliği "nesne + satır aralığı + yeni kod" olarak verir, SAP'ye siz yapıştırırsınız. **SAP'den al**, **Sistemden indir**, **Paylaş** ve **sap-adt'ye geç** bu sistemlerde yoktur. Bir müşterinin sistemleri ya hep ADT'li ya hep ADT'siz olur.
 - **Paylaş:** Ayarları kullanıcı adı ve şifre olmadan bir dosyaya yazar; ekip arkadaşınız **Sistem ekle → Dosyadan al** ile ekler. Bağlantılar salt okunur gelir. sap-adt'ye geçmiş müşteri paylaşılamaz.
 - **Public Cloud:** Port, destination ve paketler düzenlenir; sunucu yeniden başlatılır, token kaydı denetlenir.
 
@@ -106,6 +108,7 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 - **Sistem bilgileri güncel kalır:** Sunucu, client, SID, dil veya bağlantı adı değişince `AGENTS.md` ve `CLAUDE.md` içindeki bilgiler de değişir. Müşteri sayfasındaki **Yeniden kur**, eskimiş bilgileri bugünkü bağlantıya göre düzeltir ve değişenleri listeler. Elle yazdığınız metin kalır, önceki hâl **Yedekler** sekmesindedir.
 - **sap-adt ile bağlanan müşteri** ajan kitiyle kurulur. Ortak kurallar, ajanlar ve skill'ler ana klasöre bir kez konur (`.ai-rules`, `.claude\agents`, `.claude\skills`); müşteri klasörleri oraya klasör bağlantısıyla bakar. Müşteriye özel kurallar `.ai-rules\local`, uygulama ayrıntıları `.ai-state\apps` altındadır. Ortak bir dosyayı elle değiştirirseniz Kokpit üzerine yazmaz, yeni sürümü yanına `.yeni` uzantısıyla koyar.
 - **vsp ile bağlanan müşteri** (ör. ECC) de aynı dört ajanı, ortak kuralları (`.ai-rules-vsp`) ve skill'leri alır; Kokpit bağlantısına `--mode focused` ekler. Her yazma çağrısında Claude izin sorar. Klasörde kendi ajanlarınız varsa veya `vsp.exe` eskiyse dokunulmaz: kurallar `.ai-rules\kokpit` altında kalır ve müşteri kartında nedeni yazar.
+- **ADT'siz müşteri** konu dosyalarını, bu bağlantıyla nasıl çalışılacağını anlatan `rfc.md` dosyasını ve kitteki `sap-reviewer` ajanını alır; diğer ajanlar yazma aracı istediği için kurulmaz.
 - **Kural durumu:** **Ayarlar > Kural durumu** kuralların, ajanların, skill'lerin ve müşteri bilgisinin her müşteride gerçekten devrede olup olmadığını tek tabloda, eksikleri nedeniyle gösterir. **Hepsini düzelt**, onayınızla düzeltilebilen müşterileri yeniden kurar.
 - **Eklenti ve skill seçimi:** Müşteri sayfasında hangi Claude eklentisi ve skill'inin o müşteride çalışacağı açılıp kapatılır.
 - **Paketler ve renk:** Müşteri ayarlarında **tüm paketler** seçilebilir. Müşteri renginin VS Code'a yansıması Ayarlar'dan kapatılabilir.
@@ -157,7 +160,8 @@ Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (`winget install JRSoft
 | Klasör | İçerik |
 |---|---|
 | `crates/kokpit` | Ana uygulama (Tauri): komutlar, simgeler, müşteri klasörü şablonları |
-| `crates/vsp-baslat` | vsp.exe'yi veya sap-adt sunucusunu Windows kasasındaki şifreyle başlatan küçük program |
+| `crates/vsp-baslat` | vsp.exe'yi veya sap-adt sunucusunu Windows kasasındaki şifreyle başlatan küçük program; ADT'siz sistemin MCP sunucusu da bunun içindedir |
+| `crates/rfc` | ADT'siz sistemler için SOAP-RFC istemcisi, okuma araçları ve MCP sunucusu |
 | `crates/kasa` | Windows kasasına erişim; diğer ikisi kullanır |
 | `ui` | Arayüz (HTML, CSS, JavaScript) |
 | `betikler` | Derleme, yayın ve simge üretme betikleri; kurulum sihirbazı (`kurulum.iss`) |
@@ -170,4 +174,4 @@ Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (`winget install JRSoft
 - Ekran denemesi: `node betikler/ekran-dene.mjs` bütün sayfaları uydurma veriyle görünmeyen bir Edge penceresinde açıp düğmelere basar; hata, taşma veya çevrilmemiş metin varsa söyler. `yayinla.ps1` her sürümden önce çalıştırır. Yeni bir Rust komutu eklenince uydurma karşılığı `betikler/ekran-veri.js` dosyasına yazılır.
 - Dil: Yeni bir metin eklenince İngilizcesi `crates/kokpit/sablon/en.json` dosyasına yazılır; `node betikler/dil-denetle.mjs` eksikleri listeler.
 
-SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) veya sap-adt sunucusu sağlar; ikisi de kurulum dosyasının içindedir.
+SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) veya sap-adt sunucusu sağlar; ikisi de kurulum dosyasının içindedir. ADT'siz sistemlerde bağlantıyı `vsp-baslat.exe` kendisi kurar.

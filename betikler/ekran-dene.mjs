@@ -181,6 +181,17 @@ async function run(name, { dil, dark, width }) {
   await step('klasor-hata', click('#modal-root [type=submit]'), `${dialog('.error')}?.textContent.length > 3`);
   await step('klasor-ekle', click('#modal-root [type=submit]'), "state.view === 'New'");
 
+  // ADT'siz sistem: kartın ayrıntısı, paylaşma ve geçiş düğmeleri yok; ekleme formu türe göre değişir
+  await step('rfc-kart', `go('Omega'); ${click('#main [data-tab]')} ${click('[data-more]')}`, "!document.querySelector('#main [data-share], #main [data-migrate], #main [data-pkg-edit]')");
+  await step('rfc-form', "newSystemForm(null); const k = document.querySelector('#ns-kind'); k.value = 'rfc'; k.dispatchEvent(new Event('change'));", `${dialog('#ns-packages')}.hidden && !${dialog('#ns-http')}.hidden`);
+  await step('rfc-ekle', `CALLS.length = 0; for (const [k, v] of [['name', 'Omega'], ['host', '10.0.0.5:3210'], ['user', 'U']]) document.querySelector('#ns-' + k).value = v; ${click('#ns-ok')}`,
+    "CALLS.some((x) => x[0] === 'sistem_ekle' && x[1].bilgi.tur === 'rfc' && x[1].bilgi.url === 'http://10.0.0.5:8010' && !x[1].bilgi.paketler.length) && !CALLS.some((x) => x[0] === 'adres_bul') && !document.querySelector('#modal-root .dialog')");
+  await step('rfc-tur-kilitli', "newSystemForm(null, [], state.customers.find((c) => c.id === 'Omega'))", `${dialog('#ns-kind')}.disabled && ${dialog('#ns-kind')}.value === 'rfc'`);
+  await step('rfc-tur-kapat', click('#modal-root [data-no]'), closed);
+  await step('rfc-listeden', "newSystemForm({ ad: 'X', musteri: 'X', host: 'dev.example', instance: '05', rol: 'Dev' }); const k = document.querySelector('#ns-kind'); k.value = 'rfc'; k.dispatchEvent(new Event('change'));", "document.querySelector('#ns-url').value === 'http://dev.example:8005'");
+  await step('rfc-geri-adt', "const k = document.querySelector('#ns-kind'); k.value = 'adt'; k.dispatchEvent(new Event('change'));", "document.querySelector('#ns-url').value === 'https://dev.example:44305' && !document.querySelector('#ns-packages').hidden");
+  await step('rfc-listeden-kapat', click('#modal-root [data-no]'), closed);
+
   // Sohbeti sürdürme ve kenar çubuğundan açma
   await step('sohbet', `CALLS.length = 0; go('home'); ${click('#main [data-resume]')}`, "CALLS.some((x) => x[0] === 'calistir' && x[1].oturum)");
   await step('kenar', `CALLS.length = 0; ${click('#nav [data-act=claude]')}`, `${called('calistir')} && state.view === 'home'`);

@@ -87,6 +87,9 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
 
+    /// Kasaya aynı anda yazılırken Windows okumayı ara sıra boş döndürüyor; kasayı kullanan testler sırayla çalışır.
+    static KASA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Tek isteğe yanıt veren sahte sunucu; gelen istekleri döner.
     fn serve(status: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
         serve_body(status, "")
@@ -113,6 +116,7 @@ mod tests {
     #[test]
     fn rfc_denemesi() {
         const OK: &str = "<e:Envelope xmlns:e=\"x\"><e:Body><u:RFC_SYSTEM_INFO.Response xmlns:u=\"y\"><RFCSI_EXPORT><RFCSYSID>ABC</RFCSYSID></RFCSI_EXPORT></u:RFC_SYSTEM_INFO.Response></e:Body></e:Envelope>";
+        let _sira = KASA.lock().unwrap_or_else(|e| e.into_inner());
         let target = kasa::target(&format!("_DeneRfc{}", std::process::id()), "Dev");
         kasa::write(&target, "KUL", "gizli-p").unwrap();
         let sistem = |url: &str| System { launcher: crate::musteri::RFC.into(), ..crate::musteri::tests::baglanti(url, "100", &target) };
@@ -131,6 +135,7 @@ mod tests {
 
     #[test]
     fn giris_bir_kez_denenir() {
+        let _sira = KASA.lock().unwrap_or_else(|e| e.into_inner());
         let target = kasa::target(&format!("_Dene{}", std::process::id()), "Dev");
         kasa::write(&target, "KUL", "p\"a\\ş").unwrap();
         for (status, ok, giris) in [("200 OK", true, false), ("401 Unauthorized", false, true), ("302 Found\r\nLocation: http://127.0.0.1:1/", false, false)] {
