@@ -18,7 +18,7 @@ Bu sürüm üçüncü bir bağlantı türü ekler: SOAP-RFC (`/sap/bc/soap/rfc`)
 ## Hedef olmayanlar
 
 - SAP'ye yazma, aktivasyon, transport işlemleri.
-- ADT'siz sistemde ajan kiti, belge arşivinin "SAP'den al" özelliği, Fiori indirme.
+- ADT'siz sistemde reviewer dışındaki ajanlar, belge arşivinin "SAP'den al" özelliği, Fiori indirme.
 - Kurulum dosyası çıkarmak ve sürüm yayımlamak (imza anahtarı yayıncıdadır).
 
 ## Kötü sonuç sayılacaklar
@@ -90,7 +90,8 @@ geçmeyecek şekilde yalnızca boşluklardan bölünür, tırnak içi bölünmez
 Onaylarken bunlara bakın; yanlış olan varsa değiştirilir.
 
 1. Bir müşteride ya yalnızca `rfc` sistemleri olur ya da hiç olmaz. Karışık eklemede açık bir hata verilir.
-2. ADT'siz müşteriye ilk sürümde ajan kurulmaz, yalnızca kurallar kurulur.
+2. ADT'siz müşteriye kurallar ve kitteki `sap-reviewer` kurulur; reviewer'ın araçları SAP-RFC okuma
+   araçlarıdır (ATC ve birim testi çalıştıramaz). Diğer ajanlar ilk sürümde kurulmaz.
 3. `https` adreslerinde sertifika denetimi, `vsp` bağlantılarındaki gibi kapalıdır (`--insecure`).
    `http` adresinde şifre ağda şifrelenmeden gider; VPN içinde kullanılmalıdır.
 4. "Paylaş" `rfc` sistemlerini ilk sürümde desteklemez ve bunu söyler.
