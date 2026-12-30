@@ -42,7 +42,7 @@ if ($Surum -ne $eski) {
     [IO.File]::WriteAllText($cargo, $metin.Replace("version = `"$eski`"", "version = `"$Surum`""), $utf8)
     $kilit = Join-Path $kok 'Cargo.lock'
     $k = [IO.File]::ReadAllText($kilit)
-    foreach ($p in 'kasa', 'kokpit', 'vsp-baslat') {
+    foreach ($p in 'kasa', 'kokpit', 'rfc', 'vsp-baslat') {
         $k = [regex]::Replace($k, "(name = `"$p`"\r?\nversion = `")[^`"]+", "`${1}$Surum")
     }
     [IO.File]::WriteAllText($kilit, $k, $utf8)
