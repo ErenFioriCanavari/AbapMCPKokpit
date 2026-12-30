@@ -19,6 +19,7 @@ mod guncelle;
 mod islem;
 mod kit;
 mod kullanim;
+mod esitle;
 mod kural;
 mod kurulum;
 mod md;
@@ -471,23 +472,24 @@ async fn adres_yenile(p: State<'_, Paths>, id: String, sistem: String, onay: boo
         canli_onayi(&mcp, &id, &sistem, onay)?;
         let r = sistem::refresh_address(&mcp, &kokpit, &id, &sistem)?;
         adt::pin_if_missing(&mcp, &kokpit, &id, &sistem);
-        Ok(r)
+        Ok(esitle::after_change(&mcp, &kokpit, &id).map_or(r.clone(), |e| format!("{r} {e}")))
     }).await
 }
 
 #[tauri::command]
-fn client_degistir(p: State<'_, Paths>, id: String, sistem: String, client: String) -> Result<(), String> {
+fn client_degistir(p: State<'_, Paths>, id: String, sistem: String, client: String) -> Result<Option<String>, String> {
     sistem::set_client(&p.mcp, &p.kokpit, &id, &sistem, &client)?;
-    let _ = bilgi::sync(&p.mcp, &p.kokpit, &id); // eski client'ın bilgisi kurallarda kalmasın
-    Ok(())
+    Ok(esitle::after_change(&p.mcp, &p.kokpit, &id)) // eski client'ın bilgisi kurallarda kalmasın
 }
 
 #[tauri::command]
 async fn sistem_duzenle(p: State<'_, Paths>, id: String, sistem: String, bilgi: duzenle::EditSystem) -> Result<duzenle::Done, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
-        let done = duzenle::update_system(&mcp, &kokpit, &id, &sistem, &bilgi, kasa::rename)?;
-        let _ = bilgi::sync(&mcp, &kokpit, &id);
+        let mut done = duzenle::update_system(&mcp, &kokpit, &id, &sistem, &bilgi, kasa::rename)?;
+        if let Some(e) = esitle::after_change(&mcp, &kokpit, &id) {
+            done.uyari = Some([done.uyari.unwrap_or_default(), e].join(" ").trim().to_string());
+        }
         adt::pin_if_missing(&mcp, &kokpit, &id, &sistem);
         Ok(done)
     }).await
@@ -542,11 +544,11 @@ async fn baglanti_dene(p: State<'_, Paths>, id: String, sistem: String, onay: bo
 
 /// Sistemi SAP GUI'de açar. Canlı sistemde ve kayıt belirsizse önce ne gerektiğini döndürür.
 #[tauri::command]
-async fn sap_gui_ac(p: State<'_, Paths>, id: String, sistem: String, onay: bool, kayit: Option<String>) -> Result<gui::Outcome, String> {
+async fn sap_gui_ac(p: State<'_, Paths>, id: String, sistem: String, onay: bool, kayit: Option<String>, yeniden: bool) -> Result<gui::Outcome, String> {
     let mcp = p.mcp.clone();
     arka_planda(move || {
         let s = musteri::find_system(&musteri::find(&mcp, &id)?, &sistem)?;
-        gui::open(&mcp.join(&id), &s, onay, kayit.as_deref())
+        gui::open(&mcp.join(&id), &s, onay, kayit.as_deref(), yeniden)
     })
     .await
 }
@@ -555,7 +557,11 @@ async fn sap_gui_ac(p: State<'_, Paths>, id: String, sistem: String, onay: bool,
 #[tauri::command]
 async fn sistem_bilgisi_oku(p: State<'_, Paths>, id: String, sistem: String, onay: bool) -> Result<bilgi::Done, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || bilgi::read(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?)).await
+    arka_planda(move || {
+        let r = bilgi::read(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?)?;
+        esitle::apply(&mcp, &kokpit, &id, esitle::Mode::Bos)?;
+        Ok(r)
+    }).await
 }
 
 #[tauri::command]
@@ -727,6 +733,19 @@ fn kurallari_sifirla(p: State<'_, Paths>, musteri: Option<String>) -> Result<(),
     ayar::reset_rules(&p.kokpit, musteri.as_deref())?;
     kural::sync_all(&p.mcp, &p.kokpit);
     Ok(())
+}
+
+/// Müşterinin ortak kurallardan farkı; sıfırlamadan önce gösterilir.
+#[tauri::command]
+fn ozel_kurallar(p: State<'_, Paths>, id: String) -> Result<kural::Own, String> {
+    kural::own(&p.mcp, &p.kokpit, &id)
+}
+
+/// Talimatlar sekmesindeki "Kuralları sıfırla" düğmesi.
+#[tauri::command]
+async fn musteri_kurallarini_sifirla(p: State<'_, Paths>, id: String) -> Result<(), String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || kural::reset(&mcp, &kokpit, &id)).await
 }
 
 #[tauri::command]
@@ -1067,6 +1086,8 @@ fn main() {
             kullanim_goster,
             kural_degistir,
             kurallari_sifirla,
+            ozel_kurallar,
+            musteri_kurallarini_sifirla,
             sertifika_kaydet,
             sertifika_al,
             adt_gecir,

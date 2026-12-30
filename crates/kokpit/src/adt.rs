@@ -1,7 +1,7 @@
 //! sap-adt sunucusuyla bağlanan müşteriler: `<müşteri>\.sap-adt\config.json` yönetimi ve vsp'den geçiş.
 //! Müşteri başına tek MCP sunucusu vardır; sistemleri config.json'dadır. Şifreyi vsp-baslat.exe kasadan verir.
 
-use crate::{arsiv, bilgi, dosya, kurulum, musteri};
+use crate::{arsiv, bilgi, dosya, esitle, kit, kurulum, musteri};
 use crate::sistem::DEFAULT_LANGUAGE;
 use musteri::{Customer, Problem, System, Vault};
 use serde::Deserialize;
@@ -174,9 +174,10 @@ pub fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, ur
 /// config.json alanını değiştirir; ana sistemse sunucunun karşılaştırdığı AGENTS.md satırını da.
 #[allow(clippy::too_many_arguments)]
 fn set_connection(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, key: &str, value: &str, label: &str, cell: &str) -> Result<(), String> {
-    let mut main = false;
+    let (mut main, mut new_host) = (false, false);
     edit(mcp_dir, kokpit_dir, id, |c| {
         main = is_main(c, system);
+        new_host = key == "host" && kit::host(c["systems"][system][key].as_str().unwrap_or("")) != kit::host(value);
         c["systems"][system][key] = json!(value);
         // Sabitlenen sertifika eski sunucunundu.
         if key == "host" && c["systems"][system]["caPin"].is_string() {
@@ -186,11 +187,12 @@ fn set_connection(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, key
     })?;
     let path = mcp_dir.join(id).join("AGENTS.md");
     let Some(text) = dosya::read_text(&path).filter(|_| main) else { return Ok(()) };
+    let text = if new_host { esitle::moved(&text, false) } else { text };
     let new: String = text.split_inclusive('\n').map(|l| {
         let is_row = l.split('|').nth(1).is_some_and(|c| c.trim() == label);
         if is_row { format!("| {label} | {cell} |{}", if l.ends_with("\r\n") { "\r\n" } else { "\n" }) } else { l.to_string() }
     }).collect();
-    if new == text { Ok(()) } else { write(&path, &new) }
+    if new == text && !new_host { Ok(()) } else { write(&path, &new) }
 }
 
 /// Boş verilirse kaldırılır (sunucu sertifikayı bilinen kök sertifikalarla doğrular).
@@ -393,7 +395,7 @@ fn agents_text(old: &str, id: &str, main: &System, sid: &str) -> Result<String, 
         return Ok(title + &agents_section(main, sid));
     }
     let host = |u: &str| bilgi::address(u);
-    let conflict = |label: &str, was: &str, now: &str| Err(format!("AGENTS.md'de {label} {was} yazıyor, {} sisteminde {now}. AGENTS.md'yi düzeltip yeniden deneyin.", main.name));
+    let conflict = |label: &str, was: &str, now: &str| Err(format!("AGENTS.md'de {label} {was} yazıyor, {} sisteminde {now}. Yeniden kur'a basın veya AGENTS.md'yi düzeltin, sonra yeniden deneyin.", main.name));
     let url = bilgi::cell(&own, "ADT URL");
     if !url.is_empty() && host(&url) != host(&main.url) {
         return conflict("ADT URL", &url, &main.url);

@@ -484,12 +484,14 @@ async function setupCustomer(c, button) {
   button.disabled = true;
   button.textContent = T('Kuruluyor…');
   const r = await call('musteri_kur', { id: c.id }).catch(() => null);
+  state.rules = {};
   await loadCustomers();
   if (!r) return;
   openDialog(T`
     <div class="dialog-body scroll"><h2>${esc(c.id)}: kurulum ${r.uyarilar.length ? T('uyarılarla bitti') : T('tamam')}</h2>
       ${r.uyarilar.map((u) => `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div class="grow">${esc(u)}</div></div>`).join('')}
       <div class="problem"><ul>${r.adimlar.map((s) => `<li><code class="mono">${esc(s.yol)}</code><span class="badge ${SETUP_STATE[s.durum][0]}">${SETUP_STATE[s.durum][1]}</span></li>`).join('')}</ul></div>
+      ${r.degisen.length ? T`<div class="problem"><b>AGENTS.md'de güncellenen bilgiler</b><ul>${r.degisen.map((x) => `<li>${esc(x.alan)}: <span class="mono">${esc(x.eski || '-')} → ${esc(x.yeni || '-')}</span></li>`).join('')}</ul></div>` : ''}
       <p>Değişiklik, <b>yeni açılan</b> Claude oturumlarında geçerli olur.</p></div>
     <div class="dialog-foot"><button class="btn accent" data-yes>Kapat</button></div>`,
   (d, close) => {
@@ -1263,6 +1265,26 @@ async function resetRules() {
   await loadSettings();
 }
 
+/** Müşterinin kurallarını ortak kurallarla eşitler; önce neyin gideceğini gösterir. */
+async function resetOwnRules(c) {
+  const o = await call('ozel_kurallar', { id: c.id }).catch(() => null);
+  if (!o) return;
+  const part = (title, list, code) => (list.length ? `<div class="problem"><b>${title}</b><ul>${list.map((x) => `<li>${code ? `<code class="mono">${esc(x)}</code>` : esc(TR(x))}</li>`).join('')}</ul></div>` : '');
+  const diff = part(T('Yeniden açılacak kurallar'), o.kapali) + part(T('Genel ayara dönecek kurallar'), o.acik) + part(T('Yedeklenip kaldırılacak veya ortak hâline dönecek dosyalar'), o.dosyalar, true);
+  if (!(await confirmDialog({
+    title: T('Kurallar sıfırlansın mı?'),
+    text: diff ? T`<b>${esc(c.id)}</b> için belirlenmiş kurallar ortak kurallarla eşitlenir. Süreç notları ve talimat metni kalır.` : T`<b>${esc(c.id)}</b> için özel bir kural yok; ortak kural dosyaları yeniden bağlanır.`,
+    extra: diff, wide: !!diff, ok: T('Kuralları sıfırla'),
+  }))) return;
+  try {
+    await call('musteri_kurallarini_sifirla', { id: c.id });
+    toast(T`${c.id}: kurallar ortak kurallarla eşitlendi.`);
+  } catch {}
+  state.rules = {};
+  await loadSettings();
+  await loadCustomers();
+}
+
 function certDialog(c, s) {
   openDialog(T`
     <form id="ca-form">
@@ -1806,7 +1828,7 @@ function renderDetail(c) {
   } else if (state.tab === 'yedekler') {
     body = backupList(c);
   } else {
-    body = `<div class="tab-bar"><span>${!c.cloud && c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-setup title="${T('Müşteri klasörünün kurulumunu baştan yapar: kural bağlantılarını, ajanları ve ayar dosyalarını tamamlar. Elle yazdıklarınız silinmez.')}">${T('Yeniden kur')}</button>${c.cloud ? '' : T('<button class="btn" data-sys-add>Bu müşteriye sistem ekle</button>')}</div>`;
+    body = `<div class="tab-bar"><span>${!c.cloud && c.systems.length ? T`${c.systems.length} bağlantı` : ''}</span><button class="btn" data-setup title="${T('Müşteri klasörünün kurulumunu baştan yapar: kural bağlantılarını, ajanları ve ayar dosyalarını tamamlar, talimatlardaki sistem bilgilerini yeniler. Elle yazdıklarınız silinmez.')}">${T('Yeniden kur')}</button>${c.cloud ? '' : T('<button class="btn" data-sys-add>Bu müşteriye sistem ekle</button>')}</div>`;
     body += c.problems.map((p, i) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div class="grow">${esc(TR(p.mesaj))}</div>${fixButton(c, i)}</div>`).join('');
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
@@ -1979,7 +2001,7 @@ function kokpitRules(c) {
       ${open ? `<div class="row"><div class="md">${markdown(f.metin.replace(/^---\n[^]*?\n---\n+/, ''))}</div></div>` : ''}`;
   };
   const body = list === null ? T('<div class="empty">Yükleniyor…</div>') : Array.isArray(list) ? `<div class="card">${list.map(row).join('')}</div>` : `<div class="empty">${esc(list)}</div>`;
-  return T`<div class="section-title">Kural dosyaları</div><div class="note" style="margin-bottom:12px">${ICON.info}<div>Yolları <code>AGENTS.md</code> içindedir; klasörde çalışan her yapay zekâ oradan başlar ve işine uyan dosyaları okur. Değiştirmek için <button class="link" data-view="${RULES}">Ayarlar > Kurallar</button> sayfasını kullanın.</div></div>
+  return T`<div class="tab-bar" style="margin-top:28px"><span class="section-title" style="margin:0">Kural dosyaları</span><button class="btn" data-own-rules-reset title="Bu müşteriye özel kural değişikliklerini kaldırır; ortak kurallar geçerli olur.">Kuralları sıfırla</button></div><div class="note" style="margin-bottom:12px">${ICON.info}<div>Yolları <code>AGENTS.md</code> içindedir; klasörde çalışan her yapay zekâ oradan başlar ve işine uyan dosyaları okur. Değiştirmek için <button class="link" data-view="${RULES}">Ayarlar > Kurallar</button> sayfasını kullanın.</div></div>
     ${body}`;
 }
 
@@ -2426,9 +2448,10 @@ function clientDialog(c, s) {
     d.querySelector('#cl-form').onsubmit = async (e) => {
       e.preventDefault();
       try {
-        await invoke('client_degistir', { id: c.id, sistem: s.name, client: inp.value.trim() });
+        const uyari = await invoke('client_degistir', { id: c.id, sistem: s.name, client: inp.value.trim() });
         close();
         toast(T`${c.id} · ${s.name}: client ${inp.value.trim()}. Açık Claude oturumlarını yeniden başlatın.`);
+        if (uyari) toast(TR(uyari), 'err');
         await loadCustomers();
       } catch (x) { d.querySelector('#cl-err').textContent = String(x); }
     };
@@ -2517,15 +2540,19 @@ async function openGui(c, s) {
   };
   let onay = false;
   let kayit = null;
+  let yeniden = false;
   try {
     for (;;) {
-      const r = await run({ onay, kayit });
+      const r = await run({ onay, kayit, yeniden });
       if (r.durum === 'onay' && !onay) {
         if (!(await confirmDialog({ title: T('Canlı sistem açılsın mı?'), text: T`<b>${esc(c.id)} · ${esc(s.name)}</b> SAP GUI'de kendi kullanıcınızla açılacak.${r.mesaj ? `<br>${esc(r.mesaj)}` : ''}`, ok: T('SAP GUI\'de aç'), danger: true }))) break;
         onay = true;
       } else if (r.durum === 'sec') {
         kayit = await pickGui(c, s, r.adaylar);
         if (!kayit) break;
+      } else if (r.durum === 'kapali') {
+        yeniden = await confirmDialog({ title: T('Girişi siz tamamlayın'), text: `<b>${esc(c.id)} · ${esc(s.name)}</b><br>${esc(r.mesaj)}`, ok: T('Yeniden dene') });
+        if (!yeniden) break;
       } else {
         if (r.durum === 'giris') toast(r.mesaj);
         else await confirmDialog({ title: r.durum === 'red' ? T('Giriş yapılamadı') : T('Girişi siz tamamlayın'), text: `<b>${esc(c.id)} · ${esc(s.name)}</b><br>${esc(r.mesaj)}`, ok: T('Tamam'), single: true });
@@ -3221,6 +3248,7 @@ $('#main').addEventListener('click', async (e) => {
   if ('vspUpdate' in t.dataset) return updateVsp(t);
   if (t.dataset.limit !== undefined && c) return limitDialog(c);
   if (t.dataset.rulesEdit !== undefined && c) return rulesDialog(c);
+  if (t.dataset.ownRulesReset !== undefined && c) return resetOwnRules(c);
   if (t.dataset.share !== undefined && c) return shareCustomer(c);
   if (t.dataset.info && c) {
     const s = c.systems.find((x) => x.name === t.dataset.info);

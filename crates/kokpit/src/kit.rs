@@ -303,15 +303,24 @@ fn or(v: &str, empty: &str) -> String {
     if v.is_empty() { empty.into() } else { v.replace('|', "/") }
 }
 
+/// Tabloların anlattığı sistem; kit kullanmayan müşteride yok.
+pub fn main_of(c: &Customer) -> Option<&System> {
+    main_system(c).or_else(|| vsp_main(c).filter(|_| is_vsp(c)))
+}
+
+pub fn system_type(i: &bilgi::Info) -> String {
+    if i.urun.starts_with("S/4HANA") { format!("S/4HANA on-premise ({})", i.urun.trim_start_matches("S/4HANA").trim()) } else { i.urun.clone() }
+}
+
 /// Sistemden okunan profil: (etiket, değer). Bilinmeyen boş kalır.
 fn profile(dir: &Path, main: &System, apps: &[uygulama::App]) -> Vec<(&'static str, String)> {
     let i = main.bilgi.clone().unwrap_or_default();
-    let kind = if i.urun.starts_with("S/4HANA") { format!("S/4HANA on-premise ({})", i.urun.trim_start_matches("S/4HANA").trim()) } else { i.urun };
+    let kind = system_type(&i);
     let deploy = if apps.is_empty() { NO_APP.into() } else { detay::deploy_tool(dir, apps) };
     vec![("Sistem tipi", kind), ("ABAP release (SAP_BASIS)", i.release), ("SAPUI5 sürümü (sistem)", i.ui5), (DEPLOY, deploy)]
 }
 
-fn host(url: &str) -> String {
+pub fn host(url: &str) -> String {
     let h = url.split_once("://").map_or(url, |x| x.1);
     h.split([':', '/']).next().unwrap_or("").to_string()
 }
@@ -653,6 +662,20 @@ fn vsp_settings(dir: &Path, c: &Customer) -> Result<(), String> {
     write(&p, &(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n"))
 }
 
+/// vsp müşterisinin ajan dosyaları: (müşteri klasörüne göre yol, metin).
+fn vsp_agents(c: &Customer) -> Vec<(String, String)> {
+    FILES.iter().filter_map(|f| f.0.strip_prefix("vsp/agents/").map(|n| (format!("{AGENTS}\\{n}"), expand_tools(&f.1.replace("\r\n", "\n"), c)))).collect()
+}
+
+/// vsp müşterisine kopyalanıp elle değiştirilmiş ajanlar: (yol, kitteki metin). sap-adt ajanları ortak klasördedir.
+pub fn changed_agents(root: &Path, kokpit: &Path, c: &Customer) -> Vec<(String, String)> {
+    if !is_vsp(c) || !agent_manifest(kokpit, &c.id).is_file() {
+        return vec![];
+    }
+    let dir = root.join(&c.id);
+    vsp_agents(c).into_iter().filter(|(rel, want)| dosya::read_text(&dir.join(rel)).is_some_and(|t| t != *want)).collect()
+}
+
 /// vsp müşterisine kiti kurar. Bir engel varsa hiçbir şey değişmeden hata döner.
 pub fn vsp_customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
     let (id, dir) = (c.id.as_str(), root.join(&c.id));
@@ -671,8 +694,7 @@ pub fn vsp_customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), Stri
         link(&dir.join(l), &root.join(to))?;
     }
     base_folders(&dir)?;
-    let agents_files = FILES.iter().filter_map(|f| f.0.strip_prefix("vsp/agents/").map(|n| (format!("{AGENTS}\\{n}"), expand_tools(&f.1.replace("\r\n", "\n"), c)))).collect();
-    put_files(&dir, &agent_manifest(kokpit, id), agents_files)?;
+    put_files(&dir, &agent_manifest(kokpit, id), vsp_agents(c))?;
     let apps = uygulama::list(&dir);
     edit(kokpit, id, &dir.join("AGENTS.md"), |t| agents("vsp/", t, id, &dir, c, main, &apps))?;
     edit(kokpit, id, &dir.join("CLAUDE.md"), |t| claude("vsp/", t))?;

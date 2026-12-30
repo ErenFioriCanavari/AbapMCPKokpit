@@ -9,7 +9,7 @@
 //! üst klasördekini araçlar ya okuyamaz ya da onay sorar. Kodun yanlış yere yazılması ayrıca
 //! `.claude\settings.local.json` içindeki yasakla engellenir.
 
-use crate::{adt, ayar, bilgi, dosya, kit, musteri, sistem};
+use crate::{adt, ayar, bilgi, dosya, esitle, kit, musteri, sistem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -327,12 +327,87 @@ pub fn sync(mcp: &Path, kokpit: &Path, id: &str) -> Result<Vec<RuleFile>, String
     if dosya::read_text(&old).is_some_and(|t| t.starts_with(OLD_MARK)) {
         let _ = fs::remove_file(old);
     }
+    esitle::apply(mcp, kokpit, id, esitle::Mode::Bos)?;
     bilgi::sync(mcp, kokpit, id)?; // sistem özellikleri CLAUDE.md'den AGENTS.md'ye geçer
     deny(&dir)?;
     if with_kit {
         list.extend(kit::rule_files(&dir).into_iter().map(|(yol, metin)| RuleFile { ne_zaman: describe(&metin), yol, metin }));
     }
     Ok(list)
+}
+
+/// Kokpit'in daha önce yazdığı müşteride kuralları yeniler; ötekine dokunmaz.
+pub fn sync_known(mcp: &Path, kokpit: &Path, id: &str) -> Result<(), String> {
+    let known = dosya::read_text(&mcp.join(id).join("AGENTS.md")).is_some_and(|t| t.contains(START));
+    if known { sync(mcp, kokpit, id).map(|_| ()) } else { Ok(()) }
+}
+
+/// Müşterinin ortak kurallardan farkı.
+#[derive(Serialize)]
+pub struct Own {
+    /// Yalnızca bu müşteride kapatılan ve açılan kuralların başlıkları.
+    pub kapali: Vec<String>,
+    pub acik: Vec<String>,
+    /// Ortak kuralı ezen veya elle değiştirilmiş dosyalar.
+    pub dosyalar: Vec<String>,
+}
+
+/// `Overrides` altındaki, Kokpit'in yazmadığı kural dosyaları. Bağlantı olan klasör başka müşterilerin de olabilir; girilmez.
+fn overrides(dir: &Path) -> Vec<String> {
+    fn walk(p: &Path, rel: &str, out: &mut Vec<String>) {
+        if !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        for e in fs::read_dir(p).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let r = format!("{rel}/{name}");
+            if e.path().is_dir() {
+                walk(&e.path(), &r, out);
+            } else if name.ends_with(".md") && name != "README.md" && r != KIT_FILE {
+                out.push(r);
+            }
+        }
+    }
+    let mut out = vec![];
+    if [RULES, ".ai-rules/local"].iter().all(|p| fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir())) {
+        walk(&dir.join(".ai-rules/local/Overrides"), ".ai-rules/local/Overrides", &mut out);
+    }
+    out.sort();
+    out
+}
+
+pub fn own(mcp: &Path, kokpit: &Path, id: &str) -> Result<Own, String> {
+    let c = musteri::find(mcp, id)?;
+    let s = ayar::read(kokpit);
+    let titles = |key: &str| {
+        let list = s.customers[&c.id][key].as_array().cloned().unwrap_or_default();
+        s.katalog["rules"].as_array().into_iter().flatten().filter(|r| list.contains(&r["id"])).filter_map(|r| r["title"].as_str().map(String::from)).collect()
+    };
+    let mut dosyalar = overrides(&mcp.join(&c.id));
+    dosyalar.extend(kit::changed_agents(mcp, kokpit, &c).into_iter().map(|x| x.0.replace('\\', "/")));
+    Ok(Own { kapali: titles("rulesOff"), acik: titles("rulesOn"), dosyalar })
+}
+
+/// Müşterinin kurallarını ortak kurallarla eşitler: istisnaları silinir, ortak kuralı ezen dosyalar yedeklenip kaldırılır.
+/// Süreç, UI5 mimarisi ve talimat metinleri kural değildir; kalır.
+pub fn reset(mcp: &Path, kokpit: &Path, id: &str) -> Result<(), String> {
+    let c = musteri::find(mcp, id)?;
+    let dir = mcp.join(&c.id);
+    let (files, agents) = (overrides(&dir), kit::changed_agents(mcp, kokpit, &c));
+    // Hepsinin yedeği alınmadan hiçbiri değişmez.
+    for rel in files.iter().chain(agents.iter().map(|x| &x.0)) {
+        dosya::backup(kokpit, &c.id, &dir.join(rel))?;
+    }
+    ayar::reset_rules(kokpit, Some(&c.id))?;
+    for rel in &files {
+        fs::remove_file(dir.join(rel)).map_err(|e| format!("{rel} silinemedi: {e}"))?;
+    }
+    for (rel, text) in &agents {
+        dosya::write_safe(&dir.join(rel), text).map_err(|e| format!("{rel} yazılamadı: {e}"))?;
+        let _ = fs::remove_file(dir.join(format!("{rel}.yeni"))); // artık aynısı
+    }
+    kit::repair(mcp, kokpit, &c)?;
+    sync(mcp, kokpit, &c.id).map(|_| ())
 }
 
 /// Açılışta ve ayar değişince. Kendi `AGENTS.md`'si olan müşteriye ilk kez yazmak, o müşteri açılınca olur.

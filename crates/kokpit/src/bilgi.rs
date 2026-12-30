@@ -390,7 +390,7 @@ fn block(systems: &[(&str, &Info)]) -> String {
 }
 
 /// Bölümün metindeki yeri. Bitiş işareti silinmişse kullanıcının metni ezilmesin diye bulunamadı sayılır.
-fn find_block(t: &str) -> Option<(usize, usize)> {
+pub fn find_block(t: &str) -> Option<(usize, usize)> {
     let a = t.find(START_KEY)?;
     let b = t[a..].find(END)? + a + END.len();
     Some((a, b))

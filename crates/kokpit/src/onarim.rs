@@ -1,7 +1,7 @@
 //! Müşteri sayfasındaki ayar hatalarının "Düzelt" düğmesi: Kokpit'in kendi başına düzeltebildikleri.
 //! Adres, şifre ve sertifika gibi kullanıcının bilgisi gerekenleri arayüz kendi pencerelerinde açar.
 
-use crate::{bilgi, dosya, kit, kural, musteri, sistem};
+use crate::{bilgi, dosya, esitle, kit, kural, musteri, sistem};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -55,6 +55,8 @@ pub struct Step {
 #[derive(Serialize, Debug)]
 pub struct Report {
     pub adimlar: Vec<Step>,
+    /// `AGENTS.md`'de bugünkü bağlantıya göre düzeltilen bilgiler.
+    pub degisen: Vec<esitle::Change>,
     pub uyarilar: Vec<String>,
 }
 
@@ -67,7 +69,7 @@ fn state(p: &Path) -> Option<String> {
     Some(if m.is_dir() { String::new() } else { dosya::read_text(p).unwrap_or_default() })
 }
 
-/// Müşteri klasörünün kurulumunu baştan yapar: eksikler tamamlanır, elle yazılan silinmez.
+/// Müşteri klasörünün kurulumunu baştan yapar: eksikler tamamlanır, sistem bilgileri yenilenir, elle yazılan silinmez.
 /// Dolu klasöre ve başka yeri gösteren bağlantıya dokunulmaz; bunlar uyarı olarak döner.
 pub fn setup(mcp: &Path, kokpit: &Path, id: &str) -> Result<Report, String> {
     let c = musteri::find(mcp, id)?;
@@ -83,6 +85,10 @@ pub fn setup(mcp: &Path, kokpit: &Path, id: &str) -> Result<Report, String> {
 
     let mut warn = vec![];
     warn.extend(sistem::create_workspace(mcp, kokpit, &c.id).err());
+    let degisen = esitle::apply(mcp, kokpit, &c.id, esitle::Mode::Hepsi).unwrap_or_else(|e| {
+        warn.push(e);
+        vec![]
+    });
     warn.extend(kit::repair(mcp, kokpit, &c).err());
     warn.extend(kural::sync(mcp, kokpit, &c.id).err());
 
@@ -102,7 +108,7 @@ pub fn setup(mcp: &Path, kokpit: &Path, id: &str) -> Result<Report, String> {
             warn.push(p.mesaj);
         }
     }
-    Ok(Report { adimlar: steps, uyarilar: warn })
+    Ok(Report { adimlar: steps, degisen, uyarilar: warn })
 }
 
 #[cfg(test)]

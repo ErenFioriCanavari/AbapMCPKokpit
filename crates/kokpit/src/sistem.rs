@@ -1,6 +1,6 @@
 //! Yeni SAP sistemi ekleme: müşteri klasörünü kurar veya var olan müşteriye ikinci bağlantı ekler.
 
-use crate::{adt, ayar, bilgi, dosya, kurulum, musteri};
+use crate::{adt, ayar, bilgi, dosya, esitle, kit, kurulum, musteri};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -319,9 +319,17 @@ pub fn refresh_rules(md: &str, c: &musteri::Customer) -> String {
             Some(n) if !adt.is_empty() && !c.systems.iter().any(|s| s.name == n && s.launcher != adt::LAUNCHER) => {
                 (!std::mem::replace(&mut written, true)).then(|| format!("{joined}{eol}"))
             }
-            _ => Some(line.to_string()),
+            Some(n) => Some(c.systems.iter().find(|s| s.name == n).map_or(line.to_string(), |s| with_client(line, &s.client))),
+            None => Some(line.to_string()),
         }
     }).collect()
+}
+
+/// Kokpit'in yazdığı bağlantı satırındaki ilk `, client 100` değerini yeniler.
+fn with_client(line: &str, client: &str) -> String {
+    const KEY: &str = "), client ";
+    let at = line.find(KEY).map(|i| i + KEY.len()).filter(|i| line.get(*i..i + 3).is_some_and(|x| x.bytes().all(|b| b.is_ascii_digit())));
+    at.map_or(line.to_string(), |i| format!("{}{client}{}", &line[..i], &line[i + 3..]))
 }
 
 /// Var olan CLAUDE.md'de "## Sistem" bölümünün sonuna satır ekler; bölüm yoksa dosyanın sonuna.
@@ -552,7 +560,7 @@ fn expect_with_client(expect: &str, client: &str) -> String {
     format!("{sid}.{client}{}", user.map(|u| format!("/{u}")).unwrap_or_default())
 }
 
-/// Sistemin client'ını değiştirir (.env veya --client; varsa --expect ve CLAUDE.md ile birlikte).
+/// Sistemin client'ını değiştirir (.env veya --client; varsa --expect, CLAUDE.md ve AGENTS.md ile birlikte).
 pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, client: &str) -> Result<(), String> {
     let client = client.trim();
     check_client(client)?;
@@ -605,7 +613,31 @@ pub fn set_client(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, cli
             let _ = write(&rules, &text);
         }
     }
-    Ok(())
+    sync_agents(kokpit_dir, id, &dir, &s, &s.url, client, adt::language_of(&s))
+}
+
+/// AGENTS.md'nin bağlantı tablosu bu sistemi (`old`: değişmeden önceki hâli) gösteriyorsa yeni değerleri yazar.
+/// Başka bir sistemi gösteren tabloya dokunulmaz.
+fn sync_agents(kokpit_dir: &Path, id: &str, dir: &Path, old: &musteri::System, url: &str, client: &str, lang: &str) -> Result<(), String> {
+    let path = dir.join("AGENTS.md");
+    let Some(text) = dosya::read_text(&path) else { return Ok(()) };
+    let own = bilgi::without_block(&text);
+    let same_url = bilgi::address(&bilgi::cell(&own, "ADT URL")) == bilgi::address(&old.url);
+    if !same_url || bilgi::cell(&own, adt::CLIENT_ROW).get(..3) != Some(old.client.as_str()) {
+        return Ok(());
+    }
+    let mut new = adt::set_cell(&text, adt::CLIENT_ROW, &format!("{client} / {lang}")).unwrap_or_else(|| text.clone());
+    if bilgi::address(url) != bilgi::address(&old.url) {
+        new = adt::set_cell(&new, "ADT URL", url).unwrap_or(new);
+        if !kit::host(url).eq_ignore_ascii_case(&kit::host(&old.url)) {
+            new = esitle::moved(&new, true);
+        }
+    }
+    if new == text {
+        return Ok(());
+    }
+    dosya::backup(kokpit_dir, id, &path)?;
+    write(&path, &new)
 }
 
 /// Sistemin SAP oturum dilini değiştirir (--language veya config.json); AGENTS.md bu sistemi tanımlıyorsa oradaki satırı da.
@@ -629,14 +661,7 @@ pub fn set_language(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, l
         dosya::backup(kokpit_dir, id, &path)?;
         write(&path, &pretty(&mcp))?;
     }
-    let agents = dir.join("AGENTS.md");
-    let Some(old) = dosya::read_text(&agents) else { return Ok(()) };
-    let own = bilgi::without_block(&old);
-    let ours = bilgi::address(&bilgi::cell(&own, "ADT URL")) == bilgi::address(&s.url) && bilgi::cell(&own, adt::CLIENT_ROW).starts_with(&s.client);
-    match adt::set_cell(&old, adt::CLIENT_ROW, &format!("{} / {lang}", s.client)).filter(|new| ours && *new != old) {
-        Some(new) => write(&agents, &new),
-        None => Ok(()),
-    }
+    sync_agents(kokpit_dir, id, &dir, &s, &s.url, &s.client, &lang)
 }
 
 /// Zemin rengine göre okunur yazı rengi (WCAG göreli parlaklık).
@@ -757,20 +782,25 @@ pub fn set_painting(mcp_dir: &Path, kokpit_dir: &Path, on: bool) -> Result<Vec<S
 }
 
 pub fn set_address(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, url: &str) -> Result<(), String> {
-    let path = mcp_dir.join(id).join(".mcp.json");
+    let s = musteri::find_system(&musteri::find(mcp_dir, id)?, system)?;
+    let dir = mcp_dir.join(id);
+    let sync = || sync_agents(kokpit_dir, id, &dir, &s, url, &s.client, adt::language_of(&s));
+    let path = dir.join(".mcp.json");
     let mut mcp: Value = dosya::read_text(&path).and_then(|t| serde_json::from_str(&t).ok()).ok_or(".mcp.json okunamadı")?;
     let args = mcp["mcpServers"][system]["args"].as_array_mut().ok_or("Sunucunun args listesi yok")?;
     if let Some(i) = args.iter().position(|a| a == "--url").filter(|i| i + 1 < args.len()) {
         args[i + 1] = json!(url);
         dosya::backup(kokpit_dir, id, &path)?;
-        return write(&path, &pretty(&mcp));
+        write(&path, &pretty(&mcp))?;
+        return sync();
     }
-    let env = mcp_dir.join(id).join(".env");
+    let env = dir.join(".env");
     if dosya::read_env(&env).has_plain_password {
         return Err(".env dosyasında açık şifre var; adres güncellenmedi.".into());
     }
     dosya::backup(kokpit_dir, id, &env)?;
-    dosya::set_env_value(&env, "SAP_URL", url)
+    dosya::set_env_value(&env, "SAP_URL", url)?;
+    sync()
 }
 
 #[cfg(test)]

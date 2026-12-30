@@ -572,6 +572,33 @@ mod tests {
     }
 
     #[test]
+    fn agents_tablosu_vsp_duzenlemesini_izler() {
+        let (d, k) = kur("tablo-vsp");
+        let yok = |_: &str, _: &str| -> Result<(), String> { panic!("kayıt yok") };
+        let tablo = "# Ornek\r\n\r\n| Alan | Değer |\r\n|---|---|\r\n| MCP bağlantı kimliği | SAP-Dev |\r\n| SID | <SID> |\r\n| ADT URL | https://10.0.0.1:44300 |\r\n| Client / dil | 100 / TR |\r\n\r\nson\r\n";
+        fs::write(d.0.join("Ornek/AGENTS.md"), tablo).unwrap();
+        // Tablo SAP-Dev'i gösterir; başka sistemin değişmesi onu etkilemez.
+        update_system(&d.0, &k, "Ornek", "SAP-Test", &sistem("SAP-Test", "https://10.0.0.2:44300", "210", "ABC"), yok).unwrap();
+        assert_eq!(oku(&d, "Ornek/AGENTS.md"), tablo);
+        update_system(&d.0, &k, "Ornek", "SAP-Dev", &sistem("SAP-Dev", "https://10.0.0.1:44300", "300", "ABC"), yok).unwrap();
+        let yeni = tablo.replace("100 / TR", "300 / TR");
+        assert_eq!(oku(&d, "Ornek/AGENTS.md"), yeni);
+        // Adres, client ve dil birlikte değişir.
+        let r = EditSystem { dil: "EN".into(), ..sistem("SAP-Dev", "https://10.0.0.9:44300", "400", "ABC") };
+        update_system(&d.0, &k, "Ornek", "SAP-Dev", &r, yok).unwrap();
+        assert_eq!(oku(&d, "Ornek/AGENTS.md"), yeni.replace("10.0.0.1", "10.0.0.9").replace("300 / TR", "400 / EN"));
+
+        // Client değişikliğinden sonra sap-adt'ye geçiş takılmaz.
+        fs::create_dir_all(k.join("bin")).unwrap();
+        fs::write(k.join("bin").join(adt::SERVER_FILE), "sahte").unwrap();
+        delete_system(&d.0, &k, "Ornek", "SAP-Prod", |_| Ok(())).unwrap();
+        let m = oku(&d, "Ornek/.mcp.json").replacen("\"--read-only\"", "\"--read-only\", \"--user\", \"KUL\"", 1);
+        fs::write(d.0.join("Ornek/.mcp.json"), m).unwrap();
+        adt::migrate_with(&d.0, &k, "Ornek", &adt::Migration { sid: "ABC".into() }, |_| Ok(Some(adt::tests::sert()))).unwrap();
+        assert!(oku(&d, "Ornek/AGENTS.md").contains("| Client / dil | 400 / EN |"));
+    }
+
+    #[test]
     fn hatali_duzenleme_hicbir_seyi_degistirmez() {
         let (d, k) = kur("hatali");
         let once = (oku(&d, "Ornek/.mcp.json"), oku(&d, "Ornek/.env"));

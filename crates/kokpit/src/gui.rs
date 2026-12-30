@@ -39,7 +39,7 @@ struct Saved {
 
 #[derive(Serialize, Default, Debug)]
 pub struct Outcome {
-    /// giris | elle (kullanıcı tamamlar) | red (SAP kabul etmedi) | sec (kayıt seçilmeli) | onay (canlı sistem)
+    /// giris | elle (kullanıcı tamamlar) | kapali (elle; sunucuda scripting kapalı) | red (SAP kabul etmedi) | sec (kayıt seçilmeli) | onay (canlı sistem)
     pub durum: &'static str,
     pub mesaj: String,
     /// `sec` için SAP Logon kayıtları; en olası olan önce.
@@ -103,7 +103,8 @@ fn find(url: &str, sid: &str, list: &[GuiSystem], resolve: impl Fn(&str) -> Vec<
 }
 
 /// Sistemi SAP GUI'de açar. `approved`: canlı sistem için kullanıcı onay verdi. `choice`: kullanıcının seçtiği kayıt.
-pub fn open(dir: &Path, s: &System, approved: bool, choice: Option<&str>) -> Result<Outcome, String> {
+/// `retry`: sunucuda scripting'in kapalı olduğu hatırlansa da yeniden bakılır.
+pub fn open(dir: &Path, s: &System, approved: bool, choice: Option<&str>, retry: bool) -> Result<Outcome, String> {
     if s.live && !approved {
         return Ok(outcome("onay", ""));
     }
@@ -143,7 +144,8 @@ pub fn open(dir: &Path, s: &System, approved: bool, choice: Option<&str>) -> Res
     // Reddedilmiş veya başka kullanıcıya ait şifre gönderilmez: hesap kilitlenebilir.
     let password = cred.filter(|c| !s.giris_red && !c.password.is_empty() && c.user.eq_ignore_ascii_case(&user)).map(|c| c.password);
     let login = Login { entry: &entry, sid: &sid, client: &s.client, user: &user, password: password.as_deref() };
-    if now() - saved.script_kapali > RETRY {
+    let mut server_off = !retry && now() - saved.script_kapali <= RETRY;
+    if !server_off {
         match std::thread::scope(|t| t.spawn(|| scripted(&bin, &login)).join()).unwrap_or(Err(Stop::NoScript { server: false })) {
             Ok(o) => {
                 if o.durum == "red" {
@@ -152,13 +154,20 @@ pub fn open(dir: &Path, s: &System, approved: bool, choice: Option<&str>) -> Res
                 return Ok(o);
             }
             Err(Stop::Fail(e)) => return Err(e),
-            Err(Stop::NoScript { server }) if server => save(dir, &key, |x| x.script_kapali = now()),
-            Err(Stop::NoScript { .. }) => {}
+            Err(Stop::NoScript { server: true }) => {
+                server_off = true;
+                save(dir, &key, |x| x.script_kapali = now());
+            }
+            Err(Stop::NoScript { server: false }) => {}
         }
     }
     let args = shortcut_args(&login)?;
     Command::new(bin.join("sapshcut.exe")).raw_arg(args).spawn().map_err(|e| format!("SAP GUI açılamadı: {e}"))?;
-    Ok(outcome("elle", "Şifreyi Kokpit yazamadı: SAP GUI Scripting kapalı veya izin verilmedi. Client ve kullanıcı dolu geldi; şifreyi siz yazın."))
+    Ok(if server_off {
+        outcome("kapali", "Client ve kullanıcı dolu geldi; şifreyi siz yazın. Bu SAP sunucusunda SAP GUI Scripting kapalı olduğu için Kokpit şifreyi yazamıyor. Basis ekibi RZ11'de sapgui/user_scripting parametresini TRUE yaparsa Yeniden dene'ye basın.")
+    } else {
+        outcome("elle", "Şifreyi Kokpit yazamadı: bu bilgisayarda SAP GUI Scripting kapalı veya izin verilmedi. Client ve kullanıcı dolu geldi; şifreyi siz yazın.")
+    })
 }
 
 fn install_dir() -> Option<PathBuf> {
