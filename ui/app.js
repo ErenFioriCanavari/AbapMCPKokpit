@@ -1403,7 +1403,7 @@ function renderStatus() {
           const why = PARTS.filter(([k]) => r[k].neden).map(([k, ad]) => `<li><b>${ad}:</b> ${esc(TR(r[k].neden))}</li>`).join('');
           return `<tr><td><button class="link" data-view="${esc(r.id)}">${esc(r.id)}</button></td>${PARTS.map(([k]) => cell(r[k])).join('')}</tr>${why ? `<tr class="why"><td colspan="${PARTS.length + 1}"><ul>${why}</ul></td></tr>` : ''}`;
         }).join('')}</tbody></table>
-      <p class="usage-note"><b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.</p>`);
+      <p class="usage-note"><b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, ADT'siz sistem, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.</p>`);
 }
 
 async function repairAll(button) {
@@ -3378,7 +3378,7 @@ function editSystemDialog(c, s, server = false) {
     ${formField(s.live || rfc ? T('Sunucu') : T('Sunucu (yalnızca IP veya ad yazarsanız port aranır)'), 'es-url', s.url)}
     <div class="${adt ? 'form-2' : 'form-3'}">${adt ? '' : formField(T('SID (boş olabilir)'), 'es-sid', s.sid)}<label class="field"><span>Client</span><div class="input">${clientInput('es-client', s.client)}</div></label>
       <label class="field"><span>Oturum dili</span><div class="input">${langSelect('es-lang', s.dil, s.bilgi?.diller)}</div></label></div>
-    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? T('Şifreyi değiştir') : T('Şifre gir')}</b> butonuyla değişir.${adt ? '' : T(' SID doluysa Claude yalnızca o sisteme bağlanır.')}</p>
+    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? T('Şifreyi değiştir') : T('Şifre gir')}</b> butonuyla değişir.${adt || rfc ? '' : T(' SID doluysa Claude yalnızca o sisteme bağlanır.')}</p>
     ${s.readOnly ? '' : T`<div class="note warn">${ICON.err}<div>Bu bağlantıda yazma izni açık. Adresi veya client'ı değiştirirseniz izin yeni sistemde de geçerli olur.</div></div>`}`,
   async (el) => {
     const ad = adt ? s.name : el('es-name').value.trim();

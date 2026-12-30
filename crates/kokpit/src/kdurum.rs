@@ -73,7 +73,7 @@ pub fn list(root: &Path) -> Vec<Row> {
         Row {
             kurallar: rules(root, &c),
             ajanlar: folder(root, &c, ".claude\\agents"),
-            beceriler: folder(root, &c, ".claude\\skills"),
+            beceriler: if kit::folders(&c).contains(&".claude\\skills") { folder(root, &c, ".claude\\skills") } else { Part::none() },
             bilgi: info(root, &c),
             id: c.id,
         }
@@ -86,6 +86,18 @@ mod tests {
     use crate::dosya::tests::Gecici;
     use crate::{onarim, tasi};
     use std::fs;
+
+    #[test]
+    fn adtsiz_musteride_beceri_beklenmez() {
+        let d = Gecici::new("kdurum-rfc");
+        let a = d.0.join("Eski");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join(".mcp.json"), r#"{"mcpServers":{"SAP-Dev":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:_YokRfc:SAP-Dev","--sap-rfc","--url","http://dev.ornek.local:8000","--client","100","--insecure","--read-only","--language","TR"]}}}"#).unwrap();
+        let r = onarim::setup(&d.0, &d.0.join("_kokpit"), "Eski").unwrap();
+        assert!(r.adimlar.iter().all(|s| s.durum != "eksik"), "{r:?}");
+        let r = list(&d.0).into_iter().find(|r| r.id == "Eski").unwrap();
+        assert_eq!((r.kurallar.durum, r.ajanlar.durum, r.beceriler.durum), ("tamam", "tamam", "yok"), "{r:?}");
+    }
 
     #[test]
     fn eksikler_bulunur_ve_yeniden_kurunca_kapanir() {

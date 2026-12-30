@@ -172,14 +172,17 @@ pub fn table_structure(c: &dyn Caller, name: &str) -> Result<String, SapError> {
 
 pub fn read_table(c: &dyn Caller, table: &str, fields: &[String], filter: Option<&str>, max_rows: Option<u32>) -> Result<String, SapError> {
     let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
-    let (cols, data) = rows(c, table, &fields, filter.unwrap_or(""), max_rows.unwrap_or(100).clamp(1, MAX_ROWS)).map_err(|e| match e.code.as_str() {
-        "DATA_BUFFER_EXCEEDED" => SapError::new(&e.code, "Satır 512 karakter sınırını aşıyor; daha az alan isteyin."),
-        _ => e,
-    })?;
+    let max = max_rows.unwrap_or(100).clamp(1, MAX_ROWS);
+    let (cols, data) = match rows(c, table, &fields, filter.unwrap_or(""), max) {
+        Err(e) if e.code == "TABLE_NOT_AVAILABLE" => return Ok(missing(&norm(table))),
+        Err(e) if e.code == "DATA_BUFFER_EXCEEDED" => return Err(SapError::new(&e.code, "Satır 512 karakter sınırını aşıyor; daha az alan isteyin.")),
+        r => r?,
+    };
     if data.is_empty() {
         return Ok("Kayıt yok".into());
     }
-    Ok(std::iter::once(cols.join("|")).chain(data.iter().map(|r| r.join("|"))).collect::<Vec<_>>().join("\n"))
+    let more = (data.len() >= max as usize).then(|| format!("(ilk {max} kayıt; daha fazlası olabilir)"));
+    Ok(std::iter::once(cols.join("|")).chain(data.iter().map(|r| r.join("|"))).chain(more).collect::<Vec<_>>().join("\n"))
 }
 
 #[derive(Debug, Default)]
@@ -261,6 +264,7 @@ pub(crate) mod tests {
         assert_eq!(read_function(&sahte(vec![tablo(&[], &[])]), "zyok").unwrap(), "ZYOK bulunamadı");
         assert_eq!(read_class(&sahte(vec![tablo(&[], &[])]), "zyok").unwrap(), "ZYOK bulunamadı");
         assert_eq!(table_structure(&sahte(vec![hata("NOT_FOUND")]), "zyok").unwrap(), "ZYOK bulunamadı");
+        assert_eq!(read_table(&sahte(vec![hata("TABLE_NOT_AVAILABLE")]), "zyok", &[], None, None).unwrap(), "ZYOK bulunamadı");
         assert_eq!(read_source(&sahte(vec![hata("PERMISSION_ERROR")]), "z").unwrap_err().code, "PERMISSION_ERROR");
     }
 
@@ -294,6 +298,10 @@ pub(crate) mod tests {
             assert_eq!(read_table(&s, "t", &[], None, Some(istek)).unwrap(), "Kayıt yok");
             assert_eq!(deger(&s, 0, "ROWCOUNT"), Value::Text(giden.into()));
         }
+        // Sınıra gelen sonuç bütün tablo sanılmasın.
+        let iki = || sahte(vec![tablo(&[("A", 0, 1)], &["1", "2"])]);
+        assert_eq!(read_table(&iki(), "t", &[], None, Some(2)).unwrap(), "A\n1\n2\n(ilk 2 kayıt; daha fazlası olabilir)");
+        assert_eq!(read_table(&iki(), "t", &[], None, Some(3)).unwrap(), "A\n1\n2");
         assert!(read_table(&sahte(vec![hata("DATA_BUFFER_EXCEEDED")]), "t", &[], None, None).unwrap_err().message.contains("daha az alan"));
     }
 

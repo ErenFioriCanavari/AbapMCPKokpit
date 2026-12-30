@@ -1023,7 +1023,7 @@
   "Bağlantı ve ayarlar": "Connection and settings",
   "Kuralların, ajanların ve müşteri bilgisinin Claude'a gerçekten ulaşıp ulaşmadığı.": "Whether the rules, agents and customer information really reach Claude.",
   "Yeniden denetle": "Check again",
-  "<b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.": "<b>None</b> means that this connection type does not have it (Public Cloud, VS Code extension only). Empty customer information is filled in when the system information is read from SAP.",
+  "<b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, ADT'siz sistem, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.": "<b>None</b> means that this connection type does not have it (Public Cloud, system without ADT, VS Code extension only). Empty customer information is filled in when the system information is read from SAP.",
   "{0} müşterinin hepsinde eksik yok.": "Nothing is missing at any of the {0} {0:customer|customers}.",
   "{0} müşteriden {1} tanesinde eksik var.": "Something is missing at {1} of {0} customers.",
   "Hepsini düzelt ({0})": "Fix all ({0})",
@@ -1602,6 +1602,7 @@
   "SAP isteği reddetti (HTTP {0}): SICF'te {1} servisi kapalı veya kullanıcının yetkisi (S_ICF, S_RFC) eksik olabilir.": "SAP refused the request (HTTP {0}): the {1} service may be inactive in SICF, or the user may lack authorization (S_ICF, S_RFC).",
   "Sunucu başka bir sayfaya yönlendirdi; kullanıcı ve şifreyle giriş kapalı olabilir (SSO).": "The server redirected to another page; login with user and password may be disabled (SSO).",
   "SAP beklenmeyen bir yanıt verdi (HTTP {0}).": "SAP returned an unexpected response (HTTP {0}).",
+  "SAP'nin yanıtı UTF-8 değil; Türkçe harfler bozulmasın diye kullanılmadı.": "The SAP response is not UTF-8; it was not used, so that Turkish letters are not corrupted.",
   "SAP'den beklenmeyen bir yanıt geldi (SOAP yanıtı değil veya yarım).": "SAP returned an unexpected response (not SOAP, or incomplete).",
   "SAP hatası: {0}{1}": "SAP error: {0}{1}"
  }

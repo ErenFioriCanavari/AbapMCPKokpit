@@ -16,7 +16,7 @@ fn catalog() -> Value {
         tool("read_source", "Program veya include kaynağını satır numaralarıyla okur.", json!({ "name": s("Program veya include adı") }), &["name"]),
         tool("read_function", "Fonksiyon modülünün kaynağını okur.", json!({ "name": s("Fonksiyon adı") }), &["name"]),
         tool("read_class", "Sınıfın include'larını metot adlarıyla listeler; her include read_source ile okunur.", json!({ "name": s("Sınıf adı") }), &["name"]),
-        tool("find_objects", "Nesne dizininde (TADIR) arar; en fazla 200 nesne döner.",
+        tool("find_objects", "Nesne dizininde (TADIR) arar; en fazla 200 nesne döner. Fonksiyon modülleri burada yoktur; onlar read_function ile aranır.",
             json!({ "pattern": s("Nesne adı; * joker"), "type": s("PROG, FUGR, CLAS, TABL ..."), "package": s("Paket") }), &["pattern"]),
         tool("table_structure", "Tablo veya yapının alanlarını gösterir.", json!({ "name": s("Tablo veya yapı adı") }), &["name"]),
         tool("read_table", "Tablo kayıtlarını okur; satır en fazla 512 karakter, en fazla 1000 kayıt (varsayılan 100).", json!({

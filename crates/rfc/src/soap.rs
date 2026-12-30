@@ -102,17 +102,17 @@ impl Client {
     }
 
     /// (HTTP kodu, gövde)
-    fn post(&self, body: &str) -> Result<(String, String), SapError> {
+    fn post(&self, body: &str) -> Result<(String, Vec<u8>), SapError> {
         let net = |m: String| SapError::new("NETWORK", m);
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        // Yönlendirme izlenmez, yineleme yoktur. Şifre komut satırında görünmesin diye ayarlar girişten okunur.
+        // Yönlendirme izlenmez, vekil sunucu kullanılmaz, yineleme yoktur. Şifre komut satırında görünmesin diye ayarlar girişten okunur.
         let mut child = Command::new(Path::new(&root).join("System32").join("curl.exe"))
             .args(["-q", "-sS", "--basic", "--proto", "=https,http", "--ssl-revoke-best-effort", "--connect-timeout", "10", "--max-time", "60"])
             .args(["-w", "\n%{http_code}", "-K", "-"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW)
             .spawn().map_err(|e| net(format!("curl başlatılamadı: {e}")))?;
         let mut config = format!(
-            "url = {}\nuser = {}\nheader = \"Content-Type: text/xml; charset=utf-8\"\nheader = \"SOAPAction: {NS}\"\ndata-binary = {}\n",
+            "globoff\nnoproxy = \"*\"\nurl = {}\nuser = {}\nheader = \"Content-Type: text/xml; charset=utf-8\"\nheader = \"SOAPAction: {NS}\"\ndata-binary = {}\n",
             quote(&self.endpoint), quote(&format!("{}:{}", self.conn.user, self.conn.password)), quote(body)
         );
         if self.conn.insecure {
@@ -123,14 +123,14 @@ impl Client {
         if !matches!(sent, Some(Ok(()))) {
             return Err(net("İstek gönderilemedi.".into()));
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let (body, code) = text.rsplit_once('\n').unwrap_or(("", ""));
+        let mut body = out.stdout;
+        let code = body.iter().rposition(|b| *b == b'\n').map(|i| String::from_utf8_lossy(&body.split_off(i)).trim().to_string()).unwrap_or_default();
         if !out.status.success() || code == "000" {
             let e = String::from_utf8_lossy(&out.stderr);
             let e = e.lines().next().unwrap_or("").trim_start_matches("curl: ");
             return Err(net(format!("SAP'ye ulaşılamadı ({e}). VPN bağlantısını ve adresi kontrol edin.")));
         }
-        Ok((code.to_string(), body.to_string()))
+        Ok((code, body))
     }
 }
 
@@ -143,12 +143,16 @@ impl Caller for Client {
         let (code, body) = self.post(&envelope(fm, params))?;
         let http = |m: String| Err(SapError::new(&format!("HTTP_{code}"), m));
         match code.as_str() {
-            "200" => parse(&body, fm),
+            // Kod sayfası farklıysa Türkçe harfler sessizce bozulurdu.
+            "200" => match String::from_utf8(body) {
+                Ok(b) => parse(&b, fm),
+                Err(_) => Err(SapError::new("BAD_RESPONSE", "SAP'nin yanıtı UTF-8 değil; Türkçe harfler bozulmasın diye kullanılmadı.")),
+            },
             "401" => {
                 self.rejected.store(true, Ordering::Relaxed);
                 Err(refused())
             }
-            _ if body.contains("Fault>") => parse(&body, fm),
+            _ if String::from_utf8_lossy(&body).contains("Fault>") => parse(&String::from_utf8_lossy(&body), fm),
             "403" | "404" => http(format!("SAP isteği reddetti (HTTP {code}): SICF'te {PATH} servisi kapalı veya kullanıcının yetkisi (S_ICF, S_RFC) eksik olabilir.")),
             c if c.starts_with('3') => http("Sunucu başka bir sayfaya yönlendirdi; kullanıcı ve şifreyle giriş kapalı olabilir (SSO).".into()),
             _ => http(format!("SAP beklenmeyen bir yanıt verdi (HTTP {code}).")),
@@ -273,9 +277,10 @@ mod tests {
     }
 
     /// `ms` boyunca her isteğe aynı yanıtı veren sahte sunucu; gelen istekleri döner.
-    fn serve(status: &'static str, body: String, ms: u128) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn serve(status: &'static str, body: impl Into<Vec<u8>>, ms: u128) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
+        let body = body.into();
         (url, std::thread::spawn(move || {
             l.set_nonblocking(true).unwrap();
             let (mut got, start) = (vec![], Instant::now());
@@ -294,7 +299,8 @@ mod tests {
                     if n == 0 || done { break; }
                 }
                 got.push(String::from_utf8_lossy(&all).to_string());
-                write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                s.write_all(&body).unwrap();
             }
             got
         }))
@@ -360,11 +366,37 @@ mod tests {
     #[test]
     fn servis_kapali() {
         for status in ["403 Forbidden", "404 Not Found"] {
-            let (url, h) = serve(status, "<html>gizlenen sayfa</html>".into(), 1000);
+            let (url, h) = serve(status, "<html>gizlenen sayfa</html>", 1000);
             let e = Client::new(conn(&url)).unwrap().call("ZFM", &[]).unwrap_err();
             assert!(e.message.contains("/sap/bc/soap/rfc"), "{e:?}");
             h.join().unwrap();
         }
+    }
+
+    /// Vekil sunucu ayarı şifreyi SAP'den başka bir yere göndermez.
+    #[test]
+    fn vekil_sunucu_kullanilmaz() {
+        let (vekil, h) = serve("403 Forbidden", "", 1500);
+        std::env::set_var("HTTP_PROXY", &vekil);
+        let e = Client::new(conn("http://sap.ornek.invalid:8000")).unwrap().call("ZFM", &[]).unwrap_err();
+        std::env::remove_var("HTTP_PROXY");
+        assert_eq!((e.code.as_str(), h.join().unwrap().len()), ("NETWORK", 0), "{e:?}");
+    }
+
+    /// Başka kod sayfasındaki yanıtta Türkçe harfler sessizce bozulmaz.
+    #[test]
+    fn utf8_olmayan_yanit() {
+        let mut govde = yanit("<F.Response><S><item><LINE>WRITE '?'.</LINE></item></S></F.Response>").into_bytes();
+        let i = govde.windows(3).position(|w| w == b"'?'").unwrap() + 1;
+        govde[i] = 0xFE;
+        let (url, h) = serve("200 OK", govde, 1000);
+        let e = Client::new(conn(&url)).unwrap().call("F", &[]).unwrap_err();
+        assert!(e.code == "BAD_RESPONSE" && e.message.contains("UTF-8"), "{e:?}");
+        h.join().unwrap();
+        // Hata sayfasının kod sayfası, asıl nedeni gizlemez.
+        let (url, h) = serve("401 Unauthorized", vec![0xFE], 1000);
+        assert_eq!(Client::new(conn(&url)).unwrap().call("F", &[]).unwrap_err().code, AUTH);
+        h.join().unwrap();
     }
 
     #[test]

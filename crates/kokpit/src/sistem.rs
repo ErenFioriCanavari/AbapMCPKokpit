@@ -302,7 +302,7 @@ fn role_text(rol: &str) -> &'static str {
 fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) -> String {
     let place = if own { "`.mcp.json` dosyasında" } else { "bu klasördeki `.env` dosyasında" };
     let last = if r.tur == musteri::RFC {
-        "- ADT'si olmayan sistem: bağlantı SOAP-RFC ile yalnızca okur, salt okunurdur.\n".to_string()
+        format!("{RFC_LINE}\n")
     } else {
         format!("{PACKAGE_LINE}{}.\n", package_text(&r.paketler))
     };
@@ -314,6 +314,7 @@ fn rules_text(id: &str, server: &str, target: &str, r: &NewSystem, own: bool) ->
     )
 }
 
+pub const RFC_LINE: &str = "- ADT'si olmayan sistem: bağlantı SOAP-RFC ile yalnızca okur, salt okunurdur.";
 const PACKAGE_LINE: &str = "- İzin verilen paketler: ";
 const SERVER_LINES: [&str; 2] = ["- Bağlantı: MCP sunucusu `", "- Ek bağlantı: MCP sunucusu `"];
 
@@ -907,6 +908,25 @@ mod tests {
         assert!(c.problems.is_empty() && c.systems[1].live && c.systems[1].launcher == musteri::RFC, "{:?}", c.problems);
         assert!(!dir.join("tools").exists() && !dir.join(".env").exists());
         assert!(add(&d.0, &k, &NewSystem { tur: "baska".into(), ..rfc_req("Z", "Dev", u) }, |_, _, _| Ok(())).is_err());
+    }
+
+    /// Tür yanlış seçilip silinirse "yalnızca okur" kuralı ADT'li bağlantıya kalmaz.
+    #[test]
+    fn rfc_silinince_kurali_da_gider() {
+        let (d, k) = kur("rfc-sil");
+        let ok = |_: &str, _: &str, _: &str| Ok(());
+        let md = || fs::read_to_string(d.0.join("R/CLAUDE.md")).unwrap();
+        let sil = |s: &str| crate::duzenle::delete_system(&d.0, &k, "R", s, |_| Ok(())).unwrap();
+        for (rol, url) in [("Dev", "http://10.0.0.2:8000"), ("Test", "http://10.0.0.3:8000")] {
+            add(&d.0, &k, &rfc_req("R", rol, url), ok).unwrap();
+        }
+        fs::write(d.0.join("R/CLAUDE.md"), md() + "- benim notum\n").unwrap();
+        sil("SAP-Dev");
+        assert!(md().contains(RFC_LINE), "{}", md());
+        sil("SAP-Test");
+        assert!(!md().contains(RFC_LINE) && md().contains("- benim notum"), "{}", md());
+        add(&d.0, &k, &req("R", "Dev", "https://10.0.0.1:44300"), ok).unwrap();
+        assert!(!md().contains("SOAP-RFC"), "{}", md());
     }
 
     #[test]

@@ -105,7 +105,11 @@ pub fn delete_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
     }
     // Yalnızca Kokpit'in yazdığı bağlantı satırı silinir, elle yazılmış kurallar kalır.
     edit_text(&dir.join("CLAUDE.md"), |md| {
-        let own = [format!("- Bağlantı: MCP sunucusu `{system}`"), format!("- Ek bağlantı: MCP sunucusu `{system}`")];
+        let mut own = vec![format!("- Bağlantı: MCP sunucusu `{system}`"), format!("- Ek bağlantı: MCP sunucusu `{system}`")];
+        // Son ADT'siz bağlantı da gittiyse "yalnızca okur" kuralı sonradan eklenecek ADT'li sisteme kalmasın.
+        if s.launcher == musteri::RFC && c.systems.len() == 1 {
+            own.push(crate::sistem::RFC_LINE.into());
+        }
         md.split_inclusive('\n').filter(|l| !own.iter().any(|o| l.starts_with(o.as_str()))).collect()
     });
     if let Some(e) = forget_target.and_then(|t| forget(&t).err()) {
