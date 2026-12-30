@@ -536,6 +536,7 @@ mod tests {
         assert!(i.eksik.is_empty(), "{:?}", i.eksik);
         // Reddedilen giriş, kendiliğinden yeniden denenmesin diye aynı iletiyle döner.
         let e = |code: &str| rfc_info(&s, Err(rfc::SapError { code: code.into(), message: "m".into() })).unwrap_err();
+        assert!(uygulama::LOGIN_REJECTED.contains("client")); // yanlış client da aynı yanıtı verir
         assert_eq!((e(rfc::AUTH).as_str(), e("NETWORK").as_str()), (uygulama::LOGIN_REJECTED, "m"));
         let bos = rfc::tools::SystemInfo { sid: String::new(), database: String::new(), kernel: String::new(), components: vec![] };
         assert!(rfc_info(&s, Ok(bos)).is_err());

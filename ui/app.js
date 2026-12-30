@@ -2016,7 +2016,7 @@ function sysInfo(c, s) {
   if (!i) {
     if (!s.credTarget) return { row: '' };
     const why = !s.credSaved ? T('Önce şifreyi girin; ilk başarılı girişte okunur.')
-      : s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; önce şifreyi değiştirin.</span>')
+      : s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; kullanıcıyı, şifreyi ve client\'ı kontrol edin.</span>')
       : s.live ? T('Canlı sistem olduğu için kendiliğinden okunmaz; okumadan önce onay istenir.') : T('İlk bağlantıda okunur ve müşterinin kurallarına yazılır.');
     return { row: T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
       <div class="row-label">Sistem bilgileri henüz okunmadı</div><div class="row-desc">${why}</div></div>${s.credSaved ? button(T('Şimdi oku')) : ''}</div>` };

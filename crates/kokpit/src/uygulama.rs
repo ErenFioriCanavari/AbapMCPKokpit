@@ -248,7 +248,7 @@ pub struct Conn {
 }
 
 /// Girişin reddedildiğini belirten hata; kendiliğinden yeniden denenmez.
-pub const LOGIN_REJECTED: &str = "SAP kullanıcı veya şifreyi kabul etmedi. Hesap kilitlenmesin diye yeniden denenmedi.";
+pub const LOGIN_REJECTED: &str = "SAP girişi kabul etmedi: kullanıcı, şifre veya client yanlış olabilir. Hesap kilitlenmesin diye yeniden denenmedi.";
 
 /// Sistemin kasadaki şifresiyle bağlantı bilgisi.
 pub fn connect(s: &System) -> Result<Conn, String> {
