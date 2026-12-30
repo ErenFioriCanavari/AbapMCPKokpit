@@ -112,20 +112,27 @@ fn open_vscode(exe: &Path, ws: &Path) -> Result<(), String> {
     }
 }
 
-/// PowerShell'in Claude'u başlatan parametreleri.
-fn claude_args(dir: &Path, start_script: bool) -> Vec<String> {
+/// Sohbet kimliği komut satırına yazılır: yalnızca harf, rakam ve tire.
+fn check_session(id: &str) -> Result<(), String> {
+    let ok = (8..=64).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if ok { Ok(()) } else { Err("Sohbet kimliği geçersiz.".into()) }
+}
+
+/// PowerShell'in Claude'u başlatan parametreleri. `session`: sürdürülecek sohbet.
+fn claude_args(dir: &Path, start_script: bool, session: Option<&str>) -> Vec<String> {
     let mut v: Vec<String> = ["-NoExit", "-ExecutionPolicy", "Bypass"].map(String::from).to_vec();
     // On-prem müşteride start-claude.ps1 .env'i yalnızca bu sürece yükler.
     if start_script {
         v.extend(["-File".into(), dir.join("start-claude.ps1").to_string_lossy().to_string()]);
+        v.extend(session.into_iter().flat_map(|s| ["--resume".into(), s.into()]));
     } else {
-        v.extend(["-Command".into(), "claude".into()]);
+        v.extend(["-Command".into(), session.map_or("claude".into(), |s| format!("claude --resume {s}"))]);
     }
     v
 }
 
-/// VS Code ve Claude yalnızca müşteri klasöründe açılır; SAP bağlantısı ve kurallar oradadır. `app` yalnızca "klasor" içindir.
-pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Result<String, String> {
+/// VS Code ve Claude yalnızca müşteri klasöründe açılır; SAP bağlantısı ve kurallar oradadır. `app` yalnızca "klasor", `session` yalnızca "claude" içindir.
+pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>, session: Option<&str>) -> Result<String, String> {
     let dir = mcp_dir.join(&c.id);
     match action {
         "vscode" => {
@@ -136,7 +143,8 @@ pub fn run(mcp_dir: &Path, c: &Customer, action: &str, app: Option<&str>) -> Res
         }
         "claude" => {
             let title = format!("Claude · {}", c.id);
-            let ps = claude_args(&dir, c.has_start_script);
+            session.map_or(Ok(()), check_session)?;
+            let ps = claude_args(&dir, c.has_start_script, session);
             if let Some(wt) = windows_terminal() {
                 spawn(
                     Command::new(wt)
@@ -176,7 +184,11 @@ mod tests {
     #[test]
     fn claude_musteri_klasorunde_acilir() {
         let d = Path::new(r"C:\M\A");
-        assert_eq!(claude_args(d, true)[3..], ["-File", r"C:\M\A\start-claude.ps1"]);
-        assert_eq!(claude_args(d, false)[3..], ["-Command", "claude"]);
+        assert_eq!(claude_args(d, true, None)[3..], ["-File", r"C:\M\A\start-claude.ps1"]);
+        assert_eq!(claude_args(d, true, Some("ab-1"))[3..], ["-File", r"C:\M\A\start-claude.ps1", "--resume", "ab-1"]);
+        assert_eq!(claude_args(d, false, Some("ab-1"))[3..], ["-Command", "claude --resume ab-1"]);
+        assert!(check_session("0a1b2c3d-0000-4000-8000-000000000000").is_ok());
+        assert!(["", "--resume-x", "abcdefgh; calc", "abcdefgh`n"].iter().all(|s| check_session(s).is_err()));
+        assert_eq!(claude_args(d, false, None)[3..], ["-Command", "claude"]);
     }
 }

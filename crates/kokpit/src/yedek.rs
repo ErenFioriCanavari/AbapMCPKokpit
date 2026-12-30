@@ -79,27 +79,47 @@ fn load(mcp_dir: &Path, kokpit_dir: &Path, id: &str, name: &str) -> Result<Sourc
     Ok(Source { text, file: b.file, target })
 }
 
-/// Satır satır fark (en uzun ortak alt dizi). Ayar dosyaları küçük olduğu için basit yöntem yeterli.
+/// Satır satır fark, şifreler gizlenerek.
 fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
+    lines(old, new).into_iter().map(|(tur, s)| DiffLine { tur, metin: dosya::mask_secret(s) }).collect()
+}
+
+/// Bundan büyük parçalar satır satır karşılaştırılmaz (tablo belleği): eskisi silinmiş, yenisi eklenmiş gösterilir.
+const MAX_CELLS: usize = 16_000_000;
+
+/// Satır satır fark (en uzun ortak alt dizi). Baştaki ve sondaki aynı satırlar tabloya girmez.
+pub fn lines<'a>(old: &'a str, new: &'a str) -> Vec<(char, &'a str)> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-    let mut t = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let same = |s: &[&'a str]| s.iter().map(|x| (' ', *x)).collect::<Vec<_>>();
+    let mut out = same(&a[..head]);
+    out.extend(middle(&a[head..a.len() - tail], &b[head..b.len() - tail]));
+    out.extend(same(&a[a.len() - tail..]));
+    out
+}
+
+fn middle<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, &'a str)> {
+    if a.len().saturating_mul(b.len()) > MAX_CELLS {
+        return a.iter().map(|s| ('-', *s)).chain(b.iter().map(|s| ('+', *s))).collect();
+    }
+    let mut t = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
             t[i][j] = if a[i] == b[j] { t[i + 1][j + 1] + 1 } else { t[i + 1][j].max(t[i][j + 1]) };
         }
     }
-    let line = |tur, s: &str| DiffLine { tur, metin: dosya::mask_secret(s) };
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
-            out.push(line(' ', a[i]));
+            out.push((' ', a[i]));
             i += 1;
             j += 1;
         } else if i < a.len() && (j == b.len() || t[i + 1][j] >= t[i][j + 1]) {
-            out.push(line('-', a[i]));
+            out.push(('-', a[i]));
             i += 1;
         } else {
-            out.push(line('+', b[j]));
+            out.push(('+', b[j]));
             j += 1;
         }
     }

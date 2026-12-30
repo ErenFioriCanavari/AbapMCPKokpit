@@ -2,9 +2,10 @@
 //!
 //! Yalnızca bu programların bilgisayara yazdığı kayıtlar okunur. Kayıtlardan sayılar, model ve klasör
 //! alınır; SAP bağlantılarına yapılan çağrılardan işlem ve nesne adı da okunur. Sohbet metni, kaynak kod ve
-//! giriş anahtarları alınmaz, hiçbir şey dışarı gönderilmez.
+//! giriş anahtarları alınmaz, hiçbir şey dışarı gönderilmez. Bir değişikliğin kodu yalnızca kullanıcı o satırı
+//! açınca okunur ve saklanmaz (`sap_changes`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -53,6 +54,8 @@ pub struct Session {
     pub istek: u32,
     pub token: u64,
     pub agirlik: f64,
+    /// Müşterinin klasöründe başladı mı? Claude bir sohbeti yalnızca başladığı klasörde sürdürür.
+    pub devam: bool,
 }
 
 /// Bir SAP bağlantısına bir saat içinde yapılan çağrı sayısı.
@@ -66,8 +69,11 @@ pub struct Calls {
 }
 
 /// Claude'un bir SAP bağlantısında yaptığı değişiklik çağrısı.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Change {
+    /// Çağrının Claude kaydındaki kimliği; aynı kayıt yeniden okununca iki kez eklenmez.
+    pub id: String,
+    pub oturum: String,
     pub yer: String,
     pub sunucu: String,
     pub ms: i64,
@@ -137,6 +143,11 @@ fn place(roots: &[PathBuf], names: &Names, cwd: &str) -> String {
     }
 }
 
+/// Claude'un bir klasörün sohbetlerini sakladığı klasörün adı.
+fn project_dir(dir: &Path) -> String {
+    dir.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
 /// Son 31 günde değişen .jsonl kayıtları.
 fn logs(dir: &Path, out: &mut Vec<PathBuf>) {
     let oldest = SystemTime::now() - Duration::from_secs(DAYS * 86_400);
@@ -148,6 +159,41 @@ fn logs(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// Bir sohbetin (alt ajanları dahil) SAP'de değişiklik yapan çağrılarını verir: kimlik, zaman, nesne, girdiler.
+pub fn sap_changes(claude: &Path, session: &str, mut f: impl FnMut(String, i64, String, &Value)) {
+    fn find(dir: &Path, session: &str, inside: bool, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (p, Ok(t)) = (e.path(), e.file_type()) else { continue };
+            let hit = inside || p.file_stem().is_some_and(|n| n == session);
+            if t.is_dir() {
+                find(&p, session, hit, out);
+            } else if hit && p.extension().is_some_and(|x| x == "jsonl") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = vec![];
+    find(&claude.join("projects"), session, false, &mut files);
+    for file in files {
+        each_line(&file, &["\"mcp__SAP-"], |v| {
+            let Some(ms) = v["timestamp"].as_str().and_then(parse_time).filter(|_| v["type"] == "assistant") else { return };
+            for c in v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "tool_use") {
+                let tool = c["name"].as_str().and_then(|n| n.strip_prefix("mcp__SAP-")).and_then(|n| n.split_once("__"));
+                if let (Some((_, tool)), Some(id)) = (tool, c["id"].as_str()) {
+                    if let Some((_, nesne, _)) = change(tool, &c["input"]) {
+                        f(id.into(), ms, nesne, &c["input"]);
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Claude'un ayar ve kayıt klasörü.
+pub fn claude_dir() -> PathBuf {
+    std::env::var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".claude"))
 }
 
 /// Aranan parçalardan birini içeren satırları JSON olarak verir; diğerleri çözülmeden atlanır.
@@ -170,7 +216,7 @@ fn sessions(entries: &[Entry]) -> Vec<Session> {
     let mut map: HashMap<&str, (Session, HashMap<&str, f64>)> = HashMap::new();
     for e in entries.iter().filter(|e| !e.oturum.is_empty()) {
         let (s, models) = map.entry(&e.oturum).or_insert_with(|| (Session {
-            id: e.oturum.clone(), yer: e.yer.clone(), model: String::new(), bas: e.ms, son: e.ms, istek: 0, token: 0, agirlik: 0.0,
+            id: e.oturum.clone(), yer: e.yer.clone(), model: String::new(), bas: e.ms, son: e.ms, istek: 0, token: 0, agirlik: 0.0, devam: false,
         }, HashMap::new()));
         s.bas = s.bas.min(e.ms);
         s.son = s.son.max(e.ms);
@@ -336,7 +382,10 @@ fn claude(roots: &[PathBuf], names: &Names, dir: &Path, config: &Path) -> Tool {
     // Bir yanıt, içindeki her blok için ayrı satır olarak yazılır; aynı kimlik bir kez sayılır.
     let mut seen: HashMap<String, Entry> = HashMap::new();
     let mut places: HashMap<String, String> = HashMap::new();
-    let (mut calls, mut changes) = (HashMap::<(String, String, i64), u32>::new(), Vec::<(String, Change)>::new());
+    let (mut calls, mut changes) = (HashMap::<(String, String, i64), u32>::new(), Vec::<Change>::new());
+    let name = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().to_string();
+    // Alt ajanların kayıtları sohbetin alt klasöründedir; sohbetin kendisi proje klasörünün hemen içindedir.
+    let started: HashMap<String, String> = files.iter().map(|f| (name(f.file_stem()), name(f.parent().and_then(Path::file_name)))).collect();
     let (mut called, mut failed) = (HashSet::<String>::new(), HashSet::<String>::new());
     for f in files {
         each_line(&f, &["\"usage\"", "\"is_error\":true"], |v| {
@@ -357,7 +406,8 @@ fn claude(roots: &[PathBuf], names: &Names, dir: &Path, config: &Path) -> Tool {
                 }
                 *calls.entry((yer.clone(), server.into(), ms.div_euclid(HOUR_MS) * HOUR_MS)).or_default() += 1;
                 if let Some((islem, nesne, tasima)) = change(name, &c["input"]) {
-                    changes.push((call, Change { yer: yer.clone(), sunucu: server.into(), ms, islem, nesne, tasima, hata: false }));
+                    let oturum = v["sessionId"].as_str().unwrap_or("").to_string();
+                    changes.push(Change { id: call, oturum, yer: yer.clone(), sunucu: server.into(), ms, islem, nesne, tasima, hata: false });
                 }
             }
             let model = m["model"].as_str().unwrap_or("?");
@@ -379,9 +429,12 @@ fn claude(roots: &[PathBuf], names: &Names, dir: &Path, config: &Path) -> Tool {
     let entries: Vec<Entry> = seen.into_values().collect();
     tool.satirlar = group(entries.iter());
     tool.oturumlar = sessions(&entries);
+    for s in &mut tool.oturumlar {
+        s.devam = roots.first().zip(started.get(&s.id)).is_some_and(|(r, d)| project_dir(&r.join(&s.yer)).eq_ignore_ascii_case(d));
+    }
     tool.cagrilar = calls.into_iter().map(|((yer, sunucu, saat_ms), adet)| Calls { yer, sunucu, saat_ms, adet }).collect();
     tool.cagrilar.sort_by(|a, b| (a.saat_ms, &a.yer, &a.sunucu).cmp(&(b.saat_ms, &b.yer, &b.sunucu)));
-    tool.degisiklikler = changes.into_iter().map(|(id, c)| Change { hata: failed.contains(&id), ..c }).collect();
+    tool.degisiklikler = changes.into_iter().map(|c| Change { hata: failed.contains(&c.id), ..c }).collect();
     tool.degisiklikler.sort_by_key(|c| -c.ms);
     tool.var = !tool.satirlar.is_empty() || !tool.limitler.is_empty();
     tool
@@ -649,9 +702,23 @@ mod tests {
         let names = Names::from([("eski".to_string(), "Yeni".to_string())]);
         let t = claude(std::slice::from_ref(&d.0), &names, &d.0.join("c"), &d.0.join("yok"));
         assert_eq!(t.cagrilar, [Calls { yer: "Yeni".into(), sunucu: "SAP-Dev".into(), saat_ms: 1_798_182_000_000, adet: 2 }]);
-        assert_eq!(t.degisiklikler.iter().map(|c| (c.nesne.as_str(), c.hata)).collect::<Vec<_>>(), [("PROG ZX", false), ("PROG ZX", true)]);
+        assert_eq!(t.degisiklikler.iter().map(|c| (c.id.as_str(), c.oturum.as_str(), c.nesne.as_str(), c.hata)).collect::<Vec<_>>(), [("t1", "S1", "PROG ZX", false), ("t2", "S1", "PROG ZX", true)]);
         assert_eq!((t.oturumlar.len(), t.oturumlar[0].istek, t.oturumlar[0].yer.as_str()), (1, 3, "Yeni"));
         assert!(!serde_json::to_string(&t).unwrap().contains("GIZLI"));
+    }
+
+    #[test]
+    fn sohbet_basladigi_klasorde_surdurulur() {
+        let d = Gecici::new("devam");
+        std::fs::create_dir_all(d.0.join("A")).unwrap();
+        let cwd = d.0.join("A").to_string_lossy().replace('\\', "\\\\");
+        let satir = |id: &str| format!(r#"{{"type":"assistant","sessionId":"{id}","timestamp":"2026-12-25T07:11:48.286Z","cwd":"{cwd}","message":{{"id":"{id}","model":"m","usage":{{"input_tokens":10}}}}}}"#);
+        yaz(&d.0, &format!("c/projects/{}/S1.jsonl", project_dir(&d.0.join("A"))), &[satir("S1")]);
+        yaz(&d.0, "c/projects/baska/S2.jsonl", &[satir("S2")]);
+        let t = claude(std::slice::from_ref(&d.0), &Names::new(), &d.0.join("c"), &d.0.join("yok"));
+        let mut l: Vec<_> = t.oturumlar.iter().map(|s| (s.id.as_str(), s.yer.as_str(), s.devam)).collect();
+        l.sort_unstable();
+        assert_eq!(l, [("S1", "A", true), ("S2", "A", false)]);
     }
 
     /// Bu bilgisayardaki gerçek kayıtlar: `cargo test -- --ignored gercek --nocapture`
@@ -668,7 +735,7 @@ mod tests {
                 y.0 += r.istek;
                 y.1 += r.token;
             }
-            println!("{} {} {:?} {:?} {:?} {yer:?} oturum {} çağrı {} değişiklik {}", a.ad, a.plan, a.limitler, a.urunler, a.limit_zamani_ms, a.oturumlar.len(), a.cagrilar.iter().map(|c| c.adet).sum::<u32>(), a.degisiklikler.len());
+            println!("{} {} {:?} {:?} {:?} {yer:?} oturum {} (sürdürülebilir {}) çağrı {} değişiklik {}", a.ad, a.plan, a.limitler, a.urunler, a.limit_zamani_ms, a.oturumlar.len(), a.oturumlar.iter().filter(|o| o.devam).count(), a.cagrilar.iter().map(|c| c.adet).sum::<u32>(), a.degisiklikler.len());
             let mut tur: HashMap<(&str, bool), u32> = HashMap::new();
             a.degisiklikler.iter().for_each(|c| *tur.entry((&c.islem, c.nesne.is_empty())).or_default() += 1);
             println!("{tur:?}");

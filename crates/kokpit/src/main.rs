@@ -4,6 +4,7 @@
 mod adt;
 mod arsiv;
 mod ayar;
+mod ayaryedek;
 mod baglanti;
 mod belge;
 mod bilgi;
@@ -13,10 +14,13 @@ mod detay;
 mod dil;
 mod dosya;
 mod duzenle;
+mod ekle;
+mod fark;
 mod gecmis;
 mod gereksinim;
 mod guncelle;
 mod islem;
+mod kdurum;
 mod kit;
 mod kullanim;
 mod esitle;
@@ -68,9 +72,8 @@ struct Ortam {
 #[derive(Serialize)]
 struct Kullanim {
     araclar: Vec<kullanim::Tool>,
-    aylar: Vec<gecmis::Month>,
-    /// Geçmiş kaydedilemediyse nedeni.
-    uyari: Option<String>,
+    #[serde(flatten)]
+    gecmis: gecmis::History,
 }
 
 fn arg_customer(args: &[String]) -> Option<String> {
@@ -128,7 +131,7 @@ async fn durum(p: State<'_, Paths>, id: String) -> Result<islem::Status, String>
 }
 
 #[tauri::command]
-fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<String>) -> Result<String, String> {
+fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<String>, oturum: Option<String>) -> Result<String, String> {
     let c = musteri::find(&p.mcp, &id)?;
     if let Some(a) = &uygulama {
         if !uygulama::list(&p.mcp.join(&id)).iter().any(|x| &x.klasor == a) {
@@ -140,7 +143,7 @@ fn calistir(p: State<'_, Paths>, id: String, islem: String, uygulama: Option<Str
     if islem == "claude" {
         kurallar.clone()?;
     }
-    let mut mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref())?;
+    let mut mesaj = islem::run(&p.mcp, &c, &islem, uygulama.as_deref(), oturum.as_deref())?;
     if let Err(e) = kurallar {
         mesaj = format!("Kurallar güncellenemedi: {e}");
     }
@@ -304,9 +307,29 @@ fn sinir_kaydet(p: State<'_, Paths>, id: String, yuzde: Option<u8>) -> Result<()
 
 /// Windows'un klasör seçme penceresini açar.
 #[tauri::command]
-async fn klasor_sec(w: tauri::WebviewWindow, baslangic: String) -> Result<Option<String>, String> {
+async fn klasor_sec(w: tauri::WebviewWindow, baslangic: String, musteri: Option<bool>) -> Result<Option<String>, String> {
     let sahip = w.hwnd().map_or(0, |h| h.0 as isize);
-    arka_planda(move || tasi::pick(sahip, &baslangic)).await
+    let baslik = dil::tr(if musteri == Some(true) { "Eklenecek müşteri klasörünü seçin" } else { "Proje klasörünü seçin" });
+    arka_planda(move || tasi::pick(sahip, &baslangic, &baslik)).await
+}
+
+/// Seçilen klasör müşteri olarak eklenebilir mi?
+#[tauri::command]
+async fn klasor_incele(p: State<'_, Paths>, yol: String) -> Result<ekle::Plan, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || ekle::inspect(&mcp, &yol)).await
+}
+
+/// Var olan klasörü müşteri olarak ekler; adımlar "tasima" olayıyla bildirilir.
+#[tauri::command]
+async fn klasor_ekle(app: tauri::AppHandle, p: State<'_, Paths>, yol: String, ad: String) -> Result<ekle::Done, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        ekle::add(&mcp, &kokpit, &yol, &ad, &|m| {
+            let _ = app.emit("tasima", m);
+        })
+    })
+    .await
 }
 
 /// Seçilen klasörün durumu: boş mu, içinde taşınmış bir Kokpit klasörü var mı?
@@ -381,15 +404,75 @@ async fn kullanim_oku(p: State<'_, Paths>) -> Result<Kullanim, String> {
     arka_planda(move || {
         let kayit = gecmis::load(&dir).unwrap_or_default();
         let kokler: Vec<_> = std::iter::once(mcp).chain(kayit.kokler).collect();
-        let araclar = kullanim::read(&kokler, &kayit.adlar);
-        // Geçmiş yazılamazsa güncel kullanım yine gösterilir.
-        let (aylar, uyari) = match gecmis::update(&dir, &araclar) {
-            Ok(a) => (a, None),
-            Err(e) => (vec![], Some(e)),
-        };
-        Ok(Kullanim { araclar, aylar, uyari })
+        let mut araclar = kullanim::read(&kokler, &kayit.adlar);
+        let gecmis = gecmis::update(&dir, &mut araclar);
+        Ok(Kullanim { araclar, gecmis })
     })
     .await
+}
+
+/// Seçilen değişiklik kayıtlarını Kokpit'in listesinden siler.
+#[tauri::command]
+async fn degisiklik_sil(p: State<'_, Paths>, kimlikler: Vec<String>) -> Result<(), String> {
+    let dir = gecmis::data_dir(&p.kokpit);
+    arka_planda(move || gecmis::delete_changes(&dir, kimlikler)).await
+}
+
+/// Değişikliklerin kodu; Claude'un kaydından o anda okunur.
+#[tauri::command]
+async fn degisiklik_kodu(p: State<'_, Paths>, kimlikler: Vec<String>) -> Result<Vec<fark::Code>, String> {
+    let dir = gecmis::data_dir(&p.kokpit);
+    arka_planda(move || Ok(fark::read(&kullanim::claude_dir(), &gecmis::changes(&dir, &kimlikler)?))).await
+}
+
+/// Kuralların ve ajanların müşterilerdeki durumu.
+#[tauri::command]
+async fn kural_durumu(p: State<'_, Paths>) -> Result<Vec<kdurum::Row>, String> {
+    let mcp = p.mcp.clone();
+    arka_planda(move || Ok(kdurum::list(&mcp))).await
+}
+
+/// Kokpit'te hazırlanan raporu İndirilenler klasörüne HTML olarak yazar ve Gezgin'de gösterir.
+#[tauri::command]
+fn rapor_kaydet(ad: String, html: String) -> Result<String, String> {
+    let ad = sistem::folder_name(&ad)?;
+    let path = indirilenler().join(format!("{ad}.html"));
+    dosya::write_safe(&path, &html).map_err(|e| format!("Dosya yazılamadı: {e}"))?;
+    goster(&path);
+    Ok(format!("{ad}.html"))
+}
+
+#[derive(Serialize)]
+struct Yedeklendi {
+    dosya: String,
+    musteri: usize,
+    uyarilar: Vec<String>,
+}
+
+/// Ayarların yedeğini İndirilenler klasörüne yazar.
+#[tauri::command]
+async fn ayar_yedekle(p: State<'_, Paths>) -> Result<Yedeklendi, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        let y = ayaryedek::make(&mcp, &kokpit)?;
+        let dosya = ayaryedek::file_name();
+        let path = indirilenler().join(&dosya);
+        dosya::write_safe(&path, &y.metin).map_err(|e| format!("Dosya yazılamadı: {e}"))?;
+        goster(&path);
+        Ok(Yedeklendi { dosya, musteri: y.musteri, uyarilar: y.uyarilar })
+    }).await
+}
+
+#[tauri::command]
+async fn ayar_yedek_ozeti(p: State<'_, Paths>, metin: String) -> Result<ayaryedek::Preview, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || ayaryedek::preview(&mcp, &kokpit, &metin)).await
+}
+
+#[tauri::command]
+async fn ayar_yedek_yukle(p: State<'_, Paths>, metin: String, ayarlar: bool) -> Result<ayaryedek::Restored, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || ayaryedek::restore(&mcp, &kokpit, &metin, ayarlar)).await
 }
 
 /// Aylık kullanım raporunu İndirilenler klasörüne yazar ve Gezgin'de gösterir.
@@ -778,8 +861,10 @@ fn yeni_kurulum(mcp: &Path, kokpit: &Path, a: &sistem::Added) -> Result<Vec<Stri
     // Eski sürümler (ECC) sap-adt ile çalışmaz; sürüm okunmadan geçilmez.
     bilgi::read(mcp, kokpit, &a.id, &s)?;
     let notlar = adt::migrate(mcp, kokpit, &a.id, &adt::Migration { sid: String::new() })?;
-    // Az önce Kokpit yazdı; ajan kitinin şablonundan yeniden kurulur.
-    let _ = std::fs::remove_file(mcp.join(&a.id).join("CLAUDE.md"));
+    // Az önce Kokpit yazdı; ajan kitinin şablonundan yeniden kurulur. Kullanıcının kendi dosyası silinmez.
+    if !a.kendi_kurali {
+        let _ = std::fs::remove_file(mcp.join(&a.id).join("CLAUDE.md"));
+    }
     Ok(notlar)
 }
 
@@ -1010,6 +1095,8 @@ fn main() {
             guncelle_kur,
             klasor_sec,
             klasor_tara,
+            klasor_incele,
+            klasor_ekle,
             klasor_durumu,
             klasor_degistir,
             klasor_onar,
@@ -1018,6 +1105,13 @@ fn main() {
             eski_klasor,
             kullanim_oku,
             kullanim_tazele,
+            degisiklik_sil,
+            degisiklik_kodu,
+            kural_durumu,
+            rapor_kaydet,
+            ayar_yedekle,
+            ayar_yedek_ozeti,
+            ayar_yedek_yukle,
             kullanim_sayfasi,
             kullanim_raporu,
             bildir,

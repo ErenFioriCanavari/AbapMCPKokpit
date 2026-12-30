@@ -1,0 +1,108 @@
+// Ekran denemesinin uydurma verisi: Rust tarafının yerine geçer. Gerçek müşteri bilgisi yazmayın, bu dosya herkese açıktır.
+// Adlar bilerek İngilizce harflidir: İngilizce ekranda kalan Türkçe harf, çevrilmemiş metin demektir.
+(() => {
+  const H = 3600000;
+  const D = 24 * H;
+  const now = Date.now();
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const sys = (name, client, x = {}) => ({ name, url: 'https://sap.example:44300', client, dil: 'TR', sid: 'DEV', user: 'U', userLocked: false, readOnly: false, readOnlySource: 'env', insecure: false, transportable: false, packages: ['Z*'], credTarget: 'k', credSaved: true, credUser: 'U', plainPassword: false, launcher: 'exe', live: false, caFile: '', caPin: '', bilgi: null, girisRed: false, ...x });
+  const cust = (id, color, systems, problems = [], cloud = null) => ({ id, label: id, summary: '', color, kind: cloud ? 'cloud' : 'onprem', systems, problems, cloud, eklenti: [], workspace: 'x', hasRules: true, hasStartScript: true, yazmaBitis: null });
+  const info = { sid: 'DEV', client: '100', clientAdi: 'Test', urun: 'S/4HANA 2023', release: '758', sp: '1', ui5: '1.120', veritabani: 'HDB', rolMetni: '', degisiklik: '', kernel: '793', diller: ['TR', 'EN'], bilesenler: [{ ad: 'S4CORE', surum: '108', sp: '1' }], eksik: [], zaman: now };
+  const customers = [
+    cust('Alfa', '#1f5fa8', [sys('SAP-Dev', '100', { bilgi: info, launcher: 'sap-adt' }), sys('SAP-Prod', '300', { live: true, readOnly: true, readOnlySource: 'flag' })]),
+    cust('Beta-Food-Company-Long', '#2e7d32', [sys('SAP-Dev', '200', { credSaved: false })], [{ mesaj: 'AGENTS.md okunamadı.', duzelt: 'agents', sistem: '' }]),
+    cust('Gama', '#b45309', [sys('SAP-Dev', '110')]),
+    cust('Delta', '#7c3aed', [], [], { port: 3000, enabled: true, destination: 'D', packages: 'Z*' }),
+  ];
+  const day = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const [rows, calls, days, talks, changes] = [[], [], [], [], []];
+  const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6'];
+  for (let d = 0; d < 90; d++) {
+    if (d % 7 === 5) continue;
+    const t = now - d * D;
+    const n = Math.round(40 + rnd() * 500);
+    days.push({ gun: day(t), arac: 'Claude', istek: n, token: n * 90000 });
+    if (d > 30) continue;
+    const yer = customers[d % 4].id;
+    const model = MODELS[d % 2];
+    for (let k = 0; k < 5; k++) {
+      const saatMs = new Date(t).setHours(8 + k * 2, 0, 0, 0);
+      const where = k < 3 ? yer : 'Alfa';
+      rows.push({ yer: where, model, saatMs, istek: 10 + k * 9, token: 900000, agirlik: (10 + k * 9) * (d % 2 ? 2 : 5) });
+      calls.push({ yer: where, sunucu: 'SAP-Dev', saatMs, adet: 12 });
+    }
+    const start = new Date(t).setHours(8, 5, 0, 0);
+    const oturum = `0000000${d}-aaaa`;
+    talks.push({ id: oturum, yer, model, bas: start, son: start + 3 * H, istek: 60, token: 5400000, agirlik: 300, devam: d % 5 !== 4 });
+    for (let k = 0; k < 7; k++) {
+      changes.push({ id: `c${d}_${k}`, oturum, yer, sunucu: 'SAP-Dev', ms: start + 2 * H - k * 300000, islem: ['Değişiklik', 'Aktivasyon', 'Oluşturma'][k % 3], nesne: ['ZCL_ORDER_APPROVAL', 'ZMM_R_STOCK', 'ZCL_A_VERY_LONG_OBJECT_NAME_FOR_THE_LIST_ROW'][k % 3], tasima: k % 5 ? `DEVK9004${10 + (d % 4)}` : '', hata: k === 3 });
+    }
+  }
+  const usage = [
+    { ad: 'Claude', var: true, plan: 'Max', limitler: [{ ad: 'Oturum (5 saat)', yuzde: 34, sifirlanmaMs: now + 3 * H, sureMs: 5 * H }, { ad: 'Haftalık', yuzde: 61, sifirlanmaMs: now + 3 * D, sureMs: 7 * D }], urunler: [['Claude Code', 60]], limitZamaniMs: now - 60000, satirlar: rows, oturumlar: talks, cagrilar: calls, degisiklikler: [] },
+    { ad: 'Codex', var: false, plan: '', limitler: [], urunler: [], limitZamaniMs: null, satirlar: [], oturumlar: [], cagrilar: [], degisiklikler: [] },
+  ];
+  const months = [...new Set(days.map((x) => x.gun.slice(0, 7)))].map((ay) => ({ ay, arac: 'Claude', yer: 'Alfa', istek: 400, token: 9e7, agirlik: 900 }));
+
+  const part = (durum = 'tamam', neden = '', onarilir = false) => ({ durum, neden, onarilir });
+  let repaired = false;
+  const status = () => customers.map((c) => {
+    if (c.cloud) return { id: c.id, kurallar: part('yok'), ajanlar: part('yok'), beceriler: part('yok'), bilgi: part('yok') };
+    const bad = c.id === 'Gama' && !repaired;
+    return { id: c.id, kurallar: bad ? part('eksik', '.ai-rules\\shared klasörü kurulmamış.', true) : part(), ajanlar: bad ? part('eksik', '.claude\\agents bağlantısı kopuk.', true) : part(), beceriler: part(), bilgi: c.id === 'Alfa' ? part() : part('uyari', 'Boş: SID') };
+  });
+  const same = (n) => Array.from({ length: n }, (_, i) => ({ tur: ' ', metin: `    WRITE / 'line ${i}'.` }));
+  const code = (id) => ({ id, ms: now - H, tam: false, onceki: true, satirlar: [...same(12), { tur: '-', metin: "    lv_total = lv_total + 1." }, { tur: '+', metin: "    lv_total += 1." }, { tur: '+', metin: "    \" <b>comment</b> that is long enough to wrap onto a second line in the narrow side by side column" }, ...same(12)] });
+  const settings = { gelistirici: '', requestKalibi: '<XX>:<ACIKLAMA>', varsayilanKalip: '<XX>:<ACIKLAMA>', tema: '', katalog: { categories: ['Bağlantı'], rules: [{ id: 'SINGLE_CONNECTION', category: 'Bağlantı', title: 'Tek bağlantı', description: 'Oturum yalnızca workspace’in kendi sistemlerine bağlanır' }] }, rulesOff: [], usageHidden: [], customers: {}, limits: {}, vscRenk: true, musteriTema: true, tepsi: false, hata: null };
+  const preview = { zaman: '20261230-101500', yeni: ['Epsilon'], var: ['Alfa'], degisiklik: 8, ayarVar: true };
+  let tries = 0;
+
+  const R = {
+    yazma_suresi: () => [],
+    dil: async () => (new URLSearchParams(location.search).get('dil') === 'en' ? { dil: 'en', sozluk: await (await fetch('/__en.json')).json() } : { dil: 'tr' }),
+    ortam: () => ({ version: '0.0.0', mcpDir: 'C:\\Projects', kurulu: true, kurulumYeri: '', renkler: ['#1f5fa8'], eskiDuzen: false, baslangic: null }),
+    musteriler: () => customers,
+    kullanim_oku: () => ({ araclar: usage, aylar: months, gunler: days, degisiklikler: changes.filter((x) => !gone.has(x.id)), uyari: null }),
+    ayarlar: () => settings,
+    son_calisma: () => ({ Alfa: { zaman: now } }),
+    durum: () => ({ systems: { 'SAP-Dev': { ok: true, ms: 9 }, 'SAP-Prod': { ok: false, ms: 0 } }, cloud: { ok: true, ms: 5 } }),
+    gereksinim_istegi: () => false,
+    gereksinimler: () => [],
+    klasor_durumu: () => ({ eski: null, bozuk: [], uyarilar: [], program: false }),
+    vsp_durumu: () => ({ surum: '2', klasorler: [] }),
+    calistir: () => 'Claude terminali açılıyor',
+    uygulamalar: () => [{ klasor: 'zorder', appId: 'a', baslik: 'Order approval', bsp: '', paket: '' }],
+    yedekler: () => [{ ad: 'y1', zaman: '20261230-101500', dosya: '.env' }],
+    yedek_fark: () => ({ ayni: false, uyarilar: [], satirlar: [{ tur: '-', metin: 'A=1' }, { tur: '+', metin: 'A=2' }] }),
+    belgeler: () => [],
+    uzantilar: () => ({ plugins: [], skills: [{ ad: 'deploy', acik: true, klasorde: true, aciklama: 'Deploys an app' }], hata: null }),
+    kokpit_kurallari: () => [{ yol: '.ai-rules/shared/AgentRules/common.md', ne_zaman: 'Always', metin: '# Common' }],
+    kurallar: () => '# Rules\n\nText',
+    degisiklik_sil: (a) => { a.kimlikler.forEach((x) => gone.add(x)); return null; },
+    degisiklik_kodu: (a) => a.kimlikler.slice(0, 2).map(code),
+    kural_durumu: status,
+    musteri_kur: () => { repaired = true; return { adimlar: [], degisen: [], uyarilar: [] }; },
+    rapor_kaydet: (a) => `${a.ad}.html`,
+    ayar_yedekle: () => ({ dosya: 'SAP-Kokpit-yedek.json', musteri: 4, uyarilar: [] }),
+    ayar_yedek_ozeti: () => preview,
+    ayar_yedek_yukle: () => { customers.push(cust('Epsilon', '#0e7490', [sys('SAP-Dev', '100', { credSaved: false })])); return { eklenen: ['Epsilon'], uyarilar: ['Yedek dosyası bozuk.'] }; },
+    klasor_sec: () => 'D:\\Work\\New',
+    klasor_incele: () => ({ yol: 'D:\\Work\\New', ad: 'New', durum: 'kopya', baglanti: false, boyut: '42 MB', dosya: 1830 }),
+    klasor_ekle: (a) => { if (!tries++) throw 'Klasör bulunamadı.'; customers.push(cust(a.ad, '#0e7490', [])); return { id: a.ad, rapor: null, uyarilar: [] }; },
+  };
+  const gone = new Set();
+  const NONE = new Set(['eklentiler', 'guncelleme_bak', 'gui_kayitlari', 'bildir', 'kullanim_tazele', 'bilgi_oku', 'baslik_rengi']);
+  window.CALLS = [];
+  window.ERRS = [];
+  window.__TAURI__ = {
+    core: { invoke: async (c, a) => {
+      window.CALLS.push([c, a]);
+      if (!R[c]) { if (!NONE.has(c)) window.ERRS.push(`uydurma veride olmayan komut: ${c}`); return null; }
+      return JSON.parse(JSON.stringify(await R[c](a) ?? null));
+    } },
+    event: { listen() {} },
+  };
+  window.addEventListener('error', (e) => window.ERRS.push(e.message));
+  window.addEventListener('unhandledrejection', (e) => window.ERRS.push(String(e.reason?.stack ?? e.reason)));
+})();

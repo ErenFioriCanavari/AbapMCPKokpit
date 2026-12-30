@@ -133,6 +133,16 @@ pub fn text(old: &str, c: &Customer, mode: Mode) -> (String, Vec<Change>) {
     (t, changes)
 }
 
+/// Tabloda satırı olup doldurulmamış sistem bilgileri.
+pub fn blanks(t: &str) -> Vec<&'static str> {
+    let own = bilgi::without_block(t);
+    let open = |label: &str| own.lines().any(|l| {
+        let mut p = l.trim().trim_start_matches('|').split('|').map(|x| x.trim().trim_matches('`').trim());
+        p.next() == Some(label) && p.next().is_some_and(|v| v.is_empty() || v.starts_with('<'))
+    });
+    ["ADT URL", adt::CLIENT_ROW, "SID", TYPE, RELEASE, UNKNOWN[2].0].into_iter().filter(|l| open(l)).collect()
+}
+
 /// Müşterinin `AGENTS.md` dosyasını eşitler; değişen satırları döndürür. Dosya yoksa bir şey yapmaz.
 pub fn apply(mcp: &Path, kokpit: &Path, id: &str, mode: Mode) -> Result<Vec<Change>, String> {
     let c = musteri::find(mcp, id)?;

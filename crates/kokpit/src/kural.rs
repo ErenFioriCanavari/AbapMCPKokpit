@@ -336,6 +336,18 @@ pub fn sync(mcp: &Path, kokpit: &Path, id: &str) -> Result<Vec<RuleFile>, String
     Ok(list)
 }
 
+/// Claude kuralları `CLAUDE.md` → `AGENTS.md` → kural tablosu yoluyla bulur. Zincir kopuksa kopan yer döner.
+pub fn wired(dir: &Path) -> Result<(), String> {
+    let read = |f: &str| dosya::read_text(&dir.join(f)).unwrap_or_default();
+    if !read("AGENTS.md").contains(START) {
+        return Err("AGENTS.md dosyasında kural listesi yok; Claude hangi kuralı ne zaman okuyacağını bilemez.".into());
+    }
+    if !read("CLAUDE.md").lines().any(|l| l.trim() == IMPORT) {
+        return Err("CLAUDE.md, AGENTS.md dosyasını okutmuyor; Claude kuralları görmez.".into());
+    }
+    Ok(())
+}
+
 /// Kokpit'in daha önce yazdığı müşteride kuralları yeniler; ötekine dokunmaz.
 pub fn sync_known(mcp: &Path, kokpit: &Path, id: &str) -> Result<(), String> {
     let known = dosya::read_text(&mcp.join(id).join("AGENTS.md")).is_some_and(|t| t.contains(START));

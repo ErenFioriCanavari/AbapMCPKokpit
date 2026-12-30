@@ -80,7 +80,7 @@ fn vsp_manifest(kokpit: &Path) -> PathBuf {
 }
 
 /// Müşteriye kopyalanan vsp ajanlarının özetleri.
-fn agent_manifest(kokpit: &Path, id: &str) -> PathBuf {
+pub fn agent_manifest(kokpit: &Path, id: &str) -> PathBuf {
     kokpit.join("kit-vsp").join(format!("{id}.json"))
 }
 
@@ -202,6 +202,51 @@ pub fn folders(c: &Customer) -> Vec<&'static str> {
         l.push(AGENTS);
     }
     l
+}
+
+/// Kitin müşterideki klasörü (`name`: `folders` öğesi) kurulu ve okunabilir mi? Değilse nedeni ve yeniden kurmanın düzeltip düzeltemeyeceği.
+pub fn folder_state(root: &Path, c: &Customer, name: &str) -> Result<(), (String, bool)> {
+    let p = root.join(&c.id).join(name);
+    let copied = is_vsp(c) && name == AGENTS;
+    let Ok(m) = fs::symlink_metadata(&p) else { return Err((format!("{name} klasörü kurulmamış."), true)) };
+    if m.is_dir() {
+        return match (empty(&p), copied && agent_manifest(&root.join("_kokpit"), &c.id).is_file()) {
+            (true, _) => Err((format!("{name} klasörü boş."), true)),
+            (_, true) => Ok(()),
+            _ => Err((format!("{name} müşterinin kendi klasörü; ortak olanlar kullanılmıyor. Ortak olanı isterseniz bu klasörü yeniden adlandırıp yeniden kurun."), false)),
+        };
+    }
+    let links: &[(&str, &str)] = if is_vsp(c) { &VSP_LINKS } else { &LINKS };
+    let target = links.iter().find(|x| x.0 == name).and_then(|x| fs::canonicalize(root.join(x.1)).ok());
+    match fs::canonicalize(&p).ok() {
+        None => Err((format!("{name} bağlantısı kopuk."), true)),
+        now if target.is_some() && now == target => if empty(&p) { Err((format!("{name} klasörü boş."), true)) } else { Ok(()) },
+        _ if empty(&p) => Err((format!("{name} boş bir klasöre bağlı."), true)),
+        _ => Err((format!("{name} başka bir klasöre bağlı; ortak olanlar kullanılmıyor."), false)),
+    }
+}
+
+/// Ana klasördeki ortak dosyanın kitteki metni (`rel`: ana klasöre göre yol); kitte yoksa None.
+pub fn shared_text(rel: &str) -> Option<String> {
+    shared(&PLACES).chain(shared(&VSP_PLACES)).find(|f| f.0 == rel).map(|f| f.1)
+}
+
+/// Ortak kural klasörlerinden birinin içindeki metin dosyası mı?
+pub fn is_shared(rel: &str) -> bool {
+    let inside = PLACES.iter().chain(&VSP_PLACES).any(|(_, to)| rel.strip_prefix(to).is_some_and(|r| r.starts_with('\\')));
+    inside && !rel.contains([':', '/']) && Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_))) && tasi::is_text(&rel.to_lowercase())
+}
+
+/// Kitten farklı (elle değiştirilmiş veya eklenmiş) ortak dosyalar.
+pub fn own_shared(root: &Path) -> Vec<(String, String)> {
+    let kit: BTreeMap<String, String> = shared(&PLACES).chain(shared(&VSP_PLACES)).collect();
+    let mut files = vec![];
+    for (_, to) in PLACES.iter().chain(&VSP_PLACES) {
+        tasi::text_files(&root.join(to), true, &mut files);
+    }
+    let rel = |p: PathBuf| Some((p.strip_prefix(root).ok()?.to_string_lossy().to_string(), dosya::read_text(&p)?));
+    let ours = |r: &str| ["_TEMPLATE.md", "CHANGELOG.md"].iter().any(|f| r.ends_with(&format!("\\{f}")));
+    files.into_iter().filter_map(rel).filter(|(r, t)| is_shared(r) && !ours(r) && kit.get(r) != Some(t)).collect()
 }
 
 /// Kiti yeniden kurar. `kural::sync`'in aksine, kurulamayan parçanın nedenini döndürür.

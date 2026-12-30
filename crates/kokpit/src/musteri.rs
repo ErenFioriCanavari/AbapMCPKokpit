@@ -192,7 +192,7 @@ pub fn workspace_file(dir: &Path) -> Option<PathBuf> {
 }
 
 /// `_` ve `.` ile başlayan klasörler müşteri değildir.
-fn is_customer_name(name: &str) -> bool {
+pub fn is_customer_name(name: &str) -> bool {
     !name.is_empty() && name != "node_modules" && !name.starts_with(['_', '.']) && !name.contains(['/', '\\', ':'])
 }
 

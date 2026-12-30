@@ -4,7 +4,7 @@
 
 SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini yöneten bir Windows uygulamasıdır. Sistemi bir kez eklersiniz; adres, client, paketler, kurallar ve şifre bundan sonra hazırdır.
 
-![Çalışma sayfası: son çalışılan müşteri, sistemleri, uygulamaları ve diğer müşteriler](docs/goruntuler/calisma.png)
+![Çalışma sayfası: son çalışılan müşteri, sistemleri ve uygulamaları](docs/goruntuler/calisma.png)
 
 ## Neler yapar?
 
@@ -41,9 +41,18 @@ Program Windows'un **Yüklü uygulamalar** listesinden kaldırılır; proje klas
 Gerekenler: Windows 10/11, [VS Code](https://code.visualstudio.com/), [Claude Code](https://claude.com/claude-code) ve sap-adt için [Node.js](https://nodejs.org/) 22.19 veya üstü. Eksikler **Ayarlar > Genel > Gerekli bileşenler** kartından da kurulur; Public Cloud müşterisi varsa SAP'nin ADT eklentisi de orada görünür. Kurulum için internet ve Windows'un paket yöneticisi (winget) gerekir; Windows izin isteyebilir. Kurulu ve yeterli olan programa dokunulmaz. Claude hesabına girişi siz yaparsınız. Müşteri sistemlerine erişim için VPN gerekebilir.
 
 ## Çalışma
-**Kaldığın yer**, en son çalıştığınız müşteriyi sistemleri, uygulamaları ve **Claude ile devam et** butonuyla gösterir; diğer müşteriler son çalışma sırasıyla altındadır. Eksikler (girilmemiş şifre, ayar hatası, ulaşılamayan sistem) en alttaki satırda özetlenir; **Göster** ile düzelten butonlar açılır.
+Dört sekmesi vardır:
+
+- **Bugün:** **Kaldığın yer**, en son çalıştığınız müşteriyi sistemleri, uygulamaları ve **Claude ile devam et** butonuyla gösterir. Altında günün zaman çizgisi (hangi saatte hangi müşteride çalışıldığı), son sohbetler ve son değişiklikler vardır. Oklarla önceki günlere gidilir; **Gün raporu** o günün müşterilerini, nesnelerini ve taşıma isteklerini kopyalanabilir veya kaydedilebilir bir belgeye döker. Sohbetin yanındaki **Devam et** onu kaldığı yerden açar. Claude bir sohbeti yalnızca başladığı klasörde açabildiği için burada yalnızca müşteri klasöründe başlamış sohbetler görünür.
+- **Değişiklikler:** Claude'un bütün müşterilerde yaptığı SAP değişiklikleri, güne veya taşıma isteğine göre. Müşteri, dönem, nesne adı ve hataya göre süzülür. Nesne adına tıklayınca eski ve yeni kod yan yana açılır; kod Claude'un bu bilgisayardaki kaydından o anda okunur, saklanmaz ve Claude eski kayıtlarını sildiyse bulunmaz. Taşıma isteğine göre gruplanınca **Özet**, isteğin nesnelerini ve hatalarını tek belgede toplar. Kayıtlar siz silene kadar saklanır; tek tek, grup olarak veya **Listelenenleri sil** ile silinir. Silmek yalnızca Kokpit'in listesini etkiler, SAP'ye ve Claude sohbetlerine dokunmaz; geri alınamaz.
+- **Yapay zekâ:** kalan hakkın harcanma hızı, etkinlik takvimi, günün saatleri, model karşılaştırması (yanıt başına hak ve hata oranı) ve müşterilere göre yanıt, SAP çağrısı, değişiklik ve hata sayıları.
+- **Yapılacaklar:** eksikler (girilmemiş şifre, ayar hatası, eski vsp) ve düzelten butonları.
+
+Soldaki listede müşterinin üstüne gelince çıkan butonlar onu Claude veya VS Code ile açar.
 
 `Ctrl+F` ile müşteri, sistem veya uygulama aranır. Oklarla seçilir; `Enter` sayfasını açar, `Ctrl+Enter` müşteriyi Claude ile açar. Yeni sistem, müşteri listesinin yanındaki **+** ile veya `Ctrl+N` ile eklenir.
+
+**Klasör ekle** (artının yanındaki klasör düğmesi) elinizdeki bir klasörü müşteri yapar. Klasör proje klasörünün içindeyse yerinde kalır; dışarıdaysa kopyalanır, aslına dokunulmaz ve içindeki yollar yeni yere göre düzeltilir. SAP bağlantısı varsa kurallar ve ajanlar hemen kurulur; yoksa ilk sistemi ekleyince kurulur. Kendi `CLAUDE.md` dosyanız silinmez.
 
 Kırmızı etiket yalnızca canlı sistemdedir. Etiketteki nokta: sarı şifre eksik, içi boş gri ulaşılamıyor (VPN kapalı olabilir). Son çalışma zamanı `_kokpit\son.json` dosyasında ve Claude'un bu bilgisayardaki kayıtlarında durur; hiçbir yere gönderilmez.
 
@@ -56,7 +65,7 @@ Bir müşterinin sistemleri, uygulamaları, belgeleri ve yedekleri tek sayfadad�
 - **Bağlantıyı dene:** Kasadaki şifreyle yalnızca bir kez giriş dener, kendiliğinden yinelemez. Canlı sistemde önce onay ister.
 - **Sistem bilgileri:** Bir sisteme ilk bağlanıldığında (şifre girilince, sistem eklenince, bağlantı denenince veya Claude / VS Code açılırken) Kokpit ürünü, ABAP ve SAPUI5 sürümünü, veritabanını, client rolünü ve yüklü dilleri SAP'den okur; yalnızca okuma yapar. Bilgiler sistem kartında görünür ve müşterinin `CLAUDE.md` dosyasında (`CLAUDE.md` içinde `@AGENTS.md` varsa `AGENTS.md` dosyasında) işaretli bir bölüme yazılır; o bölümün dışındaki metne dokunulmaz. **Yeniden oku** ile yenilenir. Canlı sistem yalnızca onayınızla okunur, SAP'nin reddettiği şifre kendiliğinden yeniden denenmez.
 - **Süreli yazma izni:** Yazma izni 1, 2, 4 veya 8 saat için açılabilir. Süre dolunca bağlantı kesilir ve yeniden salt okunur açılır. sap-adt ile bağlanan müşteride izin süresizdir; siz kapatana kadar açık kalır.
-- **Değişiklikler:** Claude'un SAP'de yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç). Kesin durum için SAP sürüm yönetimine bakın.
+- **Değişiklikler:** Claude'un bu müşteride yaptığı değişiklik çağrıları (nesne, taşıma isteği, sonuç); Çalışma'daki listenin aynısıdır ve oradaki gibi silinebilir. Kesin durum için SAP sürüm yönetimine bakın.
 - **Paylaş:** Ayarları kullanıcı adı ve şifre olmadan bir dosyaya yazar; ekip arkadaşınız **Sistem ekle → Dosyadan al** ile ekler. Bağlantılar salt okunur gelir. sap-adt'ye geçmiş müşteri paylaşılamaz.
 - **Public Cloud:** Port, destination ve paketler düzenlenir; sunucu yeniden başlatılır, token kaydı denetlenir.
 
@@ -97,6 +106,7 @@ Claude'un SAP'de neyi yapıp yapamayacağı **Ayarlar > Kurallar** sekmesinde a�
 - **Sistem bilgileri güncel kalır:** Sunucu, client, SID, dil veya bağlantı adı değişince `AGENTS.md` ve `CLAUDE.md` içindeki bilgiler de değişir. Müşteri sayfasındaki **Yeniden kur**, eskimiş bilgileri bugünkü bağlantıya göre düzeltir ve değişenleri listeler. Elle yazdığınız metin kalır, önceki hâl **Yedekler** sekmesindedir.
 - **sap-adt ile bağlanan müşteri** ajan kitiyle kurulur. Ortak kurallar, ajanlar ve skill'ler ana klasöre bir kez konur (`.ai-rules`, `.claude\agents`, `.claude\skills`); müşteri klasörleri oraya klasör bağlantısıyla bakar. Müşteriye özel kurallar `.ai-rules\local`, uygulama ayrıntıları `.ai-state\apps` altındadır. Ortak bir dosyayı elle değiştirirseniz Kokpit üzerine yazmaz, yeni sürümü yanına `.yeni` uzantısıyla koyar.
 - **vsp ile bağlanan müşteri** (ör. ECC) de aynı dört ajanı, ortak kuralları (`.ai-rules-vsp`) ve skill'leri alır; Kokpit bağlantısına `--mode focused` ekler. Her yazma çağrısında Claude izin sorar. Klasörde kendi ajanlarınız varsa veya `vsp.exe` eskiyse dokunulmaz: kurallar `.ai-rules\kokpit` altında kalır ve müşteri kartında nedeni yazar.
+- **Kural durumu:** **Ayarlar > Kural durumu** kuralların, ajanların, skill'lerin ve müşteri bilgisinin her müşteride gerçekten devrede olup olmadığını tek tabloda, eksikleri nedeniyle gösterir. **Hepsini düzelt**, onayınızla düzeltilebilen müşterileri yeniden kurar.
 - **Eklenti ve skill seçimi:** Müşteri sayfasında hangi Claude eklentisi ve skill'inin o müşteride çalışacağı açılıp kapatılır.
 - **Paketler ve renk:** Müşteri ayarlarında **tüm paketler** seçilebilir. Müşteri renginin VS Code'a yansıması Ayarlar'dan kapatılabilir.
 - **Yeni müşteri:** Geliştirme sistemi şifresiyle eklenirse Kokpit sistemi okur, sap-adt'ye geçirir ve kiti kurar. SAP'ye ulaşılamazsa müşteri vsp ile eklenir; sonradan **sap-adt'ye geç** ile tamamlanır.
@@ -123,8 +133,11 @@ Seçimler `_kokpit\ayarlar.json` dosyasında durur.
 
 Claude Code eski sohbetleri klasör yoluna göre sakladığı için taşınan müşteride önceki sohbetler `--resume` listesinde görünmez ve araç izinleri bir kez yeniden sorulur.
 
+### Ayarların yedeği
+**Ayarlar > Genel > Ayarların yedeği > Yedek al** müşteri bağlantılarını, kuralları, Kokpit ayarlarını ve geçmişi İndirilenler klasöründe tek dosyaya yazar. Yeni bilgisayarda **Geri yükle…** ile açılır. Şifreler, uygulama kodları ve `docs` belgeleri girmez; sistem adresleri ve SAP kullanıcı adları girer. Geri yüklerken var olan müşteriye dokunulmaz, bağlantılar salt okunur gelir ve şifreler yeniden girilir.
+
 ### Kullanım
-Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz.
+Claude ve Codex için kalan hakkı (oturum, haftalık) ve hangi müşteri klasöründe ne kadar kullanıldığını gösterir. Bilgiler bu programların bilgisayarınıza yazdığı kayıtlardan okunur; sohbet metinleri okunmaz, kod yalnızca siz bir değişikliği açınca okunur. Günlük toplamlar ve değişiklik listesi (müşteri, bağlantı, işlem, nesne ve taşıma isteği adı) `_kokpit\veri\kullanim-gecmisi.json` dosyasında saklanır.
 
 Kalan hak kutusundaki **Ana sayfaya ekle** işaretliyse o bilgi Çalışma sayfasının üstünde küçük kart olarak görünür.
 
@@ -154,6 +167,7 @@ Rust (rustup), Microsoft C++ Build Tools ve Inno Setup 6 (`winget install JRSoft
 - Yeni sürüm: `powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"`
   Derler, test eder, imzalar ve GitHub'a yüklenecek 6 dosyayı hazırlar; `gh` kuruluysa taslak sürüme yükler. sap-adt sunucu paketini yandaki `sap-adt-mcp-tp` deposundan alır. İmza anahtarı yalnızca yayıncının bilgisayarındadır.
 - Testler: `cargo test --release --locked`. Her PR'da GitHub'da da çalışır (`.github/workflows/test.yml`).
+- Ekran denemesi: `node betikler/ekran-dene.mjs` bütün sayfaları uydurma veriyle görünmeyen bir Edge penceresinde açıp düğmelere basar; hata, taşma veya çevrilmemiş metin varsa söyler. `yayinla.ps1` her sürümden önce çalıştırır. Yeni bir Rust komutu eklenince uydurma karşılığı `betikler/ekran-veri.js` dosyasına yazılır.
 - Dil: Yeni bir metin eklenince İngilizcesi `crates/kokpit/sablon/en.json` dosyasına yazılır; `node betikler/dil-denetle.mjs` eksikleri listeler.
 
 SAP bağlantısını [vsp](https://github.com/oisee/vibing-steampunk) (MIT) veya sap-adt sunucusu sağlar; ikisi de kurulum dosyasının içindedir.

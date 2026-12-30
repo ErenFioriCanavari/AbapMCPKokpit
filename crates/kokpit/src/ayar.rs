@@ -82,6 +82,22 @@ fn save(kokpit_dir: &Path, v: &Value) -> Result<(), String> {
     dosya::write_safe(&path(kokpit_dir), &text).map_err(|e| format!("ayarlar.json yazılamadı: {e}"))
 }
 
+/// Dosyanın içeriği; ayar yedeği için.
+pub fn raw(kokpit_dir: &Path) -> Result<Value, String> {
+    load(kokpit_dir)
+}
+
+/// Ayarları yedektekiyle değiştirir; eskisi `yedek\_ayarlar` klasörüne alınır.
+pub fn restore(kokpit_dir: &Path, v: &Value) -> Result<(), String> {
+    if !v.is_object() {
+        return Err("ayarlar.json geçerli değil.".into());
+    }
+    if path(kokpit_dir).exists() {
+        dosya::backup(kokpit_dir, "_ayarlar", &path(kokpit_dir))?;
+    }
+    save(kokpit_dir, v)
+}
+
 fn ids(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
 }

@@ -80,7 +80,7 @@ impl EnvFile {
     }
 }
 
-fn is_secret_key(k: &str) -> bool {
+pub fn is_secret_key(k: &str) -> bool {
     let u = k.to_uppercase();
     ["PASS", "SECRET", "TOKEN", "KEY"].iter().any(|s| u.contains(s))
 }

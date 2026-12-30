@@ -9,7 +9,7 @@ const state = {
   customers: [],
   statuses: {},        // id -> { systems: {ad: {ok, ms}}, cloud: {ok, ms} | null } ; yoksa kontrol sürüyor
   view: 'home',        // 'home' | müşteri id
-  tab: 'sistemler',    // 'sistemler' | 'uygulamalar' | 'kullanim' | 'degisiklikler' | 'kurallar' | 'yedekler'
+  tab: 'sistemler',    // Çalışma'da: HOME_TABS; müşteride: 'sistemler' | 'uygulamalar' | 'kullanim' | 'degisiklikler' | 'kurallar' | 'yedekler'
   query: '',
   open: new Set(),     // ayrıntısı açık sistem kartları: 'id|sistem'
   editing: null,       // { key: 'id|sistem', draft: [...] }
@@ -32,6 +32,12 @@ const state = {
   usage: null,         // [{ ad, var, plan, limitler, urunler, limitZamaniMs, satirlar }] ; yoksa okunuyor
   usageDays: 7,        // Kullanım sekmesindeki dönem: 1 | 7 | 30
   usageBusy: false,
+  changes: null,       // Claude'un SAP'deki değişiklikleri: [{ id, oturum, yer, sunucu, ms, islem, nesne, tasima, hata }]
+  days: [],            // günlük toplamlar: [{ gun, arac, istek, token }]
+  chg: { yer: '', gun: 0, q: '', hata: false, grup: 'gun' }, // değişiklik listesinin süzgeci
+  dayBack: 0,          // zaman çizgisinde kaç gün öncesi
+  durum: null,         // kural durumu: [{ id, kurallar, ajanlar, beceriler, bilgi }], her biri { durum, neden, onarilir }
+  chgGroups: [],       // ekrandaki değişiklik grupları; silme düğmeleri bunlara başvurur
   trDraft: null,       // kaydedilmemiş request kalıbı
   settings: null,      // { gelistirici, requestKalibi, varsayilanKalip, katalog, rulesOff, customers, hata } ; yoksa okunuyor
   ruleScope: '',       // Kurallar sekmesinde seçili müşteri; boşsa tüm müşteriler
@@ -60,6 +66,7 @@ const ICON = {
   term: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><polyline points="4.5 6.5 6.5 8 4.5 9.5"/><line x1="8" y1="10" x2="11" y2="10"/></svg>',
   edit: '<svg viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5-7.8 7.8-3 .5.5-3z"/></svg>',
   trash: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5"/></svg>',
+  folderAdd: '<svg viewBox="0 0 16 16"><path d="M14.5 8V6H8L6.5 4.5h-5v8H8M12 9.5v5M9.5 12h5"/></svg>',
   folder: '<svg viewBox="0 0 16 16"><path d="M1.5 4.5v8h13v-6.5h-6.5l-1.5-1.5z"/></svg>',
   key: '<svg viewBox="0 0 20 20"><circle cx="7" cy="12" r="3.5"/><path d="m9.5 9.5 6-6M13.5 5.5l2 2M12 7l1.5 1.5"/></svg>',
   pkg: '<svg viewBox="0 0 20 20"><path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/></svg>',
@@ -163,6 +170,7 @@ async function loadCustomers() {
   state.docs = {};
   state.docText.clear();
   render();
+  loadStatus();
 }
 
 /** Uygulama listesini bir kez okur; sonuç gelince sayfa yeniden çizilir. */
@@ -372,10 +380,10 @@ function renderNav() {
     return;
   }
   const item = (c) => `
-      <button class="nav-item cust ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="${tint(c)}">
+      <div class="nav-cust"><button class="nav-item cust ${state.view === c.id ? 'active' : ''}" data-view="${esc(c.id)}" style="${tint(c)}">
         <span class="nav-swatch">${esc(initials(c.id))}</span><span class="nav-text nav-title">${esc(c.id)}</span>
         ${c.problems.length ? T('<span class="dot bad" title="Ayar hatası"></span>') : ''}
-      </button>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="${tint(c)}">${c.systems.map((s) => {
+      </button><span class="nav-acts">${openBtns(c)}</span></div>${state.view === c.id && c.systems.length ? `<div class="nav-systems" style="${tint(c)}">${c.systems.map((s) => {
         const x = systemState(c, s);
         return `<button class="nav-sys" data-view="${esc(c.id)}" data-sys="${esc(s.name)}" title="${esc(`${x.text} · ${hostOf(s.url)}`)}"><span class="dot ${x.cls}"></span><span>${esc(s.name)}</span><span class="mono">${esc(s.client)}</span></button>`;
       }).join('')}</div>` : ''}`;
@@ -383,7 +391,7 @@ function renderNav() {
     <button class="nav-item ${state.view === 'home' ? 'active' : ''}" data-view="home">
       <span class="nav-icon">${ICON.home}</span><span class="nav-text nav-title">Çalışma</span>
     </button>
-    <div class="nav-group"><span>Müşteriler</span><button class="ghost icon" data-add title="Sistem ekle (Ctrl+N)" aria-label="Sistem ekle">${ICON.plus}</button></div>${state.customers.map(item).join('')}`;
+    <div class="nav-group"><span>Müşteriler</span><button class="ghost icon" data-add title="Sistem ekle (Ctrl+N)" aria-label="Sistem ekle">${ICON.plus}</button><button class="ghost icon" data-add-folder title="Klasör ekle: var olan bir klasörü müşteri yap" aria-label="Klasör ekle">${ICON.folderAdd}</button></div>${state.customers.map(item).join('')}`;
 }
 
 function openHit(h) {
@@ -398,9 +406,9 @@ function openHit(h) {
 
 const showCard = (name) => $(`#main [data-card="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'start' });
 
-async function launch(c, act, app = null) {
+async function launch(c, act, app = null, session = null) {
   if (act !== 'klasor') await autoRead(c); // Claude, sistemin sürümünü bilerek başlasın
-  try { toast(`${c.id}: ${TR(await call('calistir', { id: c.id, islem: act, uygulama: app }))}`); } catch {}
+  try { toast(`${c.id}: ${TR(await call('calistir', { id: c.id, islem: act, uygulama: app, oturum: session }))}`); } catch {}
 }
 
 function renderFooter() {
@@ -411,19 +419,23 @@ function renderFooter() {
 
 // ---------- Çalışma (açılış) ----------
 
-/** Kullanıcının düzeltmesi gereken eksikler: [{ tur, baslik, aciklama, buton }] */
+/** Kullanıcının düzeltmesi gereken eksikler: [{ baslik, aciklama, buton }] */
 function todos() {
   const list = [];
-  const add = (tur, baslik, aciklama, buton) => list.push({ tur, baslik, aciklama, buton });
+  const add = (baslik, aciklama, buton) => list.push({ baslik, aciklama, buton });
   // Tek hamlede çok şey düzeltenler üstte.
   if (state.settings && !state.settings.gelistirici && state.customers.some(isAdt)) {
-    add(T('geliştirici adı boş'), T('Ayarlar'), T("Geliştirici adı boş; Claude request'e yazamaz"), T`<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
+    add(T('Ayarlar'), T("Geliştirici adı boş; Claude request'e yazamaz"), T`<button class="btn small" data-view="${SETTINGS}">Ad gir</button>`);
+  }
+  const broken = statusRows().filter((r) => r.onar);
+  if (broken.length) {
+    add(T('Kural durumu'), T`Kurallar veya müşteri bilgisi eksik: ${broken.map((r) => esc(r.id)).join(', ')}`, T`<button class="btn small" data-view="${STATUS}">Durumu aç</button>`);
   }
   for (const c of state.customers) {
-    c.problems.forEach((p, i) => add('ayar', esc(c.id), esc(TR(p.mesaj)), fixButton(c, i) || T`<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`));
+    c.problems.forEach((p, i) => add(esc(c.id), esc(TR(p.mesaj)), fixButton(c, i) || T`<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`));
     for (const s of c.systems.filter(pwMissing)) {
       const pw = s.credTarget && !s.credSaved;
-      add('şifre', `${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? T('Şifre .env dosyasında açık metin olarak duruyor') : T('Şifre girilmemiş; bağlantı açılmaz'),
+      add(`${esc(c.id)} · ${esc(s.name)}`, s.plainPassword ? T('Şifre .env dosyasında açık metin olarak duruyor') : T('Şifre girilmemiş; bağlantı açılmaz'),
         pw ? T`<button class="btn small" data-cust="${esc(c.id)}" data-pw="${esc(s.name)}">Şifre gir</button>` : T`<button class="btn small" data-view="${esc(c.id)}">Müşteriyi aç</button>`);
     }
   }
@@ -486,9 +498,12 @@ async function setupCustomer(c, button) {
   const r = await call('musteri_kur', { id: c.id }).catch(() => null);
   state.rules = {};
   await loadCustomers();
-  if (!r) return;
+  if (r) setupReport(c.id, r);
+}
+
+function setupReport(id, r) {
   openDialog(T`
-    <div class="dialog-body scroll"><h2>${esc(c.id)}: kurulum ${r.uyarilar.length ? T('uyarılarla bitti') : T('tamam')}</h2>
+    <div class="dialog-body scroll"><h2>${esc(id)}: kurulum ${r.uyarilar.length ? T('uyarılarla bitti') : T('tamam')}</h2>
       ${r.uyarilar.map((u) => `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div class="grow">${esc(u)}</div></div>`).join('')}
       <div class="problem"><ul>${r.adimlar.map((s) => `<li><code class="mono">${esc(s.yol)}</code><span class="badge ${SETUP_STATE[s.durum][0]}">${SETUP_STATE[s.durum][1]}</span></li>`).join('')}</ul></div>
       ${r.degisen.length ? T`<div class="problem"><b>AGENTS.md'de güncellenen bilgiler</b><ul>${r.degisen.map((x) => `<li>${esc(x.alan)}: <span class="mono">${esc(x.eski || '-')} → ${esc(x.yeni || '-')}</span></li>`).join('')}</ul></div>` : ''}
@@ -499,23 +514,6 @@ async function setupCustomer(c, button) {
     d.querySelector('[data-yes]').onclick = close;
     d.querySelector('[data-yes]').focus();
   });
-}
-
-/** Eksikler tek satırda; istenirse altında açılır. */
-function todoBar() {
-  const list = todos();
-  if (!list.length) return '';
-  const open = state.open.has('#yapilacak');
-  const n = (tur) => list.filter((t) => t.tur === tur).length;
-  const kinds = [...new Set(list.map((t) => t.tur))];
-  const parts = kinds.map((t) => (t === 'şifre' ? T`${n(t)} şifre eksik` : t === 'ayar' ? T`${n(t)} ayar hatası` : t));
-  return `
-    <div class="todo"><span class="todo-icon">${ICON.warn}</span><span class="grow">${parts.map((p, i) => {
-        const text = esc(i ? p : p.charAt(0).toLocaleUpperCase(LANG) + p.slice(1));
-        return kinds[i] === 'ayar' ? `<button class="link" data-problems title="${T('Hataları göster')}">${text}</button>` : text;
-      }).join(', ')}</span>
-      <button class="btn" data-more="#yapilacak" aria-expanded="${open}">${open ? T('Gizle') : T('Göster')}</button></div>
-    ${open ? `<div class="card"><div class="rows">${list.map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}</div></div>` : ''}`;
 }
 
 /** Müşteride son çalışma zamanı: Kokpit'ten açılış veya Claude kullanım kaydı, hangisi yeniyse. Bilinmiyorsa 0. */
@@ -534,9 +532,10 @@ function dayText(ms) {
   return n < 30 ? T`${Math.floor(n / 7)} hafta önce` : T`${Math.floor(n / 30)} ay önce`;
 }
 
+/** Müşterinin üstüne gelince çıkan başlatma düğmeleri. */
 const openBtns = (c) => T`
-    <button class="btn icon" data-cust="${esc(c.id)}" data-act="claude" title="Claude ile aç" aria-label="${esc(c.id)}: Claude ile aç">${ICON.term}</button>
-    <button class="btn icon" data-cust="${esc(c.id)}" data-act="vscode" title="VS Code ile aç" aria-label="${esc(c.id)}: VS Code ile aç" ${c.workspace ? '' : 'disabled'}>${ICON.code}</button>`;
+    <button class="btn icon small" data-cust="${esc(c.id)}" data-act="claude" title="Claude ile aç" aria-label="${esc(c.id)}: Claude ile aç">${ICON.term}</button>
+    <button class="btn icon small" data-cust="${esc(c.id)}" data-act="vscode" title="VS Code ile aç" aria-label="${esc(c.id)}: VS Code ile aç" ${c.workspace ? '' : 'disabled'}>${ICON.code}</button>`;
 
 const HERO_MAX = 3;
 
@@ -544,6 +543,7 @@ const HERO_MAX = 3;
 function resumeCard(c, when) {
   const apps = needApps(c);
   const top = (apps || []).slice(0, HERO_MAX);
+  const talk = talks().find((o) => o.yer === c.id);
   const right = (s) => (s.live ? T('Onay ister') : pwMissing(s) ? T('Şifre eksik') : s.readOnly ? T('Salt okunur') : T('Yazılabilir'));
   const more = (n, tab, ad) => (n > 0 ? T`<button class="link" data-view="${esc(c.id)}" data-totab="${tab}">${n} ${ad} daha</button>` : '');
   return T`
@@ -554,7 +554,7 @@ function resumeCard(c, when) {
       </div>
       <div class="resume-body">
         <div class="resume-go"><button class="btn accent big" data-cust="${esc(c.id)}" data-act="claude">${ICON.term} Claude ile devam et</button>
-          <button class="btn big" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button></div>
+          <button class="btn big" data-cust="${esc(c.id)}" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>${talk ? T`<button class="btn big" data-cust="${esc(c.id)}" data-resume="${esc(talk.id)}" title="${esc(dateTime(talk.son))}">Son sohbete dön</button>` : ''}</div>
         <div class="list-head"><span>Uygulamalar</span>${more((apps?.length ?? 0) - HERO_MAX, 'uygulamalar', T('uygulama'))}</div>
         ${top.map((x) => `<div class="line"><span class="line-name">${esc(x.klasor)}</span><span class="grow">${esc(x.baslik)}</span></div>`).join('')}
         ${apps && !apps.length ? T`<div class="line"><span class="grow">Klasörde Fiori uygulaması yok.</span><button class="btn" data-view="${esc(c.id)}" data-totab="uygulamalar">Uygulama ekle</button></div>` : ''}
@@ -562,38 +562,66 @@ function resumeCard(c, when) {
     </section>`;
 }
 
-const RECENT_MAX = 5;
+const oldVsp = () => (state.vsp?.klasorler || []).filter((k) => k[2]);
 
 /** Eski vsp.exe kullanan klasör varsa güncelleme önerir. */
 function vspNote() {
-  const old = (state.vsp?.klasorler || []).filter((k) => k[2]);
+  const old = oldVsp();
   if (!old.length) return '';
   return T`<div class="note warn" style="margin-top:16px;align-items:center">${ICON.info}<div style="flex:1">${old.map((k) => `${esc(k[0])} (${esc(k[1])})`).join(', ')} eski vsp sürümünü kullanıyor. Kokpit'in önerdiği sürüm: ${esc(state.vsp.surum)}.</div><button class="btn small" data-vsp-update>Hepsini güncelle</button></div>`;
 }
 
 const loadVsp = () => invoke('vsp_durumu').then((v) => { state.vsp = v; render(); }).catch(() => {});
 
+const HOME_TABS = [['bugun', T('Bugün')], ['degisiklik', T('Değişiklikler')], ['yapayzeka', T('Yapay zekâ')], ['yapilacak', T('Yapılacaklar')]];
+
 function renderHome() {
-  const cs = state.customers;
-  if (!cs.length) return T('<div class="page"><div class="empty"><p>Henüz müşteri yok.</p><button class="btn accent" data-add>Sistem ekle</button></div></div>');
-  const order = cs.map((c) => [c, lastOf(c)]).sort((a, b) => b[1] - a[1] || byName(a[0].id, b[0].id));
-  const first = order[0][1] ? order.shift() : null; // hiç çalışılmamışsa öne çıkan müşteri yok
-  const all = !first || state.open.has('#musteriler');
-  const rows = (all ? order : order.slice(0, RECENT_MAX)).map(([c, t]) => `
-      <div class="line cust" style="${tint(c)}">
-        <button class="cust-open" data-view="${esc(c.id)}"><span class="nav-swatch">${esc(initials(c.id))}</span><span class="cust-name">${esc(c.id)}</span>
-          <span class="tags">${c.systems.map((s) => sysTag(c, s)).join('')}${c.cloud ? T('<span class="tag"><b>Public Cloud</b></span>') : ''}</span><span class="when">${dayText(t)}</span></button>
-        ${openBtns(c)}</div>`).join('');
+  if (!state.customers.length) return T('<div class="page"><div class="empty"><p>Henüz müşteri yok.</p><button class="btn accent" data-add>Sistem ekle</button> <button class="btn" data-add-folder>Klasör ekle</button> <button class="btn" data-bundle="yukle">Yedekten geri yükle</button></div></div>');
+  const tab = HOME_TABS.some(([id]) => id === state.tab) ? state.tab : 'bugun';
+  const n = todos().length + (oldVsp().length ? 1 : 0);
+  const body = { bugun: homeToday, degisiklik: () => changeView(), yapayzeka: homeAi, yapilacak: homeTodos }[tab]();
   return `
     <div class="page home">
       ${updateNote()}
       ${folderNote()}
-      ${usageStrip()}
-      ${first ? T`<h2 class="home-title">Kaldığın yer</h2>${resumeCard(first[0], dayText(first[1]))}` : ''}
-      ${order.length ? `<div class="list-head"><h2 class="home-title">${first ? T('Diğer müşteriler') : T('Nerede çalışacaksın?')}</h2>${first && order.length > RECENT_MAX ? `<button class="link" data-more="#musteriler" aria-expanded="${all}">${all ? T('Daha az göster') : T`Hepsini göster (${order.length})`}</button>` : ''}</div>${rows}` : ''}
-      ${todoBar()}
-      ${vspNote()}
+      <div class="tabs" style="margin-top:0">${HOME_TABS.map(([id, ad]) => `<button class="tab ${tab === id ? 'active' : ''}" data-view="home" data-totab="${id}" ${tab === id ? 'aria-current="page"' : ''}>${ad}${id === 'yapilacak' && n ? `<span class="tab-n">${n}</span>` : ''}</button>`).join('')}</div>
+      ${body}
     </div>`;
+}
+
+/** Claude'da sürdürülebilen sohbetler, yeniden eskiye. Claude bir sohbeti yalnızca başladığı klasörde açar. */
+const talks = () => (state.usage || []).filter((t) => t.ad === 'Claude').flatMap((t) => t.oturumlar)
+  .filter((o) => o.devam && state.customers.some((c) => c.id === o.yer)).sort((a, b) => b.son - a.son);
+
+/** Süzgeçteki dönemin başı (ms): bugün için gece yarısı, 0 için başlangıç yok. */
+const since = (days) => (!days ? 0 : days === 1 ? new Date().setHours(0, 0, 0, 0) : Date.now() - days * 86400000);
+
+const HOME_MAX = 5;
+
+function homeToday() {
+  const [c, t] = state.customers.map((x) => [x, lastOf(x)]).sort((a, b) => b[1] - a[1])[0];
+  const list = talks().slice(0, HOME_MAX);
+  const chg = state.changes || [];
+  const talk = (o) => {
+    const x = state.customers.find((y) => y.id === o.yer);
+    const objs = [...new Set(chg.filter((y) => y.oturum === o.id && y.nesne).map((y) => y.nesne))];
+    return T`<div class="chg" style="${tint(x)}"><span class="nav-swatch">${esc(initials(x.id))}</span>
+      <div class="row-main"><div class="chg-name">${esc(x.id)}</div><div class="row-desc">${esc(dateTime(o.son))} · ${esc(o.model)} · ${o.istek.toLocaleString(LOC)} yanıt${objs.length ? ` · <span title="${esc(objs.join(', '))}">${esc(objs.slice(0, 3).join(', '))}${objs.length > 3 ? '…' : ''}</span>` : ''}</div></div>
+      <button class="btn small" data-cust="${esc(x.id)}" data-resume="${esc(o.id)}">Devam et</button></div>`;
+  };
+  return `
+    ${usageStrip()}
+    ${t ? T`<h2 class="home-title">Kaldığın yer</h2>${resumeCard(c, dayText(t))}` : T('<div class="empty">Başlamak için soldan bir müşteri seçin.</div>')}
+    ${dayTimeline()}
+    ${list.length ? T`<h2 class="home-title">Son sohbetler</h2><div class="card">${list.map(talk).join('')}</div>` : ''}
+    ${chg.length ? T`<div class="list-head" style="margin-top:26px"><h2 class="home-title">Son değişiklikler</h2><button class="link" data-view="home" data-totab="degisiklik">Tümünü göster</button></div>
+      <div class="card">${changeGroups(chg.slice(0, 200), 'gun').flatMap((g) => g.rows).slice(0, HOME_MAX).map((r) => changeRow(r, { date: true })).join('')}</div>` : ''}`;
+}
+
+function homeTodos() {
+  const list = todos();
+  if (!list.length && !oldVsp().length) return T('<div class="empty">Yapılacak bir şey yok. Eksik şifre veya ayar hatası çıkarsa burada görünür.</div>');
+  return `${list.length ? `<div class="card"><div class="rows" style="border-top:0">${list.map((t) => `<div class="row"><div class="row-main"><div class="row-label">${t.baslik}</div><div class="row-desc">${t.aciklama}</div></div>${t.buton}</div>`).join('')}</div></div>` : ''}${vspNote()}`;
 }
 
 // ---------- Kullanım (Claude, Codex) ----------
@@ -610,10 +638,13 @@ async function loadUsage(fresh = false, loud = false) {
     const r = await invoke('kullanim_oku');
     state.usage = r.araclar;
     state.months = r.aylar;
+    state.days = r.gunler;
+    state.changes = r.degisiklikler.filter((x) => !deleted.has(x.id)); // okuma sürerken silinen geri gelmesin
     if (r.uyari && loud) toast(r.uyari, 'err');
     checkAlerts();
   } catch (e) {
     state.usage ??= [];
+    state.changes ??= [];
     if (loud) toast(String(e), 'err');
   }
   state.usageBusy = false;
@@ -774,7 +805,7 @@ function usageTool(t) {
   const open = T`<button class="btn" data-usage-page="${t.ad}">Hesap sayfasını aç</button>`;
   const head = `<div class="usage-head"><h2>${t.ad}</h2>${t.plan ? `<span class="badge">${esc(t.plan)}</span>` : ''}<span class="grow">${t.limitZamaniMs ? T`Kalan hak: ${clock(t.limitZamaniMs)} itibarıyla` : ''}</span>${open}</div>`;
   if (!t.var) return T`${head}<div class="empty">Bu bilgisayarda ${t.ad} kullanımı yok. Kullanmaya başlayınca burada görünür.</div>`;
-  const start = state.usageDays === 1 ? new Date().setHours(0, 0, 0, 0) : Date.now() - state.usageDays * 86400000;
+  const start = since(state.usageDays);
   const rows = t.satirlar.filter((r) => r.saatMs >= start);
   const products = t.urunler.length ? T`<p class="usage-note">Haftalık hakkın harcandığı yer: ${t.urunler.map(([ad, p]) => `<b>${esc(TR(ad))}</b> ${pcts(Math.round(p))}`).join(', ')}. Tablolar yalnızca bu bilgisayardaki ${t.ad === 'Claude' ? 'Claude Code' : t.ad} kullanımını gösterir.</p>` : '';
   return `${head}
@@ -831,26 +862,16 @@ function customerUsage(c) {
       <table class="usage"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th><th class="n">Token</th><th style="width:150px"></th></tr></thead>
       <tbody>${sessions.slice(0, 10).map((o) => `<tr><td title="${esc(dateTime(o.bas))} – ${esc(dateTime(o.son))}">${esc(dateTime(o.bas))}</td><td title="${esc(o.model)}">${esc(o.model)}</td>
         <td class="n">${pcts(pctText((o.agirlik / total) * 100))}</td><td class="n">${o.istek.toLocaleString(LOC)}</td><td class="n">${short(o.token)}</td>
-        <td class="n">${o.arac === 'Claude' ? T`<button class="link" data-resume="${esc(o.id)}" title="Sohbeti açacak komutu kopyalar">Komutu kopyala</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+        <td class="n">${o.devam ? T`<button class="link" data-resume="${esc(o.id)}" title="Bu sohbeti Claude terminalinde açar">Devam et</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
     <p class="usage-note">Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
 }
 
-/** Claude'un SAP'de yaptığı değişiklik çağrıları. */
-function customerChanges(c) {
-  if (!state.usage) return T('<div class="empty">Kayıtlar okunuyor…</div>');
-  const list = state.usage.flatMap((t) => t.degisiklikler).filter((x) => x.yer === c.id);
-  const info = T`<div class="note" style="margin-top:16px">${ICON.info}<div>Bu bilgisayardaki Claude kayıtlarından okunur; eski kayıtlar silindikçe liste kısalır. Çağrının gönderildiğini gösterir, SAP'deki kesin durum için sürüm yönetimine ve taşıma isteğine bakın.</div></div>`;
-  if (!list.length) return T`<div class="empty">Claude bu müşteride kayıtlı bir değişiklik yapmadı.</div>${info}`;
-  return T`<table class="usage" style="margin-top:0"><thead><tr><th class="n" style="text-align:left;width:130px">Tarih</th><th style="width:110px">Bağlantı</th><th style="width:140px">İşlem</th><th>Nesne</th><th style="width:130px">Taşıma isteği</th><th style="width:120px">Sonuç</th></tr></thead>
-    <tbody>${list.slice(0, 300).map((x) => `<tr><td>${esc(dateTime(x.ms))}</td><td>${esc(x.sunucu)}</td><td>${esc(TR(x.islem))}</td><td class="mono" title="${esc(x.nesne)}">${esc(x.nesne || '—')}</td><td class="mono">${esc(x.tasima || '—')}</td>
-      <td>${x.hata ? T('<span class="badge bad">Hata</span>') : T('<span class="badge">Gönderildi</span>')}</td></tr>`).join('')}</tbody></table>
-    ${list.length > 300 ? T`<p class="usage-note">Son 300 değişiklik gösteriliyor (toplam ${list.length.toLocaleString(LOC)}).</p>` : ''}${info}`;
-}
+const periodBtns = () => [[1, T('Bugün')], [7, T('Son 7 gün')], [30, T('Son 30 gün')]]
+  .map(([d, label]) => `<button class="btn ${state.usageDays === d ? 'accent' : ''}" data-days="${d}" aria-pressed="${state.usageDays === d}">${label}</button>`).join('');
 
 function renderUsage() {
-  const period = (d, label) => `<button class="btn ${state.usageDays === d ? 'accent' : ''}" data-days="${d}" aria-pressed="${state.usageDays === d}">${label}</button>`;
   return settingsPage(T('Ne kadar hakkınız kaldı ve nerede harcandı.'), T`
-      <div class="usage-bar">${period(1, T('Bugün'))}${period(7, T('Son 7 gün'))}${period(30, T('Son 30 gün'))}<span class="grow"></span>
+      <div class="usage-bar">${periodBtns()}<span class="grow"></span>
         <button class="btn" data-usage-refresh ${state.usageBusy ? 'disabled' : ''}>${state.usageBusy ? T('Okunuyor…') : T('Tazele')}</button></div>
       ${state.usage ? state.usage.map(usageTool).join('') : T('<div class="empty">Kullanım kayıtları okunuyor…</div>')}
       ${monthsView()}
@@ -858,12 +879,439 @@ function renderUsage() {
       <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
 }
 
+// ---------- Değişiklikler ----------
+
+const CHG_MAX = 100; // "Hepsini göster" denene kadar en çok bu kadar satır
+const deleted = new Set(); // bu açılışta silinen kayıtlar
+
+/** Yerel saatle gün: 2026-12-25 (arka uçtaki gün adlarıyla aynı). */
+const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const longDay = (key) => new Date(`${key}T12:00:00`).toLocaleDateString(LOC, { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+
+/** Kayıtları güne veya taşıma isteğine göre gruplar. Aynı nesneye yinelenen aynı işlem tek satır olur. */
+function changeGroups(list, by) {
+  const groups = new Map();
+  for (const x of list) {
+    const key = by === 'gun' ? dayKey(x.ms) : x.tasima && `${x.yer}|${x.tasima}`; // istek numarası müşteriler arasında çakışabilir
+    if (!groups.has(key)) groups.set(key, { key, first: x, ids: [], map: new Map() });
+    const g = groups.get(key);
+    g.ids.push(x.id);
+    const k = [x.yer, x.sunucu, x.islem, x.nesne, x.tasima].join('|');
+    if (!g.map.has(k)) g.map.set(k, { ...x, ids: [], bad: 0 });
+    const r = g.map.get(k);
+    r.ids.push(x.id);
+    r.bad += x.hata;
+  }
+  const out = [...groups.values()].map((g) => ({ ...g, rows: [...g.map.values()] }));
+  return by === 'gun' ? out : [...out.filter((g) => g.key), ...out.filter((g) => !g.key)];
+}
+
+/** `del`: silme düğmesinin başvurusu (grup.satır); yoksa satır silinemez. */
+function changeRow(r, { date = false, own = false, del = '', open = null } = {}) {
+  const c = state.customers.find((x) => x.id === r.yer);
+  const n = r.ids.length;
+  const badge = !r.bad ? T('<span class="badge">Gönderildi</span>') : r.bad === n ? T('<span class="badge bad">Hata</span>') : T`<span class="badge warn">${r.bad} hata</span>`;
+  const time = date ? dateTime(r.ms) : new Date(r.ms).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' });
+  return T`<div class="chg" ${c ? `style="${tint(c)}"` : ''}><span class="chg-time ${date ? 'long' : ''}">${esc(time)}</span>
+      <div class="row-main"><div class="chg-top">${NO_CODE.includes(r.islem) ? `<div class="chg-name mono" title="${esc(r.nesne)}">${esc(r.nesne || '—')}</div>` : T`<button class="chg-name mono" data-code="${esc(r.ids.join(','))}" title="Eski ve yeni kodu göster">${esc(r.nesne || '—')}</button>`}${n > 1 ? `<small>×${n}</small>` : ''}</div>
+        <div class="row-desc">${esc([TR(r.islem), own ? '' : TR(r.yer), r.sunucu, r.tasima].filter(Boolean).join(' · '))}</div></div>
+      ${badge}
+      ${open?.has(r.oturum) ? T`<button class="link" data-cust="${esc(r.yer)}" data-resume="${esc(r.oturum)}" title="Bu değişikliğin yapıldığı sohbeti Claude terminalinde açar">Sohbeti aç</button>` : ''}
+      ${del ? T`<button class="btn icon small flat" data-chg-del="${del}" title="Kaydı sil" aria-label="${esc(r.nesne)}: kaydı sil">${ICON.trash}</button>` : ''}</div>`;
+}
+
+/** Değişiklik listesi: müşteri sayfasında o müşterinin, Çalışma'da hepsinin. */
+function changeView(own = null) {
+  if (!state.changes) return T('<div class="empty">Kayıtlar okunuyor…</div>');
+  const f = state.chg;
+  const all = own ? state.changes.filter((x) => x.yer === own.id) : state.changes;
+  const info = T`<div class="note" style="margin-top:16px">${ICON.info}<div>Bu bilgisayardaki Claude kayıtlarından okunur ve siz silene kadar Kokpit'te saklanır. Çağrının gönderildiğini gösterir; SAP'deki kesin durum için sürüm yönetimine ve taşıma isteğine bakın.</div></div>`;
+  if (!all.length) return T`<div class="empty">Kayıtlı bir değişiklik yok. Claude SAP'de bir nesneyi değiştirince burada görünür.</div>${info}`;
+  const places = [...new Set(state.changes.map((x) => x.yer))].sort(byName);
+  const yer = places.includes(f.yer) ? f.yer : '';
+  const q = fold(f.q.trim());
+  const start = since(f.gun);
+  const list = all.filter((x) => x.ms >= start && (own || !yer || x.yer === yer) && (!f.hata || x.hata)
+    && (!q || fold([x.nesne, x.tasima, x.sunucu, TR(x.islem)].join(' ')).includes(q)));
+  const groups = changeGroups(list, f.grup);
+  state.chgGroups = groups;
+  const open = new Set(talks().map((o) => o.id));
+  const by = (id, label) => `<button class="btn small ${f.grup === id ? 'accent' : ''}" data-chg-by="${id}" aria-pressed="${f.grup === id}">${label}</button>`;
+  const option = (v, label, on) => `<option value="${esc(v)}" ${on ? 'selected' : ''}>${esc(label)}</option>`;
+  const title = (g) => (f.grup === 'gun' ? esc(longDay(g.key)) : g.key ? `<span class="mono">${esc(g.first.tasima)}</span>${own ? '' : ` · ${esc(TR(g.first.yer))}`}` : T('Taşıma isteği olmayanlar'));
+  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  let left = state.open.has('#degisiklik') ? Infinity : CHG_MAX;
+  const cards = groups.map((g, i) => {
+    const rows = g.rows.slice(0, left);
+    left -= rows.length;
+    return !rows.length ? '' : T`<div class="chg-head"><h3>${title(g)}</h3><span class="grow">${g.ids.length} değişiklik</span>${f.grup !== 'gun' && g.key ? T`<button class="link" data-request="${i}">Özet</button>` : ''}<button class="link" data-chg-del="${i}">Hepsini sil</button></div>
+      <div class="card">${rows.map((r, j) => changeRow(r, { date: f.grup !== 'gun', own: Boolean(own), del: `${i}.${j}`, open })).join('')}</div>`;
+  }).join('');
+  return T`
+    <div class="rule-bar">
+      <div class="input grow"><input id="chg-q" type="search" placeholder="Nesne veya taşıma isteği ara" aria-label="Nesne veya taşıma isteği ara" value="${esc(f.q)}" autocomplete="off" spellcheck="false"></div>
+      ${own ? '' : T`<div class="input"><select id="chg-cust" aria-label="Müşteri">${option('', T('Tüm müşteriler'), !yer)}${places.map((p) => option(p, TR(p), p === yer)).join('')}</select></div>`}
+      <div class="input"><select id="chg-days" aria-label="Dönem">${[[0, T('Tüm zamanlar')], [1, T('Bugün')], [7, T('Son 7 gün')], [30, T('Son 30 gün')]].map(([v, ad]) => option(v, ad, v === f.gun)).join('')}</select></div>
+      <label class="pin"><input type="checkbox" id="chg-bad" ${f.hata ? 'checked' : ''}>Yalnızca hatalar</label>
+    </div>
+    <div class="usage-bar" style="margin-top:12px">${by('gun', T('Güne göre'))}${by('istek', T('Taşıma isteğine göre'))}<span class="grow"></span>
+      ${list.length ? T`<button class="btn small danger" data-chg-del="hepsi">Listelenenleri sil (${list.length.toLocaleString(LOC)})</button>` : ''}</div>
+    ${cards || T('<div class="empty">Bu süzgece uyan kayıt yok.</div>')}
+    ${total > CHG_MAX && !state.open.has('#degisiklik') ? T`<button class="btn" data-more="#degisiklik" aria-expanded="false">Hepsini göster (${total})</button>` : ''}
+    ${info}`;
+}
+
+/** `ref`: "hepsi" (listelenenler), "3" (grup) veya "3.5" (satır). */
+async function deleteChanges(ref) {
+  const [g, r] = ref.split('.').map(Number);
+  const ids = ref === 'hepsi' ? state.chgGroups.flatMap((x) => x.ids) : r === undefined ? state.chgGroups[g].ids : state.chgGroups[g].rows[r].ids;
+  if (!(await confirmDialog({
+    title: ids.length === 1 ? T('Kayıt silinsin mi?') : T`${ids.length} kayıt silinsin mi?`,
+    text: T("Yalnızca Kokpit'in listesinden silinir ve geri alınamaz. SAP'deki nesnelere ve Claude sohbetlerine dokunulmaz."),
+    ok: T('Sil'),
+    danger: true,
+  }))) return;
+  try { await call('degisiklik_sil', { kimlikler: ids }); } catch { return; }
+  ids.forEach((id) => deleted.add(id));
+  state.changes = state.changes.filter((x) => !deleted.has(x.id));
+  toast(ids.length === 1 ? T('Kayıt silindi.') : T`${ids.length} kayıt silindi.`);
+  render();
+}
+
+// ---------- Günün zaman çizgisi ve raporlar ----------
+
+const hourSpan = (i) => `${String(i).padStart(2, '0')}.00–${String((i + 1) % 24).padStart(2, '0')}.00`;
+const DAY_MAX = 30; // Claude daha eski kayıtlarını siler
+
+/** Bir günün müşterilere göre çalışması, en çok çalışılan önce. */
+function dayWork(key) {
+  const map = new Map();
+  const at = (yer) => map.get(yer) ?? map.set(yer, { yer, saat: new Map(), istek: 0, sohbet: new Set(), cagri: 0, chg: [] }).get(yer);
+  for (const t of state.usage || []) {
+    for (const r of t.satirlar) if (dayKey(r.saatMs) === key) {
+      const x = at(r.yer);
+      const h = new Date(r.saatMs).getHours();
+      x.saat.set(h, (x.saat.get(h) || 0) + r.istek);
+      x.istek += r.istek;
+    }
+    for (const r of t.cagrilar) if (dayKey(r.saatMs) === key) at(r.yer).cagri += r.adet;
+  }
+  for (const r of state.changes || []) if (dayKey(r.ms) === key) at(r.yer).chg.push(r);
+  // Sohbet birden çok güne yayılabilir; o gün müşteride çalışma varsa sayılır.
+  for (const o of (state.usage || []).flatMap((t) => t.oturumlar)) if (dayKey(o.bas) <= key && dayKey(o.son) >= key) map.get(o.yer)?.sohbet.add(o.id);
+  return [...map.values()].sort((a, b) => b.istek - a.istek || b.chg.length - a.chg.length);
+}
+
+function dayTimeline() {
+  if (!state.usage) return '';
+  const day = new Date();
+  day.setHours(12, 0, 0, 0);
+  day.setDate(day.getDate() - state.dayBack);
+  const key = dayKey(day);
+  const work = dayWork(key);
+  const used = work.flatMap((x) => [...x.saat.keys(), ...x.chg.map((r) => new Date(r.ms).getHours())]);
+  const [from, to] = [Math.min(8, ...used), Math.max(18, ...used)];
+  const hours = Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const max = Math.max(1, ...work.flatMap((x) => [...x.saat.values()]));
+  const line = (x) => {
+    const c = state.customers.find((y) => y.id === x.yer);
+    return `<div class="tl-row" style="${c ? tint(c) : ''}"><span class="tl-name" title="${esc(TR(x.yer))}">${c ? `<button class="link" data-view="${esc(c.id)}">${esc(c.id)}</button>` : esc(TR(x.yer))}</span>${hours.map((h) => {
+      const n = x.saat.get(h) || 0;
+      const m = x.chg.filter((r) => new Date(r.ms).getHours() === h).length;
+      return n || m ? `<i class="l${n ? Math.ceil((n / max) * 4) : 0}" data-tip="${esc(`${hourSpan(h)}: ${T`${n} yanıt`}${m ? ` · ${T`${m} SAP değişikliği`}` : ''}`)}">${m ? '<s></s>' : ''}</i>` : '<i></i>';
+    }).join('')}</div>`;
+  };
+  return T`<section class="fig"><div class="fig-head tl-head"><h2>Günün zaman çizgisi</h2>
+        <button class="btn icon small flat" data-day="1" title="Önceki gün" aria-label="Önceki gün" ${state.dayBack >= DAY_MAX ? 'disabled' : ''}><span class="turn-l">${ICON.chev}</span></button>
+        <span class="tl-day" role="status">${state.dayBack ? esc(longDay(key)) : T('Bugün')}</span>
+        <button class="btn icon small flat" data-day="-1" title="Sonraki gün" aria-label="Sonraki gün" ${state.dayBack ? '' : 'disabled'}><span class="turn-r">${ICON.chev}</span></button>
+        <span class="grow"></span><button class="btn small" data-day-report="${key}" ${work.length ? '' : 'disabled'}>Gün raporu</button></div>
+      ${work.length ? T`<div class="tl" style="--hours:${hours.length}">${work.map(line).join('')}
+        <div class="tl-row tl-axis"><span></span>${hours.map((h) => `<span>${h % 2 === from % 2 ? String(h).padStart(2, '0') : ''}</span>`).join('')}</div></div>
+        <p class="usage-note tl-key"><span class="tl-dot"></span>Nokta, o saatte SAP'de değişiklik yapıldığını gösterir. Rengi belirgin saatlerde Claude daha çok yanıt vermiştir.</p>` : T('<div class="empty">Bu gün için çalışma kaydı yok.</div>')}</section>`;
+}
+
+/** Değişiklikleri nesneye göre toplar: rapor, denemeleri değil son durumu anlatır. */
+function objectRows(list) {
+  const map = new Map();
+  for (const r of [...list].sort((a, b) => a.ms - b.ms)) {
+    const k = [r.nesne, r.sunucu].join('|');
+    const x = map.get(k) ?? map.set(k, { nesne: r.nesne || '—', tasima: new Set(), islem: new Set(), n: 0 }).get(k);
+    x.islem.add(TR(r.islem));
+    if (r.tasima) x.tasima.add(r.tasima);
+    x.n++;
+    x.son = r;
+  }
+  return [...map.values()].map((x) => ({ ...x, islem: [...x.islem].join(', '), tasima: [...x.tasima].join(', '), sonuc: x.son.hata ? T('Son işlem hatalı') : T('Gönderildi') }))
+    .sort((a, b) => byName(a.nesne, b.nesne));
+}
+
+const reportNote = () => T('Claude\'un bu bilgisayardaki kayıtlarından hazırlandı. "Gönderildi", çağrının hatasız yanıtlandığını gösterir; kesin durum için SAP\'deki taşıma isteğine bakın.');
+
+/** Rapor: { ad, baslik, alt, bolum: [{ baslik, metin, tablo: [[başlıklar], [satır], ...] }] } */
+function dayReport(key) {
+  const work = dayWork(key);
+  const sum = (f) => work.reduce((n, x) => n + f(x), 0);
+  return {
+    ad: `${T('Gun-raporu')}-${key}`,
+    baslik: T`Gün raporu: ${longDay(key)}`,
+    alt: T`${work.length} müşteri / klasör · ${sum((x) => x.istek)} yanıt · ${sum((x) => x.chg.length)} SAP değişikliği`,
+    bolum: work.map((x) => {
+      const h = [...x.saat.keys()].sort((a, b) => a - b);
+      const parts = [h.length ? T`${hourSpan(h[0]).slice(0, 5)}–${hourSpan(h.at(-1)).slice(6)} arasında ${h.length} ayrı saatte çalışıldı` : '',
+        T`${x.istek} yanıt`, x.sohbet.size ? T`${x.sohbet.size} sohbet` : '', x.cagri ? T`${x.cagri} SAP çağrısı` : ''];
+      return {
+        baslik: TR(x.yer),
+        metin: parts.filter(Boolean).join(' · '),
+        tablo: x.chg.length ? [[T('Nesne'), T('İşlem'), T('Taşıma isteği'), T('Sonuç')], ...objectRows(x.chg).map((r) => [r.nesne, r.islem, r.tasima || '—', r.sonuc])] : null,
+      };
+    }),
+  };
+}
+
+/** Taşıma isteğinin özeti; listedeki süzgeçten bağımsız olarak isteğin bütün kayıtları. */
+function requestReport(yer, tasima) {
+  const list = state.changes.filter((x) => x.yer === yer && x.tasima === tasima);
+  const rows = objectRows(list);
+  const bad = rows.filter((r) => r.son.hata).length;
+  const ms = list.map((x) => x.ms);
+  return {
+    ad: `${tasima}-${yer}`,
+    baslik: T`Taşıma isteği ${tasima}`,
+    alt: [TR(yer), ...new Set(list.map((x) => x.sunucu))].join(' · '),
+    bolum: [{
+      baslik: T('Özet'),
+      metin: [T`${rows.length} nesne`, T`${list.length} işlem`, `${dateTime(Math.min(...ms))} – ${dateTime(Math.max(...ms))}`, bad ? T`${bad} nesnede son işlem hatalı` : T('Son işlemlerin hepsi hatasız')].join(' · '),
+    }, {
+      baslik: T('Nesneler'),
+      tablo: [[T('Nesne'), T('İşlem'), T('Kez'), T('Son işlem'), T('Sonuç')], ...rows.map((r) => [r.nesne, r.islem, String(r.n), dateTime(r.son.ms), r.sonuc])],
+    }],
+  };
+}
+
+const reportHtml = (r) => `<h1>${esc(r.baslik)}</h1><p>${esc(r.alt)}</p>${r.bolum.map((b) => `<h2>${esc(b.baslik)}</h2>${b.metin ? `<p>${esc(b.metin)}</p>` : ''}${b.tablo ? `<table><thead><tr>${b.tablo[0].map((x) => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${b.tablo.slice(1).map((s) => `<tr>${s.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}`).join('')}<p><small>${esc(reportNote())}</small></p>`;
+const reportText = (r) => [r.baslik, r.alt, ...r.bolum.map((b) => ['', b.baslik, b.metin, ...(b.tablo || []).map((s) => s.join('\t'))].filter((x) => x !== undefined).join('\n')), '', reportNote()].join('\n');
+
+function reportDialog(r) {
+  openDialog(T`
+    <div class="dialog-body scroll"><div class="report">${reportHtml(r)}</div></div>
+    <div class="dialog-foot"><button class="btn" data-no>Kapat</button><button class="btn" data-copy>Kopyala</button><button class="btn accent" data-save>Dosyaya kaydet</button></div>`,
+  (d, close) => {
+    d.classList.add('wide');
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector('[data-copy]').onclick = async () => {
+      // Word ve Outlook tabloyu, düz metin alanları metni alır.
+      const blob = (type, s) => new Blob([s], { type });
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/html': blob('text/html', reportHtml(r)), 'text/plain': blob('text/plain', reportText(r)) })]);
+        toast(T('Rapor kopyalandı; e-postaya veya Word\'e yapıştırabilirsiniz.'));
+      } catch { toast(T('Kopyalanamadı.'), 'err'); }
+    };
+    d.querySelector('[data-save]').onclick = async () => {
+      const html = `<!DOCTYPE html><html lang="${LANG}"><meta charset="utf-8"><title>${esc(r.baslik)}</title><style>body{font:15px/1.5 "Segoe UI",sans-serif;max-width:820px;margin:40px auto;padding:0 20px;color:#1c1c1c}h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:26px 0 4px}p{margin:4px 0;color:#444}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{text-align:left;vertical-align:top;padding:6px 10px 6px 0;border-bottom:1px solid #d5d5d5;overflow-wrap:anywhere}th{font-size:13px;color:#555}small{color:#666}@media print{body{margin:0;max-width:none}}</style>${reportHtml(r)}</html>`;
+      try { toast(T`${await call('rapor_kaydet', { ad: r.ad, html })} İndirilenler klasörüne yazıldı.`); close(); } catch {}
+    };
+    d.querySelector('[data-save]').focus();
+  });
+}
+
+// ---------- Kod farkı ----------
+
+const NO_CODE = ['Aktivasyon', 'Silme', 'Nesne işlemi']; // bu işlemlerde kod gönderilmez
+const SAME_MAX = 8; // bundan uzun aynı bölümün ortası gizlenir
+
+/** Fark satırlarını iki sütuna dizer: [eski, yeni] veya gizlenen satır sayısı. */
+function sideBySide(lines) {
+  const out = [];
+  let del = [];
+  let add = [];
+  let same = [];
+  const flush = () => { for (let i = 0; i < Math.max(del.length, add.length); i++) out.push([del[i], add[i], true]); del = []; add = []; };
+  const calm = (last) => {
+    const first = !out.length;
+    const [a, b] = [first ? 0 : 3, last ? 0 : 3];
+    if (same.length > SAME_MAX) {
+      out.push(...same.slice(0, a).map((s) => [s, s]), same.length - a - b, ...(b ? same.slice(-b).map((s) => [s, s]) : []));
+    } else out.push(...same.map((s) => [s, s]));
+    same = [];
+  };
+  for (const l of lines) {
+    if (l.tur === ' ') { flush(); same.push(l.metin); continue; }
+    calm(false);
+    (l.tur === '-' ? del : add).push(l.metin);
+  }
+  flush();
+  calm(true);
+  return out;
+}
+
+function codeView(k) {
+  const head = T`<div class="cmp-head"><b>${esc(dateTime(k.ms))}</b><span>${k.tam ? T('Kaynağın tamamı gönderildi') : T('Yalnızca değişen parça')}</span></div>`;
+  if (k.tam && !k.onceki) {
+    return T`${head}<div class="note">${ICON.info}<div>Önceki hâli kayıtta yok; gönderilen kod olduğu gibi gösteriliyor.</div></div><pre class="diff">${k.satirlar.map((l) => `<span>${esc(l.metin)}</span>`).join('')}</pre>`;
+  }
+  if (k.satirlar.every((l) => l.tur === ' ')) return T`${head}<div class="note">${ICON.info}<div>Gönderilen kod öncekiyle aynı.</div></div>`;
+  const cell = (s, cls) => `<code class="${s === undefined ? 'none' : cls}">${esc(s ?? '')}</code>`;
+  return T`${head}<div class="cmp"><span class="cmp-t">Eski</span><span class="cmp-t">Yeni</span>${sideBySide(k.satirlar).map((r) => (typeof r === 'number' ? `<span class="cmp-skip">${T`${r} aynı satır`}</span>` : cell(r[0], r[2] ? 'del' : '') + cell(r[1], r[2] ? 'add' : ''))).join('')}</div>`;
+}
+
+async function codeDialog(ids) {
+  const r = state.changes.find((x) => ids.includes(x.id));
+  let l;
+  try { l = await call('degisiklik_kodu', { kimlikler: ids }); } catch { return; }
+  const lost = ids.length - l.length;
+  openDialog(T`
+    <div class="dialog-body scroll"><h2 class="mono">${esc(r?.nesne || T('Kod farkı'))}</h2>
+      ${l.map(codeView).join('')}
+      ${lost ? T`<div class="note" style="margin-top:12px">${ICON.info}<div>${lost} işlemin kodu bulunamadı. Claude birkaç haftadan eski kayıtlarını siler; o değişiklik için SAP'deki sürüm yönetimine bakın.</div></div>` : ''}
+      <p class="usage-note">Kod, Claude'un bu bilgisayardaki kaydından o anda okunur; Kokpit saklamaz.</p></div>
+    <div class="dialog-foot"><button class="btn accent" data-yes>Kapat</button></div>`,
+  (d, close) => {
+    d.classList.add('wide', 'xwide');
+    d.querySelector('[data-yes]').onclick = close;
+    d.querySelector('[data-yes]').focus();
+  });
+}
+
+// ---------- Çalışma > Yapay zekâ ----------
+
+/** Hakkın harcanma hızı: kullanılan pay, dönemin geçen süresiyle karşılaştırılır. */
+function paceCard(t, l) {
+  if (limitOld(l) || !l.sifirlanmaMs || !l.sureMs) return '';
+  const gone = Math.min(100, Math.max(0, ((Date.now() - (l.sifirlanmaMs - l.sureMs)) / l.sureMs) * 100));
+  const diff = Math.round(l.yuzde - gone);
+  const f = forecast(l, t.limitZamaniMs);
+  const st = limitState(l);
+  return T`<div class="stat">
+      <div class="stat-label">${esc(t.ad)} · ${esc(TR(l.ad))}</div>
+      <div class="stat-value">${pcts(Math.round(l.yuzde))} <small>kullanıldı</small></div>
+      <div class="pace" data-tip="${esc(T`Sürenin ${pcts(Math.round(gone))} kadarı geçti`)}"><div class="bar"><i style="width:${Math.min(100, l.yuzde)}%;background:var(--${st === 'ok' ? 'accent' : st})"></i></div><s style="left:${gone}%"></s></div>
+      <div class="stat-note">${Math.abs(diff) < 5 ? T('Süreyle aynı hızda') : diff > 0 ? T`Süreden ${diff} puan önde: hızlı harcanıyor` : T`Süreden ${-diff} puan geride: rahat`}</div>
+      <div class="stat-note ${f?.bad ? 'warn-text' : ''}">${f ? esc(f.text) : T`${clock(l.sifirlanmaMs)} sıfırlanır`}</div>
+    </div>`;
+}
+
+const CAL_WEEKS = 26;
+
+/** Etkinlik takvimi: her sütun bir hafta (pazartesiden), koyuluk o günkü yanıt sayısı. */
+function activityCalendar() {
+  const count = new Map();
+  for (const d of state.days) count.set(d.gun, (count.get(d.gun) || 0) + d.istek);
+  if (!count.size) return '';
+  const changed = new Map();
+  for (const x of state.changes || []) { const k = dayKey(x.ms); changed.set(k, (changed.get(k) || 0) + 1); }
+  // Eşikler çeyreklerdir: tek bir yoğun gün diğerlerini soldurmasın.
+  const sorted = [...count.values()].filter(Boolean).sort((a, b) => a - b);
+  const cuts = [0.25, 0.5, 0.75].map((p) => sorted[Math.floor(p * (sorted.length - 1))]);
+  const level = (n) => (n ? 1 + cuts.filter((x) => n > x).length : 0);
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) - (CAL_WEEKS - 1) * 7, 12);
+  const today = dayKey(now);
+  const first = [...count.keys()].sort()[0]; // öncesi bilinmiyor: "çalışılmadı" gibi görünmesin
+  let cells = '';
+  let months = '';
+  for (let i = 0; i < CAL_WEEKS * 7; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i, 12);
+    const key = dayKey(d);
+    if (key > today) break;
+    if (d.getDate() === 1 && i < (CAL_WEEKS - 1) * 7) months += `<span style="grid-column:${Math.floor(i / 7) + 1}">${esc(d.toLocaleDateString(LOC, { month: 'short' }))}</span>`;
+    if (key < first) { cells += '<i></i>'; continue; }
+    const n = count.get(key) || 0;
+    const m = changed.get(key) || 0;
+    cells += `<i class="l${level(n)}" data-tip="${esc(`${longDay(key)}: ${T`${n} yanıt`}${m ? ` · ${T`${m} SAP değişikliği`}` : ''}`)}"></i>`;
+  }
+  const active = [...count].filter(([k, n]) => n && k >= dayKey(start)).length;
+  const weekday = (i) => new Date(2024, 0, 1 + i, 12).toLocaleDateString(LOC, { weekday: 'short' }); // 1 Ocak 2024 pazartesi
+  return T`<section class="fig"><div class="fig-head"><h2>Etkinlik takvimi</h2><span class="grow">Son ${CAL_WEEKS} haftada ${active} gün çalışıldı</span>
+        <span class="cal-key"><span>Az</span>${[0, 1, 2, 3, 4].map((i) => `<i class="l${i}"></i>`).join('')}<span>Çok</span></span></div>
+      <div class="cal" style="--weeks:${CAL_WEEKS}"><div class="cal-months">${months}</div><div class="cal-days">${[0, 2, 4].map((i) => `<span style="grid-row:${i + 1}">${esc(weekday(i))}</span>`).join('')}</div>
+        <div class="cal-grid" role="img" aria-label="Günlük yanıt sayısı">${cells}</div></div></section>`;
+}
+
+/** Yanıtların günün saatlerine dağılımı. */
+function hoursChart(rows) {
+  const h = Array(24).fill(0);
+  for (const r of rows) h[new Date(r.saatMs).getHours()] += r.istek;
+  const max = Math.max(...h);
+  if (!max) return '';
+  return T`<section class="fig"><div class="fig-head"><h2>Günün saatleri</h2><span class="grow">En yoğun: ${hourSpan(h.indexOf(max))} (${max.toLocaleString(LOC)} yanıt)</span></div>
+      <div class="hours" role="img" aria-label="Saatlere göre yanıt sayısı">${h.map((n, i) => `<div data-tip="${esc(`${hourSpan(i)}: ${T`${n} yanıt`}`)}"><i style="height:${(n / max) * 100}%"></i></div>`).join('')}</div>
+      <div class="hours-axis">${[0, 6, 12, 18].map((i) => `<span>${String(i).padStart(2, '0')}.00</span>`).join('')}</div></section>`;
+}
+
+/** Modeller yan yana: ne kadar iş, yanıt başına ne kadar hak, SAP'de ne kadar hata. */
+const FEW = 20; // bundan az değişiklikte hata oranı bir şey söylemez
+function modelTable(start) {
+  const rows = (state.usage || []).flatMap((t) => {
+    const list = sumBy(t.satirlar.filter((r) => r.saatMs >= start), 'model').filter((m) => m.istek);
+    const low = Math.min(...list.map((m) => m.agirlik / m.istek).filter((x) => x > 0));
+    const talk = t.oturumlar.filter((o) => o.son >= start);
+    const model = new Map(t.oturumlar.map((o) => [o.id, o.model]));
+    return list.map((m) => {
+      const chg = state.changes.filter((x) => x.ms >= start && model.get(x.oturum) === m.ad);
+      return { ...m, sohbet: talk.filter((o) => o.model === m.ad).length, chg: chg.length, bad: chg.filter((x) => x.hata).length, kat: Number.isFinite(low) ? m.agirlik / m.istek / low : 0 };
+    });
+  });
+  if (!rows.length) return '';
+  const num = (n) => n.toLocaleString(LOC);
+  const rate = (r) => (!r.chg ? '—' : r.chg < FEW ? T`<span title="${r.chg} değişiklik karşılaştırmak için az">${r.bad} / ${r.chg}</span>` : pcts(pctText((r.bad / r.chg) * 100)));
+  return T`<section class="fig"><div class="fig-head"><h2>Model karşılaştırması</h2></div>
+      <table class="usage tight"><thead><tr><th>Model</th><th class="n">Yanıt</th><th class="n">Sohbet</th><th class="n" title="Aynı aracın yanıt başına en az hak harcayan modeline göre">Yanıt başına hak</th><th class="n">Değişiklik</th><th class="n">Hata oranı</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td title="${esc(r.ad)}">${esc(r.ad)}</td><td class="n">${num(r.istek)}</td><td class="n">${num(r.sohbet)}</td><td class="n">${r.kat ? `${r.kat.toLocaleString(LOC, { maximumFractionDigits: 1 })}×` : '—'}</td><td class="n">${num(r.chg)}</td><td class="n">${rate(r)}</td></tr>`).join('')}</tbody></table>
+      <p class="usage-note">1×, yanıt başına en az hak harcayan modeldir. SAP değişiklikleri, sohbette en çok kullanılan modele yazılır; ${FEW} değişiklikten azında oran yerine sayı gösterilir. Modellere farklı zorlukta işler verildiyse oranlar tek başına hangisinin iyi olduğunu göstermez.</p></section>`;
+}
+
+function homeAi() {
+  if (!state.usage || !state.changes) return T('<div class="empty">Kullanım kayıtları okunuyor…</div>');
+  const days = state.usageDays;
+  const start = since(days);
+  const all = state.usage.flatMap((t) => t.satirlar);
+  const rows = all.filter((r) => r.saatMs >= start);
+  const talkList = state.usage.flatMap((t) => t.oturumlar).filter((o) => o.son >= start);
+  const calls = state.usage.flatMap((t) => t.cagrilar).filter((x) => x.saatMs >= start);
+  const chg = state.changes.filter((x) => x.ms >= start);
+  const sum = (l, k) => l.reduce((n, x) => n + x[k], 0);
+  const num = (n) => n.toLocaleString(LOC);
+  const [answers, bad] = [sum(rows, 'istek'), chg.filter((x) => x.hata).length];
+  const before = days === 7 ? sum(all.filter((r) => r.saatMs >= start - 7 * 86400000 && r.saatMs < start), 'istek') : 0;
+  const delta = before ? Math.round((answers / before - 1) * 100) : 0;
+  const tile = (label, value, note) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></div>`;
+  const pace = state.usage.flatMap((t) => t.limitler.map((l) => paceCard(t, l))).join('');
+  // Müşteri başına: harcanan ile yapılan iş yan yana.
+  const by = new Map();
+  const at = (yer) => by.get(yer) ?? by.set(yer, { istek: 0, sohbet: 0, cagri: 0, chg: 0, bad: 0 }).get(yer);
+  for (const r of rows) at(r.yer).istek += r.istek;
+  for (const o of talkList) at(o.yer).sohbet++;
+  for (const x of calls) at(x.yer).cagri += x.adet;
+  for (const x of chg) { at(x.yer).chg++; at(x.yer).bad += x.hata; }
+  const table = [...by].sort((a, b) => b[1].istek - a[1].istek);
+  const top = Math.max(1, ...table.map(([, x]) => x.istek));
+  return T`
+    ${pace ? T`<h2 class="home-title">Harcama hızı</h2><div class="stats pace-cards">${pace}</div><p class="usage-note">Çubuktaki çizgi, dönemin geçen süresini gösterir. Dolu kısım çizgiyi geçtiyse hak süreden hızlı harcanıyordur.</p>` : ''}
+    ${activityCalendar()}
+    <div class="usage-bar" style="margin-top:28px">${periodBtns()}<span class="grow"></span><button class="link" data-view="${USAGE}">Ayrıntılı kullanım</button></div>
+    <div class="stats" style="margin-top:12px">
+      ${tile(T('Yanıt'), num(answers), before ? (delta ? T`Önceki 7 güne göre ${delta > 0 ? '+' : '−\u2060'}${pcts(Math.abs(delta))}` : T('Önceki 7 günle aynı')) : T`${short(sum(rows, 'token'))} token`)}
+      ${tile(T('Sohbet'), num(talkList.length), talkList.length ? T`${new Set(talkList.map((o) => o.yer)).size} klasörde` : '')}
+      ${tile(T('SAP çağrısı'), num(sum(calls, 'adet')), T`${new Set(calls.map((x) => `${x.yer}|${x.sunucu}`)).size} bağlantıda`)}
+      ${tile(T('SAP değişikliği'), num(chg.length), chg.length ? T`${pcts(pctText((bad / chg.length) * 100))} hatalı` : T('Değişiklik yok'))}
+    </div>
+    ${hoursChart(rows)}
+    ${modelTable(start)}
+    ${table.length ? T`<section class="fig"><div class="fig-head"><h2>Müşterilere göre</h2></div>
+      <table class="usage tight"><thead><tr><th>Müşteri / klasör</th><th style="width:26%">Yanıt</th><th class="n">Sohbet</th><th class="n">SAP çağrısı</th><th class="n">Değişiklik</th><th class="n">Hata</th></tr></thead>
+      <tbody>${table.map(([yer, x]) => `<tr><td title="${esc(TR(yer))}">${esc(TR(yer))}</td><td><div class="share"><div class="bar"><i style="width:${(x.istek / top) * 100}%"></i></div><span>${num(x.istek)}</span></div></td>
+        <td class="n">${num(x.sohbet)}</td><td class="n">${num(x.cagri)}</td><td class="n">${num(x.chg)}</td><td class="n">${num(x.bad)}</td></tr>`).join('')}</tbody></table></section>` : T('<div class="empty">Bu dönemde kullanım yok.</div>')}
+    <p class="usage-note">Yalnızca bu bilgisayardaki Claude Code ve Codex kayıtlarından. Sildiğiniz değişiklik kayıtları sayılmaz.</p>`;
+}
+
 // ---------- Ayarlar ve Kurallar (sap-adt sunucusu) ----------
 
 const SETTINGS = '#ayarlar';
 const RULES = '#kurallar';
-const SETTINGS_TABS = [[SETTINGS, T('Genel')], [RULES, T('Kurallar')], [USAGE, T('Kullanım')]];
-const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules };
+const STATUS = '#durum';
+const SETTINGS_TABS = [[SETTINGS, T('Genel')], [RULES, T('Kurallar')], [STATUS, T('Kural durumu')], [USAGE, T('Kullanım')]];
+const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules, [STATUS]: renderStatus };
 
 const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
 
@@ -914,6 +1362,130 @@ const settingsPage = (sub, body) => T`
       <p class="page-sub">${sub}</p>
       ${body}
     </div>`;
+
+// ---------- Kural durumu ----------
+
+async function loadStatus() {
+  state.durum = await invoke('kural_durumu').catch(() => state.durum);
+  render();
+}
+
+const PARTS = [['kurallar', T('Kurallar')], ['ajanlar', T('Ajanlar')], ['beceriler', T('Skill\'ler')], ['bilgi', T('Müşteri bilgisi')], ['baglanti', T('Bağlantı ve ayarlar')]];
+const PART_STATE = { tamam: ['ok', 'check', T('Tamam')], eksik: ['bad', 'err', T('Eksik')], uyari: ['warn', 'info', T('Boş alan')], yok: ['', '', T('Yok')] };
+
+/** Arka ucun denetledikleri ve müşteri kartındaki bağlantı eksikleri tek satırda. */
+function statusRows() {
+  return (state.durum || []).flatMap((r) => {
+    const c = state.customers.find((x) => x.id === r.id);
+    if (!c) return [];
+    const why = [...c.systems.filter(pwMissing).map((s) => T`${s.name}: şifre girilmemiş.`), ...c.problems.filter((p) => p.duzelt !== 'kurallar').map((p) => TR(p.mesaj))];
+    const baglanti = why.length ? { durum: 'eksik', neden: why.join(' ') } : { durum: c.systems.length || c.cloud ? 'tamam' : 'yok', neden: '' };
+    const row = { ...r, baglanti, c };
+    return [{ ...row, eksik: PARTS.some(([k]) => row[k].durum === 'eksik'), onar: PARTS.some(([k]) => row[k].onarilir) }];
+  });
+}
+
+function renderStatus() {
+  const sub = T('Kuralların, ajanların ve müşteri bilgisinin Claude\'a gerçekten ulaşıp ulaşmadığı.');
+  if (!state.durum) return settingsPage(sub, T('<div class="empty">Okunuyor…</div>'));
+  const rows = statusRows().sort((a, b) => b.eksik - a.eksik || byName(a.id, b.id));
+  if (!rows.length) return settingsPage(sub, T('<div class="empty">Henüz müşteri yok.</div>'));
+  const fix = rows.filter((r) => r.onar).length;
+  const good = rows.filter((r) => !r.eksik).length;
+  const cell = (p) => { const [cls, icon, ad] = PART_STATE[p.durum]; return `<td><span class="badge ${cls}" title="${esc(TR(p.neden))}">${icon ? ICON[icon] : ''}${ad}</span></td>`; };
+  return settingsPage(sub, T`
+      <div class="usage-bar"><span>${good === rows.length ? T`${rows.length} müşterinin hepsinde eksik yok.` : T`${rows.length} müşteriden ${rows.length - good} tanesinde eksik var.`}</span><span class="grow"></span>
+        <button class="btn" data-status="oku">Yeniden denetle</button>${fix ? T`<button class="btn accent" data-status="onar">Hepsini düzelt (${fix})</button>` : ''}</div>
+      <table class="usage status"><thead><tr><th>Müşteri</th>${PARTS.map(([, ad]) => `<th>${ad}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map((r) => {
+          const why = PARTS.filter(([k]) => r[k].neden).map(([k, ad]) => `<li><b>${ad}:</b> ${esc(TR(r[k].neden))}</li>`).join('');
+          return `<tr><td><button class="link" data-view="${esc(r.id)}">${esc(r.id)}</button></td>${PARTS.map(([k]) => cell(r[k])).join('')}</tr>${why ? `<tr class="why"><td colspan="${PARTS.length + 1}"><ul>${why}</ul></td></tr>` : ''}`;
+        }).join('')}</tbody></table>
+      <p class="usage-note"><b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.</p>`);
+}
+
+async function repairAll(button) {
+  const list = statusRows().filter((r) => r.onar);
+  if (!await confirmDialog({
+    title: T`${list.length} müşteri düzeltilsin mi?`,
+    text: T`Kurallar, ajanlar ve müşteri bilgileri yeniden kurulur: <b>${list.map((r) => esc(r.id)).join(', ')}</b>. Kendi yazdıklarınız silinmez; değişen dosyalar önce yedeklenir. SAP'ye bağlanılmaz.`,
+    ok: T('Hepsini düzelt'),
+  })) return;
+  button.disabled = true;
+  const warn = [];
+  for (const [i, r] of list.entries()) {
+    button.textContent = `${i + 1} / ${list.length}`;
+    try { warn.push(...(await invoke('musteri_kur', { id: r.id })).uyarilar.map((u) => [r.id, TR(u)])); } catch (e) { warn.push([r.id, TR(String(e))]); }
+  }
+  state.rules = {};
+  await loadCustomers();
+  await loadStatus();
+  if (!warn.length) return toast(T`${list.length} müşteri düzeltildi. Yeni açılan Claude oturumlarında geçerli olur.`);
+  resultDialog(T('Düzeltme uyarılarla bitti'), warn.map(([id, u]) => `<b>${esc(id)}</b>: ${esc(u)}`));
+}
+
+/** `lines`: HTML satırları. */
+function resultDialog(title, lines, foot = '') {
+  openDialog(T`
+    <div class="dialog-body scroll"><h2>${esc(title)}</h2>
+      ${lines.map((l) => `<div class="note warn" style="margin-bottom:8px">${ICON.err}<div class="grow">${l}</div></div>`).join('')}${foot}</div>
+    <div class="dialog-foot"><button class="btn accent" data-yes>Kapat</button></div>`,
+  (d, close) => {
+    d.classList.add('wide');
+    d.querySelector('[data-yes]').onclick = close;
+    d.querySelector('[data-yes]').focus();
+  });
+}
+
+// ---------- Ayarların yedeği ----------
+
+const bundleCard = () => T`
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Ayarların yedeği</div><div class="row-desc">Müşteri bağlantıları, kurallar, ayarlar ve geçmiş tek dosyada; yeni bilgisayarda geri yüklenir. Şifreler, uygulama kodları ve belgeler girmez.</div></div>
+        <div class="actions"><button class="btn" data-bundle="al">Yedek al</button><button class="btn" data-bundle="yukle">Geri yükle…</button></div></div></div>`;
+
+async function makeBundle(button) {
+  if (!await confirmDialog({
+    title: T('Ayarların yedeği alınsın mı?'),
+    text: T('İndirilenler klasörüne bir dosya yazılır. İçinde sistem adresleri, SAP kullanıcı adları ve kurallarınız bulunur; şifre alanları boş bırakılır. Kural dosyalarına elle şifre yazdıysanız o da girer. Dosyayı güvenli bir yerde saklayın.'),
+    ok: T('Yedek al'),
+  })) return;
+  button.disabled = true;
+  try {
+    const r = await call('ayar_yedekle');
+    toast(T`${r.musteri} müşteri yedeklendi: ${r.dosya}`);
+    if (r.uyarilar.length) resultDialog(T('Yedeğe girmeyen dosyalar var'), r.uyarilar.map((u) => esc(TR(u))));
+  } catch {}
+  button.disabled = false;
+}
+
+function restoreBundle() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.json';
+  inp.onchange = async () => {
+    if (!inp.files[0]) return;
+    const metin = await inp.files[0].text();
+    let o;
+    try { o = await call('ayar_yedek_ozeti', { metin }); } catch { return; }
+    formDialog(T`
+      <h2>Yedek geri yüklensin mi?</h2>
+      <p>${esc(backupTime(o.zaman))} tarihli yedek. ${o.yeni.length ? T`Eklenecek müşteriler: <b>${o.yeni.map(esc).join(', ')}</b>.` : T('Eklenecek yeni müşteri yok.')}</p>
+      ${o.var.length ? T`<p>Burada zaten olduğu için dokunulmayacaklar: ${o.var.map(esc).join(', ')}.</p>` : ''}
+      <p>Bağlantılar <b>salt okunur</b> gelir ve şifreleri yeniden girmeniz gerekir. ${o.degisiklik ? T`${o.degisiklik} değişiklik kaydı buradaki geçmişle birleşir.` : ''}</p>
+      <label class="choice"><input type="checkbox" id="rb-set" ${o.ayarVar ? '' : 'checked'}><span><b>Kokpit ayarlarını da geri yükle</b><small>Geliştirici adı, request kalıbı ve kural seçimleri. ${o.ayarVar ? T('Buradaki ayarların yerine geçer; eskisi yedeklenir.') : ''}</small></span></label>
+      <div class="note warn">${ICON.err}<div>Yedekteki kurallar ve bağlantı ayarları Claude'un ne yapacağını belirler. Yalnızca kendi aldığınız yedeği yükleyin.</div></div>`,
+    async (el) => {
+      const r = await invoke('ayar_yedek_yukle', { metin, ayarlar: el('rb-set').checked });
+      return async () => {
+        await Promise.all([loadCustomers(), loadSettings(), loadUsage()]);
+        checkAll();
+        toast(r.eklenen.length ? T`${r.eklenen.length} müşteri eklendi. Şifreleri müşteri sayfalarından girin.` : T('Yedek geri yüklendi.'));
+        if (r.uyarilar.length) resultDialog(T('Yedek uyarılarla yüklendi'), r.uyarilar.map((u) => esc(TR(u))));
+      };
+    }, 'input', T('Geri yükle'));
+  };
+  inp.click();
+}
 
 // ---------- Gerekli programlar ----------
 
@@ -1068,6 +1640,53 @@ async function changeFolder() {
   });
 }
 
+/** Var olan bir klasörü müşteri olarak ekler. Proje klasörünün dışındaki klasör kopyalanır. */
+async function addFolder() {
+  let p;
+  try {
+    const yol = await call('klasor_sec', { baslangic: state.root, musteri: true });
+    if (!yol) return;
+    p = await call('klasor_incele', { yol });
+  } catch { return; }
+  if (p.durum === 'ekli') {
+    toast(T`${p.ad} zaten ekli.`);
+    await loadCustomers();
+    return go(p.ad);
+  }
+  addFolderDialog(p, p.ad);
+}
+
+function addFolderDialog(p, ad, error = '') {
+  const copy = p.durum === 'kopya';
+  openDialog(T`
+    <form>
+      <div class="dialog-body"><h2>Klasör müşteri olarak eklensin mi?</h2>
+        <p><code>${esc(p.yol)}</code></p>
+        ${copy ? T`<label class="field"><span>Müşteri adı</span><div class="input"><input id="fo-name" value="${esc(ad)}" autocomplete="off" spellcheck="false"></div></label>
+          <p>Klasör proje klasörüne kopyalanır (${p.dosya.toLocaleString(LOC)} dosya, ${esc(p.boyut)}). Seçtiğiniz klasör olduğu gibi kalır; eklendikten sonra Kokpit'teki kopyada çalışın.</p>` : T('<p>Klasör zaten proje klasörünün içinde; yerinden oynamaz.</p>')}
+        <p>${p.baglanti ? T('SAP bağlantısı tanımlı. Eksik kurallar ve ajanlar tamamlanır; kendi yazdıklarınız silinmez.') : T('SAP bağlantısı tanımlı değil. Ekledikten sonra müşteri sayfasından sistem eklersiniz.')}</p>
+        <div class="error">${esc(error)}</div></div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Ekle</button></div>
+    </form>`,
+  (d, close) => {
+    d.querySelector('[data-no]').onclick = close;
+    d.querySelector(copy ? '#fo-name' : '[type=submit]').focus();
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = copy ? d.querySelector('#fo-name').value.trim() : p.ad;
+      // Kapatılamayan pencere: kopyalama sürerken başka işlem başlatılmasın.
+      $('#modal-root').innerHTML = T`<div class="overlay"><div class="dialog" role="dialog" aria-modal="true" tabindex="-1"><div class="dialog-body"><h2>Klasör ekleniyor</h2><p id="folder-step" role="status">Hazırlanıyor…</p></div></div></div>`;
+      $('#modal-root .dialog').focus();
+      let r;
+      try { r = await invoke('klasor_ekle', { yol: p.yol, ad: name }); } catch (x) { return addFolderDialog(p, name, String(x)); }
+      $('#modal-root').innerHTML = '';
+      const warn = [...r.uyarilar, ...(r.rapor?.uyarilar ?? [])];
+      await afterChange({ id: r.id }, T`${r.id} eklendi.`);
+      if (warn.length) setupReport(r.id, { adimlar: [], degisen: [], ...r.rapor, uyarilar: warn });
+    };
+  });
+}
+
 async function folderAction(act) {
   if (act === 'ac') return call('mcp_klasoru_ac').catch(() => {});
   if (act === 'degistir') return changeFolder();
@@ -1122,7 +1741,8 @@ function renderSettings() {
       </div></div></div></div>
       ${updateCard()}
       ${toolsCard()}
-      ${folderCard()}`);
+      ${folderCard()}
+      ${bundleCard()}`);
 }
 
 async function togglePainting(acik) {
@@ -1820,7 +2440,7 @@ function renderDetail(c) {
   } else if (state.tab === 'kullanim') {
     body = customerUsage(c);
   } else if (state.tab === 'degisiklikler') {
-    body = customerChanges(c);
+    body = changeView(c);
   } else if (state.tab === 'belgeler') {
     body = docsTab(c);
   } else if (state.tab === 'uzantilar') {
@@ -1832,7 +2452,7 @@ function renderDetail(c) {
     body += c.problems.map((p, i) => `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div class="grow">${esc(TR(p.mesaj))}</div>${fixButton(c, i)}</div>`).join('');
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
-    if (!c.systems.length && !c.cloud && !c.eklenti.length) body += T('<div class="empty">Bu klasörde bağlantı tanımı yok.</div>');
+    if (!c.systems.length && !c.cloud && !c.eklenti.length) body += T('<div class="empty"><p>Bu klasörde bağlantı tanımı yok. Kurallar ve ajanlar ilk sistem eklenince kurulur.</p><button class="btn accent" data-sys-add>Sistem ekle</button></div>');
     if (c.systems.length && !c.cloud && !isAdt(c)) {
       body += T`<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
         <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
@@ -2705,11 +3325,11 @@ async function afterChange(r, message) {
 }
 
 /** Form penceresi: `save` hata verirse pencere açık kalır ve hata gösterilir. */
-function formDialog(html, save, focus = 'input') {
+function formDialog(html, save, focus = 'input', okText = T('Kaydet')) {
   openDialog(T`
     <form>
       <div class="dialog-body scroll">${html}<div class="error"></div></div>
-      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">Kaydet</button></div>
+      <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent">${okText}</button></div>
     </form>`,
   (d, close) => {
     const ok = d.querySelector('[type=submit]');
@@ -2729,7 +3349,7 @@ function formDialog(html, save, focus = 'input') {
       } catch (x) {
         d.querySelector('.error').textContent = String(x);
         ok.disabled = false;
-        ok.textContent = T('Kaydet');
+        ok.textContent = okText;
       }
     };
   });
@@ -3090,9 +3710,10 @@ function render() {
   const typed = $('#chip-input')?.value ?? '';
   // Arka plandaki kontroller sayfayı yeniden çizer; yazılmakta olan metin ve odak kaybolmasın.
   const active = document.activeElement;
-  const keep = same && ['dev-name', 'tr-pattern', 'rule-q', 'doc-q'].includes(active?.id) ? { id: active.id, value: active.value, at: active.selectionStart } : null;
+  const keep = same && ['dev-name', 'tr-pattern', 'rule-q', 'doc-q', 'chg-q'].includes(active?.id) ? { id: active.id, value: active.value, at: active.selectionStart } : null;
   const tree = same ? $('.docs-tree')?.scrollTop : 0;
   main.innerHTML = html;
+  $('#tip').hidden = true;
   if (tree) $('.docs-tree')?.scrollTo(0, tree);
   if (same) { main.firstElementChild?.style.setProperty('animation', 'none'); main.scrollTop = scroll; }
   main.dataset.page = state.view + state.tab;
@@ -3116,14 +3737,17 @@ function go(view, tab = 'sistemler') {
   if (view === 'home') loadLast();
   if (view === 'home' || view === USAGE) loadUsage(usageStale());
   if (view === SETTINGS || view === RULES) loadSettings();
+  if (view === STATUS) loadStatus();
   if (view === SETTINGS && !toolBusy()) loadTools();
 }
 
 // ---------- Olaylar ----------
 
 $('#sidebar').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-view], [data-hit], [data-add]');
+  const b = e.target.closest('[data-view], [data-hit], [data-add], [data-add-folder], [data-act]');
   if (!b) return;
+  if ('addFolder' in b.dataset) return addFolder();
+  if (b.dataset.act) return launch(state.customers.find((c) => c.id === b.dataset.cust), b.dataset.act);
   if ('add' in b.dataset) return addSystemDialog();
   if (b.dataset.hit) return openHit(state.hits[Number(b.dataset.hit)]);
   go(b.dataset.view);
@@ -3137,6 +3761,7 @@ $('#main').addEventListener('click', async (e) => {
 
   if (t.dataset.view) return go(t.dataset.view, t.dataset.totab);
   if ('add' in t.dataset) return addSystemDialog();
+  if ('addFolder' in t.dataset) return addFolder();
   if ('theme' in t.dataset) {
     await call('tema_kaydet', { tema: t.dataset.theme }).catch(() => {});
     return loadSettings();
@@ -3241,10 +3866,30 @@ $('#main').addEventListener('click', async (e) => {
     try { toast(T`${await call('kullanim_raporu', { ay: t.dataset.report })} İndirilenler klasörüne yazıldı.`); } catch {}
     return;
   }
-  if (t.dataset.resume) {
-    try { await navigator.clipboard.writeText(`claude --resume ${t.dataset.resume}`); toast(T('Komut kopyalandı. Bu müşterinin Claude terminalinde çalıştırın.')); } catch { toast(T('Kopyalanamadı.'), 'err'); }
+  if (t.dataset.resume && c) {
+    t.disabled = true;
+    await launch(c, 'claude', null, t.dataset.resume);
+    setTimeout(() => { t.disabled = false; }, 1200);
     return;
   }
+  if (t.dataset.code) {
+    t.disabled = true;
+    await codeDialog(t.dataset.code.split(','));
+    t.disabled = false;
+    return;
+  }
+  if (t.dataset.request) { const { first } = state.chgGroups[t.dataset.request]; return reportDialog(requestReport(first.yer, first.tasima)); }
+  if (t.dataset.day) {
+    state.dayBack = Math.min(DAY_MAX, Math.max(0, state.dayBack + Number(t.dataset.day)));
+    const d = t.dataset.day;
+    render();
+    return document.querySelector(`[data-day="${d}"]`)?.focus({ preventScroll: true });
+  }
+  if (t.dataset.dayReport) return reportDialog(dayReport(t.dataset.dayReport));
+  if (t.dataset.status) return t.dataset.status === 'onar' ? repairAll(t) : loadStatus();
+  if (t.dataset.bundle) return t.dataset.bundle === 'al' ? makeBundle(t) : restoreBundle();
+  if (t.dataset.chgBy) { state.chg.grup = t.dataset.chgBy; return render(); }
+  if (t.dataset.chgDel) return deleteChanges(t.dataset.chgDel);
   if ('vspUpdate' in t.dataset) return updateVsp(t);
   if (t.dataset.limit !== undefined && c) return limitDialog(c);
   if (t.dataset.rulesEdit !== undefined && c) return rulesDialog(c);
@@ -3350,7 +3995,21 @@ $('#main').addEventListener('keydown', (e) => {
   }
 });
 
+// Grafiklerin ipucu: üstüne gelinen günün veya saatin değeri.
+$('#main').addEventListener('mouseover', (e) => {
+  const x = e.target.closest('[data-tip]');
+  const tip = $('#tip');
+  tip.hidden = !x;
+  if (!x) return;
+  tip.textContent = x.dataset.tip;
+  const r = x.getBoundingClientRect();
+  tip.style.left = `${Math.min(innerWidth - tip.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - tip.offsetWidth / 2))}px`;
+  tip.style.top = `${r.top - tip.offsetHeight - 6}px`;
+});
+$('#main').addEventListener('mouseleave', () => { $('#tip').hidden = true; });
+
 $('#main').addEventListener('input', (e) => {
+  if (e.target.id === 'chg-q') { state.chg.q = e.target.value; render(); }
   if (e.target.id === 'rule-q') { state.ruleQuery = e.target.value; render(); }
   if (e.target.id === 'tr-pattern') { state.trDraft = e.target.value; render(); }
   if (e.target.id === 'doc-q') searchDocs(state.view, e.target.value);
@@ -3369,6 +4028,9 @@ $('#main').addEventListener('submit', async (e) => {
 });
 
 $('#main').addEventListener('change', async (e) => {
+  if (e.target.id === 'chg-cust') { state.chg.yer = e.target.value; return render(); }
+  if (e.target.id === 'chg-days') { state.chg.gun = Number(e.target.value); return render(); }
+  if (e.target.id === 'chg-bad') { state.chg.hata = e.target.checked; return render(); }
   if (e.target.id === 'rule-scope') { state.ruleScope = e.target.value; state.ruleOpen.clear(); return render(); }
   if (e.target.dataset.rule) return toggleRule(e.target);
   if (e.target.dataset.usageHome) {

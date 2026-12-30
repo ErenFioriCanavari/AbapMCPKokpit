@@ -44,9 +44,12 @@ pub struct Added {
     pub sistem: String,
     /// Şifre kasaya yazılamadıysa nedeni.
     pub uyari: Option<String>,
-    /// Müşteri klasörü bu eklemeyle oluştu.
+    /// Müşterinin ilk sistemi: klasör bu eklemeyle oluştu veya bağlantısı yoktu.
     #[serde(skip)]
     pub yeni: bool,
+    /// Klasörde önceden, Kokpit'in yazmadığı bir CLAUDE.md vardı.
+    #[serde(skip)]
+    pub kendi_kurali: bool,
     /// Kurulumun notları (ör. neden vsp'de kaldığı).
     pub notlar: Vec<String>,
 }
@@ -248,6 +251,17 @@ fn env_values(r: &NewSystem) -> [(&'static str, String); 3] {
     [("SAP_URL", r.url.clone()), ("SAP_CLIENT", r.client.clone()), ("SAP_USER", r.kullanici.clone())]
 }
 
+fn env_text(r: &NewSystem, own: bool) -> String {
+    let mut env = String::new();
+    if !own {
+        for (k, v) in env_values(r) {
+            env += &format!("{k}={v}\n");
+        }
+        env += "SAP_INSECURE=true\n";
+    }
+    env + "SAP_READ_ONLY=true\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n"
+}
+
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
     dosya::write_safe(path, text).map_err(|e| format!("{} yazılamadı: {e}", path.file_name().unwrap_or_default().to_string_lossy()))
 }
@@ -355,9 +369,14 @@ pub fn add(
     save_password: impl Fn(&str, &str, &str) -> Result<(), String>,
 ) -> Result<Added, String> {
     let r = validate(req)?;
-    let folder = folder_name(&r.musteri)?;
     let all = musteri::scan(mcp_dir);
-    let existing = all.iter().find(|c| c.id.eq_ignore_ascii_case(&folder));
+    // Elle açılmış klasörün adı Kokpit'in adlandırmasına uymayabilir (ör. boşluklu): önce olduğu gibi aranır.
+    let exact = all.iter().find(|c| c.id == r.musteri.trim());
+    let folder = if exact.is_some() { String::new() } else { folder_name(&r.musteri)? };
+    let existing = exact.or_else(|| all.iter().find(|c| c.id.eq_ignore_ascii_case(&folder)));
+    // Bağlantısı olmayan klasöre eklenen ilk sistem, yeni müşteri gibi kurulur.
+    let yeni = existing.is_none_or(|c| c.systems.is_empty());
+    let own_rules = existing.is_some_and(|c| c.has_rules);
     let (id, sistem) = match existing {
         Some(c) => (c.id.clone(), add_to_existing(mcp_dir, kokpit_dir, c, &r)?),
         None => {
@@ -371,7 +390,7 @@ pub fn add(
     } else {
         save_password(&kasa::target(&id, &sistem), &r.kullanici, &r.sifre).err()
     };
-    Ok(Added { id, sistem, uyari, yeni: existing.is_none(), notlar: vec![] })
+    Ok(Added { id, sistem, uyari, yeni, kendi_kurali: own_rules, notlar: vec![] })
 }
 
 fn create_folder(mcp_dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSystem, used: &[String]) -> Result<String, String> {
@@ -401,15 +420,7 @@ fn fill_folder(tmp: &Path, dir: &Path, kokpit_dir: &Path, id: &str, r: &NewSyste
     let server = format!("SAP-{}", r.rol);
     let target = kasa::target(id, &server);
 
-    let mut env = String::new();
-    if !own {
-        for (k, v) in env_values(r) {
-            env += &format!("{k}={v}\n");
-        }
-        env += "SAP_INSECURE=true\n";
-    }
-    env += "SAP_READ_ONLY=true\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n";
-    write(&tmp.join(".env"), &env)?;
+    write(&tmp.join(".env"), &env_text(r, own))?;
 
     let mut servers = serde_json::Map::new();
     servers.insert(server.clone(), server_entry(kokpit_dir, dir, &target, r, own));
@@ -487,7 +498,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     // .env tek bir sistemi tanımlar: boşsa geliştirme sistemi oraya, diğerleri bayraklarla ve salt okunur eklenir.
     let env_path = dir.join(".env");
     let env = dosya::read_env(&env_path);
-    let own = r.rol != "Dev" || !env_path.exists() || env.get("SAP_URL").is_some_and(|u| !u.is_empty());
+    let first = c.systems.is_empty();
+    let new_env = first && !env_path.exists();
+    let own = r.rol != "Dev" || (!env_path.exists() && !first) || env.get("SAP_URL").is_some_and(|u| !u.is_empty());
     if !own && env.has_plain_password {
         return Err(".env dosyasında açık şifre var. Önce şifreyi Windows kasasına girin, sonra .env dosyasındaki şifre satırını silin.".into());
     }
@@ -500,7 +513,9 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
     if !new_file {
         dosya::backup(kokpit_dir, &c.id, &mcp_path)?;
     }
-    if !own {
+    if new_env {
+        write(&env_path, &env_text(r, own))?;
+    } else if !own {
         dosya::backup(kokpit_dir, &c.id, &env_path)?;
         for (k, v) in env_values(r) {
             dosya::set_env_value(&env_path, k, &v)?;
@@ -512,6 +527,18 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
 
     // Bundan sonrası bağlantı için şart değil: olmazsa sistem yine de eklenmiş sayılır.
     let settings = dir.join(".claude").join("settings.local.json");
+    if first {
+        let _ = fs::create_dir_all(dir.join(".claude"));
+        for (p, t) in [
+            (dir.join("start-claude.ps1"), START_SCRIPT.to_string()),
+            (settings.clone(), pretty(&json!({ "enabledMcpjsonServers": [server], "enableAllProjectMcpServers": true }))),
+            (dir.join("CLAUDE.md"), rules_text(&c.id, &server, &target, r, own)),
+        ] {
+            if !p.exists() {
+                let _ = write(&p, &t);
+            }
+        }
+    }
     if let Some(mut v) = dosya::read_text(&settings).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
         if let Some(l) = v["enabledMcpjsonServers"].as_array_mut().filter(|l| !l.iter().any(|x| x == server.as_str())) {
             l.push(json!(server));
@@ -519,7 +546,7 @@ fn add_to_existing(mcp_dir: &Path, kokpit_dir: &Path, c: &musteri::Customer, r: 
         }
     }
     let rules = dir.join("CLAUDE.md");
-    if let Some(md) = dosya::read_text(&rules) {
+    if let Some(md) = dosya::read_text(&rules).filter(|_| !first || c.has_rules) {
         let ro = if own { " Salt okunurdur." } else { "" };
         let line = format!("- Ek bağlantı: MCP sunucusu `{server}` ({}), client {}; şifre Windows kasasında (`{target}`).{ro}", role_text(&r.rol), r.client);
         let _ = write(&rules, &insert_rule(&md, &line));
@@ -921,6 +948,23 @@ mod tests {
         let md = fs::read_to_string(d.0.join("Ornek").join("CLAUDE.md")).unwrap();
         assert!(md.find("## Sistem").unwrap() < md.find("Ek bağlantı").unwrap());
         assert_eq!(dosya::backups(&k.join("yedek").join("Ornek")).len(), 2);
+    }
+
+    #[test]
+    fn bos_klasore_ilk_sistem_yeni_musteri_gibi_kurulur() {
+        let (d, k) = kur("bosklasor");
+        let dir = d.0.join("Örnek Proje");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("CLAUDE.md"), "# Benim\n").unwrap();
+        create_workspace(&d.0, &k, "Örnek Proje").unwrap();
+        let a = add(&d.0, &k, &req("Örnek Proje", "Dev", "https://10.0.0.1:44300"), |_, _, _| Ok(())).unwrap();
+        assert_eq!((a.id.as_str(), a.yeni, a.kendi_kurali), ("Örnek Proje", true, true));
+        let c = musteri::find(&d.0, "Örnek Proje").unwrap();
+        assert_eq!((c.systems[0].read_only, c.systems[0].read_only_source.as_str(), c.has_start_script), (true, "env", true));
+        let md = fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
+        assert!(md.starts_with("# Benim") && md.contains("SAP-Dev"), "{md}");
+        // İkincisi artık ilk değildir.
+        assert!(!add(&d.0, &k, &req("Örnek Proje", "Test", "https://10.0.0.2:44300"), |_, _, _| Ok(())).unwrap().yeni);
     }
 
     #[test]

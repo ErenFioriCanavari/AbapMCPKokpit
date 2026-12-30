@@ -51,6 +51,11 @@ if ($Surum -ne $eski) {
 # --- Test ve derleme ---
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 if (-not (Test-Path (Join-Path $Sunucu 'package.json'))) { throw "sap-adt sunucu deposu bulunamadı: $Sunucu" }
+# Önce ekranlar: birkaç saniye sürer, bozuksa uzun testler beklenmez.
+foreach ($b in 'dil-denetle.mjs', 'ekran-dene.mjs') {
+    node (Join-Path $PSScriptRoot $b)
+    if ($LASTEXITCODE -ne 0) { throw "$b sorun buldu, sürüm hazırlanmadı." }
+}
 Push-Location $Sunucu
 try {
     if (git status --porcelain) { throw "$Sunucu içinde commit edilmemiş değişiklik var." }

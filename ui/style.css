@@ -112,6 +112,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 
 #nav { flex: 1; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .nav-group { display: flex; align-items: center; justify-content: space-between; min-height: 36px; font-size: 13px; font-weight: 600; color: var(--text-2); padding: 0 0 0 14px; margin: 10px 0 2px; }
+.nav-group > span { flex: 1; }
 .nav-hint { font-size: 12px; line-height: 16px; color: var(--text-3); margin: 8px 12px; }
 .nav-item {
   display: flex; align-items: center; gap: 12px;
@@ -173,7 +174,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .btn.big { height: 46px; padding: 0 22px; font-size: 15px; border-radius: 23px; }
 .btn.big.accent { font-weight: 600; }
 .btn.icon, .ghost.icon { width: 38px; height: 38px; padding: 0; flex: none; }
-.btn:focus-visible, .ghost:focus-visible, .nav-item:focus-visible, .tab:focus-visible, .cust-open:focus-visible, .resume h1 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn:focus-visible, .ghost:focus-visible, .nav-item:focus-visible, .tab:focus-visible, .resume h1 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .btn.icon.small { width: 32px; height: 32px; }
 .btn:disabled { opacity: .45; pointer-events: none; }
 .ghost { background: transparent; color: var(--text-2); padding: 0 12px; }
@@ -239,11 +240,105 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .line { display: flex; align-items: center; gap: 8px; min-height: 46px; margin-top: 6px; padding: 0 16px; border-radius: 16px; background: var(--layer); }
 .line .grow { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line-name { width: 170px; flex: none; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.line.cust { min-height: 62px; margin-top: 8px; padding: 0 12px 0 0; border-radius: var(--r); background: var(--card); border: 1px solid var(--stroke); }
-.line.cust:hover { background: var(--card-hover); }
-.cust-open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 14px; border: 0; border-radius: var(--r); background: transparent; text-align: left; cursor: default; }
-.cust-open .nav-swatch { width: 38px; height: 38px; border-radius: 13px; font-size: 14px; }
-.cust-name { width: 176px; flex: none; font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Değişiklik ve sohbet satırları */
+.chg { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px 8px 20px; }
+.chg + .chg { box-shadow: inset 0 1px 0 var(--stroke); }
+.chg:hover { background: var(--card-hover); }
+.chg-time { width: 46px; flex: none; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.chg-time.long { width: 100px; }
+.chg-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg-name.mono { font-size: 13px; }
+.chg-top { display: flex; align-items: baseline; gap: 8px; }
+.chg-top small { flex: none; font-size: 12px; color: var(--text-2); }
+.chg .row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg .link { flex: none; }
+.chg-head { display: flex; align-items: center; gap: 10px; margin: 24px 4px 10px; }
+.chg-head h3 { font: 700 15px/22px var(--font); margin: 0; }
+.chg-head .mono { font-size: 14px; }
+.chg-head .grow { font-size: 13px; color: var(--text-2); }
+.rule-bar .pin { margin: 0; padding: 0; border: 0; }
+
+button.chg-name { padding: 0; border: 0; background: none; color: var(--text); text-align: left; text-decoration: underline; text-decoration-color: var(--stroke-strong); text-underline-offset: 3px; cursor: pointer; }
+button.chg-name:hover { color: var(--accent); text-decoration-color: currentColor; }
+
+/* Zaman çizgisi: satır müşteri, sütun saat */
+.tl-head { align-items: center; gap: 6px; }
+.tl-head h2 { margin-right: 8px; }
+.tl-day { min-width: 60px; text-align: center; font-weight: 600; }
+.turn-l svg { transform: rotate(90deg); }
+.turn-r svg { transform: rotate(-90deg); }
+.tl { display: grid; gap: 4px; }
+.tl-row { display: grid; grid-template-columns: minmax(0, 160px) repeat(var(--hours), minmax(0, 1fr)); gap: 4px; align-items: center; }
+.tl-name { padding-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.tl-row i { display: grid; place-items: center; height: 28px; border-radius: 6px; }
+.tl-row i:not([data-tip]) { background: var(--subtle); }
+.tl i[data-tip]:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+.tl s, .tl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 2px var(--bg); }
+.tl-axis { font-size: 12px; color: var(--text-2); }
+.fig + .home-title { margin-top: 28px; }
+.report table + p { margin-top: 14px; }
+.tl-dot { display: inline-block; margin: 0 8px 0 2px; }
+
+/* Rapor ve kod farkı pencereleri */
+.report { user-select: text; }
+.report h1 { font: 700 22px/30px var(--font); margin: 0 0 2px; }
+.report h2 { font: 700 16px/24px var(--font); margin: 20px 0 2px; }
+.report p { margin: 2px 0; }
+.report table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
+.report th, .report td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--stroke); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.report th { color: var(--text-2); font-weight: 600; }
+.report small { color: var(--text-2); }
+.dialog.wide.xwide { width: min(1120px, calc(100vw - 48px)); }
+.cmp-head { display: flex; gap: 10px; align-items: baseline; margin: 16px 0 8px; }
+.cmp-head span { font-size: 13px; color: var(--text-2); }
+.cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border: 1px solid var(--stroke); border-radius: var(--r-sm); overflow: hidden; background: var(--subtle); user-select: text; }
+.cmp code { min-height: 19px; padding: 0 12px; font: 12.5px/19px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.cmp code:nth-of-type(even) { border-left: 1px solid var(--stroke); }
+.cmp .add { background: var(--ok-bg); color: var(--ok); }
+.cmp .del { background: var(--bad-bg); color: var(--bad); }
+.cmp .none { background: var(--subtle-2); }
+.cmp-t { padding: 4px 12px; font-size: 12px; font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--stroke); }
+.cmp-skip { grid-column: 1 / -1; padding: 3px 12px; font-size: 12px; text-align: center; color: var(--text-2); background: var(--layer); }
+
+/* Kural durumu */
+.usage.status th, .usage.status td { padding: 8px 6px; }
+.usage.status th:first-child, .usage.status td:first-child { width: 23%; padding-left: 16px; }
+.status .link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.usage.status .why td { border-top: 0; padding-top: 0; white-space: normal; }
+.status ul { margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 19px; color: var(--text-2); user-select: text; overflow-wrap: anywhere; }
+
+/* Yapay zekâ: hız, takvim, saatler */
+.pace-cards { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.pace { position: relative; }
+.pace s { position: absolute; top: -4px; width: 2px; height: 16px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 2px var(--layer); }
+.fig { margin-top: 28px; }
+.fig-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.fig-head h2 { font: 700 18px/26px var(--font); margin: 0; }
+.fig-head .grow { font-size: 13px; color: var(--text-2); }
+.cal { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 4px 6px; max-width: 860px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.cal-months { grid-column: 2; display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); gap: 3px; height: 16px; white-space: nowrap; }
+.cal-months span { grid-row: 1; width: 0; }
+.cal-days { display: grid; grid-template-rows: repeat(7, 1fr); gap: 3px; align-items: center; }
+.cal-grid { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); grid-template-rows: repeat(7, auto); grid-auto-flow: column; gap: 3px; }
+.cal-grid i { aspect-ratio: 1; border-radius: 4px; }
+.cal-grid i:not([data-tip]) { box-shadow: inset 0 0 0 1px var(--stroke); }
+.cal-key { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); }
+.cal-key i { width: 12px; height: 12px; border-radius: 3px; }
+.l0 { background: var(--input); }
+.l1 { background: color-mix(in oklab, var(--accent) 30%, var(--input)); }
+.l2 { background: color-mix(in oklab, var(--accent) 52%, var(--input)); }
+.l3 { background: color-mix(in oklab, var(--accent) 76%, var(--input)); }
+.l4 { background: var(--accent); }
+.cal-grid i[data-tip]:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+.hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; height: 120px; border-bottom: 1px solid var(--stroke-strong); }
+.hours div { display: flex; align-items: flex-end; justify-content: center; }
+.hours i { width: 100%; max-width: 24px; border-radius: 4px 4px 0 0; background: var(--accent); }
+.hours div:hover i { background: color-mix(in srgb, var(--accent) 75%, var(--text)); }
+.hours-axis { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 4px; font-size: 12px; color: var(--text-2); }
+#tip { position: fixed; z-index: 40; padding: 5px 10px; border-radius: 10px; background: var(--text); color: var(--bg); font-size: 12px; line-height: 18px; white-space: nowrap; pointer-events: none; }
+.tab-n { display: inline-block; min-width: 20px; margin-left: 7px; padding: 0 6px; border-radius: 10px; background: var(--warn-bg); color: var(--warn); font-size: 12px; line-height: 20px; }
+
 .tags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .when { width: 96px; flex: none; color: var(--text-2); }
 .tag { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px; border-radius: 14px; font-size: 13px; line-height: 21px; white-space: nowrap; background: var(--layer); color: var(--text); }
@@ -251,9 +346,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .tag.live { background: var(--live-bg); color: var(--on-live); }
 .tag.live .dot.part { background: currentColor; }
 
-.todo { display: flex; align-items: center; gap: 12px; min-height: 58px; margin-top: 20px; padding: 0 12px 0 18px; border-radius: var(--r); background: var(--warn-bg); color: var(--warn); }
-.todo-icon { display: flex; }
-.todo .link, .link[data-problems] { padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.link[data-problems] { padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .problem + .problem { margin-top: 16px; }
 .problem-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .problem ul { margin: 6px 0 0; padding: 0; list-style: none; user-select: text; overflow-wrap: anywhere; }
@@ -261,7 +354,6 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
 .problem li .btn, .note > .btn { flex: none; }
 .note:has(> .btn) { align-items: center; }
 .note:has(> .btn) svg { margin-top: 0; }
-.todo-icon svg { width: 18px; height: 18px; }
 
 .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .badge {
@@ -519,6 +611,8 @@ table.usage {
 .usage th, .usage td { padding: 8px 16px; }
 .usage td { border-top: 1px solid var(--stroke); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage .wide { width: 42%; }
+.usage.tight th, .usage.tight td { padding-inline: 12px; }
+.usage.tight .n { width: 90px; }
 .usage .n { text-align: right; width: 110px; font-variant-numeric: tabular-nums; }
 .usage .share { display: flex; align-items: center; gap: 10px; }
 .usage .share .bar { flex: 1; height: 8px; margin: 0; background: none; }
@@ -560,6 +654,13 @@ table.usage {
 .rule-bar { margin-bottom: 16px; }
 
 /* Kenar çubuğunda seçili müşterinin sistemleri */
+/* Müşterinin üstüne gelince Claude ve VS Code düğmeleri */
+.nav-cust { position: relative; }
+.nav-acts { position: absolute; right: 6px; top: 0; bottom: 0; display: flex; align-items: center; gap: 4px; opacity: 0; pointer-events: none; }
+.nav-cust:hover .nav-acts, .nav-cust:focus-within:has(:focus-visible) .nav-acts { opacity: 1; pointer-events: auto; }
+.nav-cust:hover .nav-item, .nav-cust:focus-within:has(:focus-visible) .nav-item { padding-right: 78px; }
+.nav-acts .btn { background: var(--card); color: var(--text); }
+.nav-acts .btn:hover { background: var(--accent); color: var(--on-accent); }
 .nav-systems { margin: 0 0 6px 24px; }
 .nav-sys { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 14px; border: 0; border-radius: 16px; background: transparent; font-size: 13px; color: var(--text-2); text-align: left; cursor: default; }
 .nav-sys:hover { background: var(--subtle); color: var(--text); }

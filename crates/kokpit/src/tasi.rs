@@ -20,7 +20,7 @@ const MARKERS: [&str; 2] = ["AGENTS.md", "GENEL_KURALLAR.md"];
 const KOKPIT: &str = "_kokpit";
 const RECORD: &str = "tasima.json";
 
-type Say<'a> = &'a dyn Fn(&str);
+pub type Say<'a> = &'a dyn Fn(&str);
 
 // ---------- Yollar ----------
 
@@ -38,12 +38,12 @@ fn key(p: &Path) -> String {
     real(p).to_string_lossy().trim_end_matches('\\').to_lowercase()
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub fn same(a: &Path, b: &Path) -> bool {
     key(a) == key(b)
 }
 
 /// `p`, `dir`in kendisi veya içinde mi?
-fn inside(p: &Path, dir: &Path) -> bool {
+pub fn inside(p: &Path, dir: &Path) -> bool {
     let (p, d) = (key(p), key(dir));
     p == d || p.starts_with(&format!("{d}\\"))
 }
@@ -53,7 +53,7 @@ fn is_empty(p: &Path) -> bool {
 }
 
 /// Elle yazılan veya seçilen yol. `/` ve sondaki `\` düzeltilir.
-fn clean(text: &str) -> Result<PathBuf, String> {
+pub fn clean(text: &str) -> Result<PathBuf, String> {
     let t = text.trim().trim_matches('"').replace('/', "\\");
     let p: PathBuf = Path::new(&t).components().collect();
     if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -97,7 +97,7 @@ pub struct Scan {
     pub uyari: Option<String>,
 }
 
-fn customers(root: &Path) -> Vec<String> {
+pub fn customers(root: &Path) -> Vec<String> {
     dirs(root, musteri::is_customer_dir)
 }
 
@@ -108,7 +108,7 @@ fn dirs(root: &Path, keep: fn(&Path) -> bool) -> Vec<String> {
     l
 }
 
-fn is_root(p: &Path) -> bool {
+pub fn is_root(p: &Path) -> bool {
     guncelle::is_marked(p) && (p.join(KOKPIT).is_dir() || customers(p).iter().any(|c| p.join(c).join(".mcp.json").is_file()))
 }
 
@@ -206,7 +206,7 @@ pub fn scan(mcp: &Path, chosen: &str) -> Result<Scan, String> {
 
 // ---------- Dosya ağacı ----------
 
-enum Kind {
+pub enum Kind {
     Dir,
     File(u64),
     /// Klasör bağlantısı (junction) ve gösterdiği yer.
@@ -232,14 +232,14 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<(PathBuf, Kind)>) -> io::Result<(
     Ok(())
 }
 
-fn tree(root: &Path) -> Result<Vec<(PathBuf, Kind)>, String> {
+pub fn tree(root: &Path) -> Result<Vec<(PathBuf, Kind)>, String> {
     let mut l = vec![];
     walk(root, Path::new(""), &mut l).map_err(|e| format!("{} okunamadı: {e}", root.display()))?;
     Ok(l)
 }
 
 /// `path`, `old` içindeyse aynı yerin `new` altındaki karşılığı.
-fn moved(path: &Path, old: &str, new: &Path) -> Option<PathBuf> {
+pub fn moved(path: &Path, old: &str, new: &Path) -> Option<PathBuf> {
     let p = text(path);
     let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
     let n = match_root(p, old)?;
@@ -335,34 +335,45 @@ fn replace_path(s: &str, old: &str, new: &str) -> String {
 }
 
 /// Yolun dosyalarda geçen üç yazımı: JSON (`\\`), düz (`\`) ve `/`.
-fn replace_root(s: &str, old: &str, new: &str) -> String {
+pub fn replace_root(s: &str, old: &str, new: &str) -> String {
     ["\\\\", "\\", "/"].iter().fold(s.to_string(), |s, sep| replace_path(&s, &old.replace('\\', sep), &new.replace('\\', sep)))
 }
 
-fn text_files(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
-    const EXT: [&str; 10] = ["json", "jsonc", "code-workspace", "md", "env", "toml", "ps1", "cmd", "bat", "yaml"];
+/// Yol yazabilen ayar dosyası mı? `name` küçük harfle.
+pub fn is_text(name: &str) -> bool {
+    ["json", "jsonc", "code-workspace", "md", "env", "toml", "ps1", "cmd", "bat", "yaml"].iter().any(|x| name.ends_with(&format!(".{x}")))
+}
+
+pub fn text_files(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let (p, Ok(t)) = (e.path(), e.file_type()) else { continue };
         let name = e.file_name().to_string_lossy().to_lowercase();
         if t.is_dir() && deep && name != "worktrees" {
             text_files(&p, true, out);
-        } else if t.is_file() && EXT.iter().any(|x| name.ends_with(&format!(".{x}"))) && e.metadata().is_ok_and(|m| m.len() < 2_000_000) {
+        } else if t.is_file() && is_text(&name) && e.metadata().is_ok_and(|m| m.len() < 2_000_000) {
             out.push(p);
         }
     }
+}
+
+/// Bir klasörün kendi yolunu yazabilen ayar dosyaları.
+pub fn customer_files(dir: &Path) -> Vec<PathBuf> {
+    let mut l = vec![];
+    text_files(dir, false, &mut l);
+    for sub in [".sap-adt", ".claude", ".vscode", ".codex", ".cursor"] {
+        // Bağlantıyla ortak kullanılan klasör kendi yerinde ele alınır.
+        if fs::symlink_metadata(dir.join(sub)).is_ok_and(|m| m.is_dir()) {
+            text_files(&dir.join(sub), true, &mut l);
+        }
+    }
+    l
 }
 
 /// Kökün yolunu yazan ayar dosyaları: kök, müşteriler ve Kokpit yedekleri (geri yüklenince de çalışsın).
 fn config_files(root: &Path) -> Vec<PathBuf> {
     let mut l = vec![];
     for dir in std::iter::once(root.to_path_buf()).chain(dirs(root, musteri::is_project_dir).into_iter().map(|c| root.join(c))) {
-        text_files(&dir, false, &mut l);
-        for sub in [".sap-adt", ".claude", ".vscode", ".codex", ".cursor"] {
-            // Bağlantıyla ortak kullanılan klasör kendi yerinde ele alınır.
-            if fs::symlink_metadata(dir.join(sub)).is_ok_and(|m| m.is_dir()) {
-                text_files(&dir.join(sub), true, &mut l);
-            }
-        }
+        l.extend(customer_files(&dir));
     }
     text_files(&root.join(KOKPIT).join("yedek"), true, &mut l);
     l
@@ -502,7 +513,7 @@ fn free_space(p: &Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-fn size_text(n: u64) -> String {
+pub fn size_text(n: u64) -> String {
     if n >= 1 << 30 { format!("{:.1} GB", n as f64 / f64::from(1 << 30)).replace('.', ",") } else { format!("{} MB", (n >> 20).max(1)) }
 }
 
@@ -550,6 +561,24 @@ fn move_by_rename(mcp: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Kopyaya yer var mı? Toplam boyutu döner.
+pub fn check_space(target: &Path, list: &[(PathBuf, Kind)]) -> Result<u64, String> {
+    let total: u64 = list.iter().map(|(_, k)| if let Kind::File(n) = k { *n } else { 0 }).sum();
+    match free_space(target).filter(|f| *f < total + (200 << 20)) {
+        Some(free) => Err(format!("Yeni sürücüde yer yetmiyor: {} gerekli, {} boş.", size_text(total), size_text(free))),
+        None => Ok(total),
+    }
+}
+
+/// Klasörü işaret dosyalarıyla birlikte kopyalar ve doğrular; klasör bağlantılarını çağıran kurar.
+pub fn copy_all(from: &Path, to: &Path, list: &[(PathBuf, Kind)]) -> Result<(), String> {
+    robocopy(from, to)?;
+    for m in MARKERS.iter().filter(|m| from.join(m).is_file()) {
+        fs::copy(from.join(m), to.join(m)).map_err(|e| format!("{m} kopyalanamadı: {e}"))?;
+    }
+    verify(list, Path::new(""), to)
+}
+
 /// Başka sürücüye kopyalar ve doğrular; eski klasör olduğu gibi kalır.
 fn move_by_copy(mcp: &Path, target: &Path, list: &[(PathBuf, Kind)], say: Say) -> Result<(), String> {
     // Açık klasörün adı değişmez: kopyalanırken müşteride çalışılmasın.
@@ -558,10 +587,7 @@ fn move_by_copy(mcp: &Path, target: &Path, list: &[(PathBuf, Kind)], say: Say) -
         fs::rename(&dir, &probe).map_err(|_| in_use(&n))?;
         fs::rename(&probe, &dir).map_err(|e| format!("Klasörün adı {} olarak kaldı: {e}", probe.display()))?;
     }
-    let total: u64 = list.iter().map(|(_, k)| if let Kind::File(n) = k { *n } else { 0 }).sum();
-    if let Some(free) = free_space(target).filter(|f| *f < total + (200 << 20)) {
-        return Err(format!("Yeni sürücüde yer yetmiyor: {} gerekli, {} boş.", size_text(total), size_text(free)));
-    }
+    let total = check_space(target, list)?;
     say(&format!("Kopyalanıyor ({})…", size_text(total)));
     robocopy(mcp, target)?;
     say("Kopya doğrulanıyor…");
@@ -682,7 +708,7 @@ pub fn recycle_old(mcp: &Path) -> Result<(), String> {
 }
 
 /// Windows'un klasör seçme penceresi. Vazgeçilirse None.
-pub fn pick(owner: isize, start: &str) -> Result<Option<String>, String> {
+pub fn pick(owner: isize, start: &str, title: &str) -> Result<Option<String>, String> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
@@ -691,7 +717,7 @@ pub fn pick(owner: isize, start: &str) -> Result<Option<String>, String> {
         unsafe {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-            d.SetTitle(&HSTRING::from(crate::dil::tr("Proje klasörünü seçin")))?;
+            d.SetTitle(&HSTRING::from(title))?;
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start), None) {
                 let _ = d.SetFolder(&item);
             }
