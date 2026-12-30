@@ -3623,6 +3623,7 @@ name = "vsp-baslat"
 version = "1.20.0"
 dependencies = [
  "kasa",
+ "rfc",
  "serde_json",
  "windows-sys 0.59.0",
 ]

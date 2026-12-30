@@ -4,6 +4,9 @@
 //!   "command": "C:\\Program Files\\SAP Kokpit\\vsp-baslat.exe",
 //!   "args": ["SAP-Kokpit:<Müşteri>:<Sunucu>", "<vsp.exe yolu>", ...vsp argümanları]
 //!
+//! ADT'si olmayan sistemde vsp yolunun yerinde `--sap-rfc` durur. O sunucu bu exe'nin içindedir ve yalnızca okur:
+//!   "args": ["SAP-Kokpit:<Müşteri>:<Sunucu>", "--sap-rfc", "--url", "...", "--client", "...", "--read-only"]
+//!
 //! Şifre yalnızca vsp sürecinin ortam değişkenine (SAP_PASSWORD) verilir, diske yazılmaz.
 //! vsp'nin --credential-cmd seçeneği yalnızca SAML girişinde çalıştığı için bu başlatıcı var.
 //! Canlı sistemde bağlanmadan önce bilgisayar başındaki kişiye bir pencereyle sorulur; onay saklanmaz.
@@ -210,6 +213,20 @@ fn finish(mut child: Child, name: &str) -> ! {
     }
 }
 
+/// `--sap-rfc` kaydının bağlantısı. `--read-only` ve `--expect` Kokpit içindir: bu sunucu zaten yazamaz.
+fn rfc_conn(args: &[String], cred: kasa::Credential) -> Result<rfc::Conn, String> {
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).filter(|v| !v.starts_with("--")).cloned();
+    let need = |name: &str| value(name).ok_or(format!(".mcp.json kaydında {name} değeri yok."));
+    Ok(rfc::Conn {
+        url: need("--url")?,
+        client: need("--client")?,
+        language: value("--language").unwrap_or_default(),
+        insecure: args.iter().any(|a| a == "--insecure"),
+        user: cred.user,
+        password: cred.password,
+    })
+}
+
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if_eq("--sap-adt").is_some() {
@@ -233,6 +250,14 @@ fn main() {
     let (customer, server) = target[kasa::PREFIX.len()..].split_once(':').unwrap_or(("", &target));
     if kasa::is_live_system(customer, server) && !ask_live(customer, server) {
         fail(&format!("{customer} · {server}: {REFUSED}"));
+    }
+    if vsp == "--sap-rfc" {
+        let args: Vec<String> = args.collect();
+        match rfc_conn(&args, cred).and_then(|c| rfc::Client::new(c).map_err(|e| e.to_string())) {
+            Ok(c) => rfc::mcp::serve(&c),
+            Err(e) => fail(&format!("{customer} · {server}: {e}")),
+        }
+        return;
     }
 
     // Ortam değişkenleri .env dosyasından önceliklidir; komut satırındaki --user ise her ikisinden de.
@@ -290,7 +315,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{adt_secrets, env_read_only, env_value, timed_write_open};
+    use super::{adt_secrets, env_read_only, env_value, rfc_conn, timed_write_open};
+
+    #[test]
+    fn rfc_baglantisi_argumanlardan_kurulur() {
+        let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let cred = || kasa::Credential { user: "KUL".into(), password: "p".into() };
+        let c = rfc_conn(&a("--url http://a:8000 --client 100 --insecure --read-only --expect ABC.100 --language TR"), cred()).unwrap();
+        assert_eq!((c.url.as_str(), c.client.as_str(), c.language.as_str(), c.insecure), ("http://a:8000", "100", "TR", true));
+        assert_eq!((c.user.as_str(), c.password.as_str()), ("KUL", "p"));
+        assert!(!rfc_conn(&a("--url http://a:8000 --client 100"), cred()).unwrap().insecure);
+        assert!(rfc_conn(&a("--client 100"), cred()).is_err_and(|e| e.contains("--url")));
+        assert!(rfc_conn(&a("--url --client 100"), cred()).is_err());
+    }
 
     #[test]
     fn sureli_yazma_izni() {
