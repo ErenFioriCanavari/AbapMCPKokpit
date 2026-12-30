@@ -4,7 +4,7 @@
 
 SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klasörlerini yöneten bir Windows uygulamasıdır. Sistemi bir kez eklersiniz; adres, client, paketler, kurallar ve şifre bundan sonra hazırdır.
 
-![Çalışma sayfası: son çalışılan müşteri, sistemleri ve uygulamaları](docs/goruntuler/calisma.png)
+![Çalışma sayfası: kalan kullanım, son çalışılan müşteri, günün zaman çizgisi ve son sohbetler](docs/goruntuler/calisma.png)
 
 ## Neler yapar?
 
