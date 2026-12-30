@@ -1,5 +1,5 @@
 //! Güncelleme ve ilk kurulum. Sürümler GitHub Releases'tan indirilir ve yalnızca yayıncının
-//! imzası doğrulanırsa kurulur. İmzalama tarafı: `yayinla.ps1`.
+//! imzası doğrulanırsa kurulur. İmzalama tarafı: `betikler/imzala.mjs` (GitHub) ve `yayinla.ps1` (elle).
 
 use crate::{dosya, kurulum};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,8 @@ use windows_sys::Win32::Security::Cryptography::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RELEASES: &str = "https://github.com/ErenFioriCanavari/AbapMCPKokpit/releases";
-const PUBLIC_KEY: &str = include_str!("../imza.pub");
+/// Her satır bir yayıncı anahtarı: elle yayınlayan bilgisayarınki ve GitHub'daki. Birinin imzası yeter.
+const PUBLIC_KEYS: &str = include_str!("../imza.pub");
 const MANIFEST: &str = "surum.json";
 /// Program Files'a kuran dosya. Güncelleme de onunla yapılır.
 const SETUP: &str = "SAP-Kokpit-Setup.exe";
@@ -72,9 +73,14 @@ fn file_hash(path: &Path) -> Result<String, String> {
     Ok(hex(&sha256(&data)?))
 }
 
-/// ECDSA P-256 / SHA-256 imzası bu verinin mi?
+/// İmza bu verinin ve bilinen anahtarlardan birinin mi?
 fn signed(data: &[u8], signature: &str) -> bool {
-    let (Some(key), Some(sig), Ok(hash)) = (unhex(PUBLIC_KEY), unhex(signature), sha256(data)) else { return false };
+    PUBLIC_KEYS.lines().any(|key| signed_by(key, data, signature))
+}
+
+/// ECDSA P-256 / SHA-256 imzası bu anahtarla bu veriye mi atılmış?
+fn signed_by(key: &str, data: &[u8], signature: &str) -> bool {
+    let (Some(key), Some(sig), Ok(hash)) = (unhex(key), unhex(signature), sha256(data)) else { return false };
     if key.len() != 72 || sig.len() != 64 {
         return false;
     }
@@ -520,6 +526,19 @@ mod tests {
             assert!(!signed(b"deneme", bozuk), "{bozuk}");
         }
         assert!(parse_release(b"{}", IMZA).unwrap_err().contains("imzası"));
+    }
+
+    /// `imza.pub` satırları geçerli anahtar olmalı: bozuk satır, o anahtarla imzalanan her sürümü reddettirir.
+    #[test]
+    fn anahtar_listesi_ve_github_imzasi() {
+        for key in PUBLIC_KEYS.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            assert!(key.len() == 144 && key.starts_with("4543533120000000") && unhex(key).is_some(), "{key}");
+        }
+        // betikler/imzala.mjs'in yöntemiyle, yalnızca bu deneme için üretilmiş bir anahtarla atılmış imza.
+        const KEY: &str = "4543533120000000ac4afef304c6c8827c061946913a0dfee75229944cd923d464adfad01b9a4bd090be4e2b4eeed9b66823f7ea9e4ca4ec607d23e1ae5505ca7c7b20f2cf3a98e4";
+        const SIG: &str = "4241086ecd18cacd5f844a31f4f51b1917a83f2e9e240c61b31429e3fd8ec0dcff8ce9b0a1b7be6184c36a2cc6b6248388ba916fd84e2c64380040729ac6e05b";
+        assert!(signed_by(KEY, b"deneme", SIG) && !signed_by(KEY, b"deneme2", SIG));
+        assert!(!signed(b"deneme", SIG), "listede olmayan anahtar kabul edilmez");
     }
 
     #[test]

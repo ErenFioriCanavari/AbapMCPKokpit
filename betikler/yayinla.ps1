@@ -1,8 +1,10 @@
 ﻿# Yeni sürümü yayına hazırlar: derler, imzalar ve GitHub'a yüklenecek dosyaları tek klasöre koyar.
 # Kullanım:  powershell -ExecutionPolicy Bypass -File betikler\yayinla.ps1 -Surum 1.2.0 -Not "Neler değişti"
+# Bu, elle yayındır ve yalnızca imza anahtarının olduğu bilgisayarda çalışır. Olağan yol GitHub'dadır: .github\workflows\yayin.yml
 # Hiçbir şeyi kendisi yayınlamaz. GitHub CLI (gh) kurulu ve giriş yapılmışsa dosyaları taslak sürüme yükler;
 # değilse GitHub sayfasını ve dosya klasörünü açar.
 # -YalnizAnahtar: derlemeden, yalnızca imza anahtarını oluşturur (ilk kurulum).
+# -Not verilmezse docs\surum-notlari.md içindeki bölüm kullanılır.
 # -Sunucu: sap-adt-mcp-tp deposu; tek dosyalık sunucu paketi oradan üretilip sürüme eklenir.
 param([string]$Surum, [string]$Not = '', [switch]$YalnizAnahtar, [switch]$SayfaAcma,
     [string]$Sunucu = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'sap-adt-mcp-tp'))
@@ -27,7 +29,7 @@ if (-not [Security.Cryptography.CngKey]::Exists($ad)) {
 $anahtar = [Security.Cryptography.CngKey]::Open($ad)
 $acik = -join ($anahtar.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob) | ForEach-Object { $_.ToString('x2') })
 if (-not (Test-Path $pub)) { [IO.File]::WriteAllText($pub, $acik, $utf8) }
-elseif ([IO.File]::ReadAllText($pub).Trim() -ne $acik) { throw 'crates\kokpit\imza.pub bu bilgisayardaki imza anahtarıyla uyuşmuyor.' }
+elseif ([IO.File]::ReadAllLines($pub).Trim() -notcontains $acik) { throw 'crates\kokpit\imza.pub içinde bu bilgisayardaki imza anahtarı yok.' }
 if ($YalnizAnahtar) { return }
 
 # --- Sürüm numarası ---
@@ -48,51 +50,17 @@ if ($Surum -ne $eski) {
     [IO.File]::WriteAllText($kilit, $k, $utf8)
 }
 
-# --- Test ve derleme ---
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-if (-not (Test-Path (Join-Path $Sunucu 'package.json'))) { throw "sap-adt sunucu deposu bulunamadı: $Sunucu" }
-# Önce ekranlar: birkaç saniye sürer, bozuksa uzun testler beklenmez.
-foreach ($b in 'dil-denetle.mjs', 'ekran-dene.mjs') {
-    node (Join-Path $PSScriptRoot $b)
-    if ($LASTEXITCODE -ne 0) { throw "$b sorun buldu, sürüm hazırlanmadı." }
-}
-Push-Location $Sunucu
-try {
-    if (git status --porcelain) { throw "$Sunucu içinde commit edilmemiş değişiklik var." }
-    npm test
-    if ($LASTEXITCODE -ne 0) { throw 'sap-adt sunucu testleri başarısız, sürüm hazırlanmadı.' }
-    npm run -s bundle
-    if ($LASTEXITCODE -ne 0) { throw 'sap-adt sunucu paketi oluşturulamadı.' }
-} finally { Pop-Location }
+# --- Test, derleme ve paket ---
+& (Join-Path $PSScriptRoot 'paketle.ps1') -Not $Not -Sunucu $Sunucu
 $cikti = Join-Path $env:LOCALAPPDATA "SAP-Kokpit\surum\v$Surum"
-New-Item -ItemType Directory -Force $cikti | Out-Null
-& (Join-Path $PSScriptRoot 'derle.ps1') -Sunucu $Sunucu -Cikti $cikti
-Push-Location $kok
-try {
-    cargo test --release --locked
-    if ($LASTEXITCODE -ne 0) { throw 'Testler başarısız, sürüm hazırlanmadı.' }
-} finally { Pop-Location }
 
-# --- Paket ---
-# Kurulum dosyası yeni kullanıcılar ve 1.8.0 sonrası içindir. Diğer üçünü 1.7 ve öncesinin güncelleyicisi ister;
-# o Kokpit yenilenince kurulumu tamamlamayı önerir.
-$dosyalar = [ordered]@{}
-foreach ($d in 'SAP-Kokpit-Setup.exe', 'Kokpit.exe', 'vsp-baslat.exe', 'sap-adt-mcp.mjs') {
-    $hedef = Join-Path $cikti $d
-    $kaynak = if ($d -like '*.mjs') { Join-Path $Sunucu "dist\$d" } else { Join-Path $env:LOCALAPPDATA "SAP-Kokpit\target\release\$d" }
-    if ($d -ne 'SAP-Kokpit-Setup.exe') { Copy-Item $kaynak $hedef -Force }
-    # Kişisel klasör yolu herkese açık dosyaya girmesin.
-    $icerik = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($hedef))
-    if ($icerik.Contains($env:USERPROFILE) -or $icerik.Contains($env:USERPROFILE.Replace('\', '/'))) { throw "$d içinde kişisel klasör yolu var, yayınlanmamalı." }
-    $dosyalar[$d] = (Get-FileHash $hedef -Algorithm SHA256).Hash.ToLower()
-}
-$json = [ordered]@{ surum = $Surum; notlar = $Not; dosyalar = $dosyalar } | ConvertTo-Json
-$bayt = $utf8.GetBytes($json)
+# --- İmza ---
+$bayt = [IO.File]::ReadAllBytes((Join-Path $cikti 'surum.json'))
+$Not = ($utf8.GetString($bayt) | ConvertFrom-Json).notlar
 $imzaci = New-Object Security.Cryptography.ECDsaCng $anahtar
 $imzaci.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
 $imza = $imzaci.SignData($bayt)
 if (-not $imzaci.VerifyData($bayt, $imza)) { throw 'İmza doğrulanamadı.' }
-[IO.File]::WriteAllBytes((Join-Path $cikti 'surum.json'), $bayt)
 [IO.File]::WriteAllText((Join-Path $cikti 'surum.json.imza'), (-join ($imza | ForEach-Object { $_.ToString('x2') })), $utf8)
 
 # Paketi, kullanıcıların Kokpit'inin yapacağı biçimde doğrula.
