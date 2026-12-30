@@ -35,8 +35,8 @@ if ($var -and -not $Yenile) { Write-Host 'İmza anahtarı zaten var, değiştiri
 
 $p = New-Object Security.Cryptography.CngKeyCreationParameters
 $p.ExportPolicy = [Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
-# Adsız anahtar Windows deposuna kaydedilmez, yalnızca bu pencerenin belleğindedir.
-$anahtar = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $null, $p)
+# Adsız anahtar Windows deposuna kaydedilmez, yalnızca bu pencerenin belleğindedir. $null olmaz: PowerShell onu boş ada çevirir, anahtar diske yazılır.
+$anahtar = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, [NullString]::Value, $p)
 $acik = -join ($anahtar.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob) | ForEach-Object { $_.ToString('x2') })
 [Convert]::ToBase64String($anahtar.Export([Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob)) | gh secret set IMZA_ANAHTARI --repo $depo --env yayin
 if ($LASTEXITCODE -ne 0) { throw "Anahtar GitHub'a konamadı; imza.pub değişmedi." }
