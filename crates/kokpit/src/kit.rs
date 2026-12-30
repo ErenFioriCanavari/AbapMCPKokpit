@@ -6,7 +6,7 @@
 //! İki sürümü vardır: sap-adt müşterileri `.ai-rules`, vsp müşterileri `.ai-rules-vsp` kullanır. vsp sunucularının
 //! adı müşteriden müşteriye değiştiği için ajanları bağlantıyla değil, kopyalanarak kurulur.
 
-use crate::musteri::{Customer, Problem, System};
+use crate::musteri::{is_rfc, Customer, Problem, System, RFC};
 use crate::{adt, bilgi, detay, dosya, guncelle, md, tasi, uygulama};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -46,6 +46,9 @@ const VSP_WRITE: &[&str] = &["EditSource", "WriteSource", "Activate", "ActivateP
 const VSP_ASK: &[&str] = &["RunQuery", "RunReport", "RunReportAsync", "SetBreakpoint", "DeleteBreakpoint", "DebuggerListen", "DebuggerAttach",
     "DebuggerGetStack", "DebuggerGetVariables", "DebuggerStep", "DebuggerDetach"];
 const VSP_DENY: &[&str] = &["SAP", "CallRFC", "DeployZip", "InstallZADTVSP", "MoveObject"];
+/// ADT'siz (SOAP-RFC) müşteride kitten yalnızca ortak kurallar ve bu ajan kurulur.
+const RFC_AGENT: &str = "vsp/agents/sap-reviewer.md";
+const RFC_TOOLS: [&str; 6] = ["read_source", "read_function", "read_class", "find_objects", "table_structure", "read_table"];
 const NO_APP: &str = "henüz uygulama yok";
 const DEPLOY: &str = "UI5 deploy aracı";
 
@@ -196,9 +199,9 @@ fn unreadable() -> &'static str {
 
 /// Kitin müşteri klasöründeki klasörleri.
 pub fn folders(c: &Customer) -> Vec<&'static str> {
-    let links: &[(&'static str, &str)] = if is_vsp(c) { &VSP_LINKS } else if c.systems.is_empty() { &[] } else { &LINKS };
+    let links: &[(&'static str, &str)] = if is_vsp(c) { &VSP_LINKS } else if is_rfc(c) { &VSP_LINKS[..1] } else if c.systems.is_empty() { &[] } else { &LINKS };
     let mut l: Vec<_> = links.iter().map(|x| x.0).collect();
-    if is_vsp(c) {
+    if is_vsp(c) || is_rfc(c) {
         l.push(AGENTS);
     }
     l
@@ -207,7 +210,7 @@ pub fn folders(c: &Customer) -> Vec<&'static str> {
 /// Kitin müşterideki klasörü (`name`: `folders` öğesi) kurulu ve okunabilir mi? Değilse nedeni ve yeniden kurmanın düzeltip düzeltemeyeceği.
 pub fn folder_state(root: &Path, c: &Customer, name: &str) -> Result<(), (String, bool)> {
     let p = root.join(&c.id).join(name);
-    let copied = is_vsp(c) && name == AGENTS;
+    let copied = (is_vsp(c) || is_rfc(c)) && name == AGENTS;
     let Ok(m) = fs::symlink_metadata(&p) else { return Err((format!("{name} klasörü kurulmamış."), true)) };
     if m.is_dir() {
         return match (empty(&p), copied && agent_manifest(&root.join("_kokpit"), &c.id).is_file()) {
@@ -216,7 +219,7 @@ pub fn folder_state(root: &Path, c: &Customer, name: &str) -> Result<(), (String
             _ => Err((format!("{name} müşterinin kendi klasörü; ortak olanlar kullanılmıyor. Ortak olanı isterseniz bu klasörü yeniden adlandırıp yeniden kurun."), false)),
         };
     }
-    let links: &[(&str, &str)] = if is_vsp(c) { &VSP_LINKS } else { &LINKS };
+    let links: &[(&str, &str)] = if is_vsp(c) || is_rfc(c) { &VSP_LINKS } else { &LINKS };
     let target = links.iter().find(|x| x.0 == name).and_then(|x| fs::canonicalize(root.join(x.1)).ok());
     match fs::canonicalize(&p).ok() {
         None => Err((format!("{name} bağlantısı kopuk."), true)),
@@ -253,6 +256,9 @@ pub fn own_shared(root: &Path) -> Vec<(String, String)> {
 pub fn repair(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
     if is_vsp(c) {
         return vsp_customer(root, kokpit, c);
+    }
+    if is_rfc(c) {
+        return rfc_customer(root, kokpit, c);
     }
     if c.systems.is_empty() {
         return Ok(()); // Public Cloud ve VS Code eklentisi: kit yok
@@ -314,9 +320,15 @@ pub fn unlink(dir: &Path) -> Result<(), String> {
 pub fn problems(root: &Path, c: &Customer, out: &mut Vec<Problem>) {
     let dir = &root.join(&c.id);
     if is_vsp(c) {
-        if let Err(e) = vsp_blocked(root, &root.join("_kokpit"), c).and_then(|_| focused_mcp(dir, c).map(drop)) {
+        if let Err(e) = blocked(root, &root.join("_kokpit"), c, &VSP_LINKS).and_then(|_| focused_mcp(dir, c).map(drop)) {
             let old = e.contains("ajan kiti kurulur");
             out.push(Problem { duzelt: old.then_some("vsp"), ..format!("Ajan kiti kurulmadı: {e}").into() });
+        }
+        return;
+    }
+    if is_rfc(c) {
+        if let Err(e) = blocked(root, &root.join("_kokpit"), c, &VSP_LINKS[..1]) {
+            out.push(format!("Ajan kiti kurulmadı: {e}").into());
         }
         return;
     }
@@ -564,7 +576,7 @@ fn drop_same(t: &str, template: &str) -> String {
 
 /// Kokpit'in vsp ile bağlanan müşterisi mi (Public Cloud ve yalnızca VS Code eklentisi değil).
 pub fn is_vsp(c: &Customer) -> bool {
-    c.cloud.is_none() && !c.systems.is_empty() && c.systems.iter().all(|s| s.launcher != adt::LAUNCHER)
+    c.cloud.is_none() && !c.systems.is_empty() && c.systems.iter().all(|s| ![adt::LAUNCHER, RFC].contains(&s.launcher.as_str()))
 }
 
 fn vsp_main(c: &Customer) -> Option<&System> {
@@ -587,11 +599,11 @@ fn adt_targets(root: &Path, kokpit: &Path) -> Vec<PathBuf> {
     PLACES.iter().filter(|p| installed.keys().any(|k| k.starts_with(&format!("{}\\", p.1)))).map(|p| root.join(p.1)).collect()
 }
 
-/// vsp kitinin kurulmasına engel olan şey. Hiçbir şeyi değiştirmez.
-fn vsp_blocked(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+/// `links` bağlantılarının ve kopyalanan ajanların kurulmasına engel olan şey. Hiçbir şeyi değiştirmez.
+fn blocked(root: &Path, kokpit: &Path, c: &Customer, links: &[(&str, &str)]) -> Result<(), String> {
     let dir = root.join(&c.id);
     let ours = adt_targets(root, kokpit);
-    for (l, to) in VSP_LINKS {
+    for (l, to) in links {
         if !free(&dir.join(l), &root.join(to), &ours) {
             return Err(format!("{l} klasörü dolu veya başka yere bağlı."));
         }
@@ -712,20 +724,48 @@ fn vsp_agents(c: &Customer) -> Vec<(String, String)> {
     FILES.iter().filter_map(|f| f.0.strip_prefix("vsp/agents/").map(|n| (format!("{AGENTS}\\{n}"), expand_tools(&f.1.replace("\r\n", "\n"), c)))).collect()
 }
 
-/// vsp müşterisine kopyalanıp elle değiştirilmiş ajanlar: (yol, kitteki metin). sap-adt ajanları ortak klasördedir.
+/// ADT'siz müşterinin reviewer'ı: kitteki metin, `vsp:` araçlarının yerinde SOAP-RFC okuma araçlarıyla.
+fn rfc_agents(c: &Customer) -> Vec<(String, String)> {
+    let names = || c.systems.iter().flat_map(|s| RFC_TOOLS.iter().map(move |t| format!("mcp__{}__{t}", s.name)));
+    let line = |l: &str| {
+        let mut tools: Vec<String> = vec![];
+        for x in l["tools: ".len()..].split(", ") {
+            if !x.starts_with("vsp:") {
+                tools.push(x.into());
+            } else if !tools.iter().any(|t| t.starts_with("mcp__")) {
+                tools.extend(names());
+            }
+        }
+        format!("tools: {}", tools.join(", "))
+    };
+    let t = text(RFC_AGENT).split('\n').map(|l| if l.starts_with("tools: ") { line(l) } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+    vec![(format!("{AGENTS}\\{}", RFC_AGENT.rsplit('/').next().unwrap_or_default()), t)]
+}
+
+/// ADT'siz müşteriye ortak kuralları ve reviewer'ı kurar. Bir engel varsa hiçbir şey değişmeden hata döner.
+pub fn rfc_customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
+    let dir = root.join(&c.id);
+    blocked(root, kokpit, c, &VSP_LINKS[..1])?;
+    install_vsp(root, kokpit)?;
+    link(&dir.join(VSP_LINKS[0].0), &root.join(VSP_LINKS[0].1))?;
+    put_files(&dir, &agent_manifest(kokpit, &c.id), rfc_agents(c))
+}
+
+/// Müşteriye kopyalanıp elle değiştirilmiş ajanlar: (yol, kitteki metin). sap-adt ajanları ortak klasördedir.
 pub fn changed_agents(root: &Path, kokpit: &Path, c: &Customer) -> Vec<(String, String)> {
-    if !is_vsp(c) || !agent_manifest(kokpit, &c.id).is_file() {
+    if !(is_vsp(c) || is_rfc(c)) || !agent_manifest(kokpit, &c.id).is_file() {
         return vec![];
     }
     let dir = root.join(&c.id);
-    vsp_agents(c).into_iter().filter(|(rel, want)| dosya::read_text(&dir.join(rel)).is_some_and(|t| t != *want)).collect()
+    let agents = if is_rfc(c) { rfc_agents(c) } else { vsp_agents(c) };
+    agents.into_iter().filter(|(rel, want)| dosya::read_text(&dir.join(rel)).is_some_and(|t| t != *want)).collect()
 }
 
 /// vsp müşterisine kiti kurar. Bir engel varsa hiçbir şey değişmeden hata döner.
 pub fn vsp_customer(root: &Path, kokpit: &Path, c: &Customer) -> Result<(), String> {
     let (id, dir) = (c.id.as_str(), root.join(&c.id));
     let main = vsp_main(c).ok_or("vsp sistemi yok.")?;
-    vsp_blocked(root, kokpit, c)?;
+    blocked(root, kokpit, c, &VSP_LINKS)?;
     install_vsp(root, kokpit)?;
     focused(kokpit, id, &dir, c)?;
     // sap-adt'den geri dönüş (yedekten): Kokpit'in eski bağlantıları kaldırılır.
@@ -1010,6 +1050,84 @@ mod tests {
         // Müşteri silinince ortak klasör kalır.
         unlink(&a).unwrap();
         assert!(d.0.join(".ai-rules-vsp/AgentRules/common.md").is_file());
+    }
+
+    /// ADT'siz (SOAP-RFC) iki sistemi olan müşteri.
+    fn kur_rfc(ad: &str) -> (Gecici, PathBuf, PathBuf) {
+        let d = Gecici::new(ad);
+        let (k, a) = (d.0.join("_kokpit"), d.0.join("Eski"));
+        fs::create_dir_all(&a).unwrap();
+        let s = |ad: &str, url: &str| json!({ "command": "vsp-baslat.exe", "args": [format!("SAP-Kokpit:_YokRfc:{ad}"), "--sap-rfc", "--url", url, "--client", "100", "--insecure", "--read-only", "--language", "TR"] });
+        fs::write(a.join(".mcp.json"), json!({ "mcpServers": { "SAP-Dev": s("SAP-Dev", "http://dev.ornek.local:8000"), "SAP-Test": s("SAP-Test", "http://qas.ornek.local:8000") } }).to_string()).unwrap();
+        fs::write(a.join("Eski.code-workspace"), "{}").unwrap();
+        (d, k, a)
+    }
+
+    #[test]
+    fn rfc_kurulumu() {
+        let (d, k, a) = kur_rfc("kit-rfc");
+        let mcp = oku(a.join(".mcp.json"));
+        let l = kural::sync(&d.0, &k, "Eski").unwrap();
+        let yol = |n: &str| l.iter().any(|f| f.yol == format!(".ai-rules/kokpit/{n}"));
+        assert!(yol("rfc.md") && yol("temel.md") && yol("kod.md") && !yol("yazma.md") && !yol("test.md") && !yol("debug.md"));
+        let ag = oku(a.join("AGENTS.md"));
+        assert!(ag.contains("`.ai-rules/kokpit/rfc.md`") && oku(a.join(".ai-rules/kokpit/rfc.md")).contains("SE38"), "{ag}");
+
+        // Yalnızca kitteki reviewer; `tools` satırı dışında kitteki metnin aynısı.
+        let ajanlar: Vec<_> = fs::read_dir(a.join(AGENTS)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(ajanlar, ["sap-reviewer.md"]);
+        let r = oku(a.join(".claude/agents/sap-reviewer.md"));
+        let tools = |t: &str| t.lines().find(|l| l.starts_with("tools: ")).unwrap().to_string();
+        assert!(tools(&r).starts_with("tools: Read, Grep, Glob, Bash, mcp__SAP-Dev__read_source, ") && tools(&r).contains("mcp__SAP-Test__read_table") && tools(&r).ends_with(", ToolSearch"), "{}", tools(&r));
+        assert!(!r.contains("vsp:"));
+        let kit = text("vsp/agents/sap-reviewer.md");
+        assert_eq!(r.replace(&tools(&r), ""), kit.replace(&tools(&kit), ""));
+        assert!(a.join(".ai-rules/shared/AgentRules/common.md").is_file() && a.join(".ai-rules/shared/ReviewChecklists/abap-review.md").is_file());
+        assert_eq!(oku(a.join(".mcp.json")), mcp);
+        assert!(!a.join(".claude/skills").exists());
+
+        kural::wired(&a).unwrap();
+        let c = musteri::find(&d.0, "Eski").unwrap();
+        assert!(c.problems.is_empty() && !is_vsp(&c), "{:?}", c.problems);
+        assert_eq!(folders(&c), [".ai-rules\\shared", AGENTS]);
+        for f in folders(&c) {
+            assert_eq!(folder_state(&d.0, &c, f), Ok(()), "{f}");
+        }
+        repair(&d.0, &k, &c).unwrap();
+        // İkinci kez hiçbir dosya değişmez.
+        let once = hepsi(&a);
+        kural::sync(&d.0, &k, "Eski").unwrap();
+        assert!(hepsi(&a) == once);
+        unlink(&a).unwrap();
+        assert!(d.0.join(".ai-rules-vsp/AgentRules/common.md").is_file());
+    }
+
+    #[test]
+    fn elle_degisen_reviewer_korunur() {
+        let (d, k, a) = kur_rfc("kit-rfc-elle");
+        kural::sync(&d.0, &k, "Eski").unwrap();
+        fs::write(a.join(".claude/agents/sap-reviewer.md"), "benim").unwrap();
+        kural::sync(&d.0, &k, "Eski").unwrap();
+        assert_eq!(oku(a.join(".claude/agents/sap-reviewer.md")), "benim");
+        assert_eq!(changed_agents(&d.0, &k, &musteri::find(&d.0, "Eski").unwrap()).len(), 1);
+
+        // Kendi ajanları olan klasöre dokunulmaz; kurallar yine yazılır ve neden söylenir.
+        let (d, k, a) = kur_rfc("kit-rfc-kendi");
+        fs::create_dir_all(a.join(AGENTS)).unwrap();
+        fs::write(a.join(".claude/agents/benim.md"), "x").unwrap();
+        kural::sync(&d.0, &k, "Eski").unwrap();
+        assert!(a.join(".ai-rules/kokpit/rfc.md").is_file() && !a.join(".claude/agents/sap-reviewer.md").exists());
+        assert!(musteri::find(&d.0, "Eski").unwrap().problems.iter().any(|p| p.starts_with("Ajan kiti kurulmadı")));
+    }
+
+    #[test]
+    fn vsp_kiti_degismez() {
+        let (d, k, a) = kur_vsp("kit-vsp-ayni");
+        let l = kural::sync(&d.0, &k, "Ornek").unwrap();
+        let mut ajanlar: Vec<_> = fs::read_dir(a.join(AGENTS)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        ajanlar.sort();
+        assert_eq!(ajanlar, ["sap-developer.md", "sap-documenter.md", "sap-explorer.md", "sap-reviewer.md"]);
+        assert!(!l.iter().any(|f| f.yol.ends_with("/rfc.md")));
     }
 
     #[test]

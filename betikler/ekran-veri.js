@@ -13,6 +13,7 @@
     cust('Alfa', '#1f5fa8', [sys('SAP-Dev', '100', { bilgi: info, launcher: 'sap-adt' }), sys('SAP-Prod', '300', { live: true, readOnly: true, readOnlySource: 'flag' })]),
     cust('Beta-Food-Company-Long', '#2e7d32', [sys('SAP-Dev', '200', { credSaved: false })], [{ mesaj: 'AGENTS.md okunamadı.', duzelt: 'agents', sistem: '' }]),
     cust('Gama', '#b45309', [sys('SAP-Dev', '110')]),
+    cust('Omega', '#0e7490', [sys('SAP-Dev', '100', { launcher: 'rfc', url: 'http://dev.example:8000', readOnly: true, readOnlySource: 'flag', insecure: true, packages: [], bilgi: { ...info, urun: 'ECC (SAP_APPL 600 SP 18)', release: '700', ui5: '', veritabani: 'ORACLE', kernel: '720' } })]),
     cust('Delta', '#7c3aed', [], [], { port: 3000, enabled: true, destination: 'D', packages: 'Z*' }),
   ];
   const day = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -76,6 +77,8 @@
     yedekler: () => [{ ad: 'y1', zaman: '20261230-101500', dosya: '.env' }],
     yedek_fark: () => ({ ayni: false, uyarilar: [], satirlar: [{ tur: '-', metin: 'A=1' }, { tur: '+', metin: 'A=2' }] }),
     belgeler: () => [],
+    adres_bul: () => ({ url: 'https://dev.example:44305', bulundu: true }),
+    sistem_ekle: (a) => ({ id: a.bilgi.musteri, sistem: 'SAP-Dev', uyari: null, notlar: [] }),
     uzantilar: () => ({ plugins: [], skills: [{ ad: 'deploy', acik: true, klasorde: true, aciklama: 'Deploys an app' }], hata: null }),
     kokpit_kurallari: () => [{ yol: '.ai-rules/shared/AgentRules/common.md', ne_zaman: 'Always', metin: '# Common' }],
     kurallar: () => '# Rules\n\nText',

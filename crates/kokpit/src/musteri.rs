@@ -94,7 +94,7 @@ pub struct System {
     pub cred_saved: bool,
     pub cred_user: String,
     pub plain_password: bool,
-    /// "exe" (vsp-baslat.exe) | "node" (eski vsp-baslat.js) | "dogrudan" (vsp.exe, kasasız) | "sap-adt"
+    /// "exe" (vsp-baslat.exe) | "node" (eski vsp-baslat.js) | "dogrudan" (vsp.exe, kasasız) | "sap-adt" | "rfc" (ADT'siz sistem)
     pub launcher: String,
     /// Adına göre canlı sistem: bağlanmak her seferinde onay ister.
     pub live: bool,
@@ -162,11 +162,20 @@ fn system_summary(md: &str) -> String {
     String::new()
 }
 
+/// ADT'si olmayan sistemin bağlantısı: SOAP-RFC ile yalnızca okur (`vsp-baslat.exe <kasa kaydı> --sap-rfc ...`).
+pub const RFC: &str = "rfc";
+pub const RFC_FLAG: &str = "--sap-rfc";
+
+/// ADT'siz sistemlerle çalışan müşteri mi? Kokpit iki türü aynı müşteride birleştirmez.
+pub fn is_rfc(c: &Customer) -> bool {
+    c.systems.iter().any(|s| s.launcher == RFC)
+}
+
 /// .mcp.json'daki bir sunucunun başlatıcı biçimini çözer: (kasa kaydı, vsp argümanları, başlatıcı türü)
 fn split_launcher(command: &str, args: &[String]) -> Option<(Option<String>, Vec<String>, &'static str)> {
     let cmd = command.to_lowercase();
     if cmd.ends_with("vsp-baslat.exe") && args.len() >= 2 {
-        return Some((Some(args[0].clone()), args[2..].to_vec(), "exe"));
+        return Some((Some(args[0].clone()), args[2..].to_vec(), if args[1] == RFC_FLAG { RFC } else { "exe" }));
     }
     if args.len() >= 3 && args[0].to_lowercase().ends_with("vsp-baslat.js") {
         return Some((Some(args[1].clone()), args[3..].to_vec(), "node"));
@@ -358,7 +367,8 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                 };
                 let own_url = arg_value(&args, "--url");
                 let from_env = |k: &str| if own_url.is_some() { String::new() } else { env.get(k).unwrap_or("").to_string() };
-                let flag_ro = args.iter().any(|a| a == "--read-only");
+                let rfc = launcher == RFC;
+                let flag_ro = rfc || args.iter().any(|a| a == "--read-only");
                 // vsp .env'i --url verilmiş sunucularda da okur; bu ayarlar yalnızca bağlantıya bağlı değildir.
                 let env_on = |k: &str| env.get(k).is_some_and(dosya::is_true);
                 let has_flag = |f: &str| args.iter().any(|a| a == f);
@@ -380,8 +390,8 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
                     user_locked: user_flag.is_some(),
                     read_only: flag_ro || expired || env_on("SAP_READ_ONLY"),
                     read_only_source: if flag_ro { "flag".into() } else { "env".into() },
-                    insecure: has_flag("--insecure") || env_on("SAP_INSECURE"),
-                    transportable: has_flag("--allow-transportable-edits") || env_on("SAP_ALLOW_TRANSPORTABLE_EDITS"),
+                    insecure: has_flag("--insecure") || (!rfc && env_on("SAP_INSECURE")),
+                    transportable: !rfc && (has_flag("--allow-transportable-edits") || env_on("SAP_ALLOW_TRANSPORTABLE_EDITS")),
                     packages: arg_value(&args, "--allowed-packages")
                         .map(|p| p.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
                         .unwrap_or_default(),
@@ -400,7 +410,7 @@ fn read_customer(mcp_dir: &Path, name: &str, vault: &Vault) -> Customer {
         }
         for s in &mut c.systems {
             s.live = kasa::is_live_system(name, &s.name);
-            if s.live && !["exe", adt::LAUNCHER].contains(&s.launcher.as_str()) {
+            if s.live && !["exe", RFC, adt::LAUNCHER].contains(&s.launcher.as_str()) {
                 c.problems.push(format!("{}: canlı sistem ama bağlanırken onay sorulamıyor. .mcp.json kaydı vsp-baslat.exe ile başlamalı.", s.name).into());
             }
         }
@@ -467,6 +477,9 @@ pub fn set_packages(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, p
     let c = find(mcp_dir, id)?;
     let s = find_system(&c, system)?;
     let pk = normalize_packages(packages)?;
+    if s.launcher == RFC {
+        return Err("ADT'siz bağlantı salt okunurdur; paket izni yoktur.".into());
+    }
     if s.launcher == adt::LAUNCHER {
         return adt::set_packages(mcp_dir, kokpit_dir, id, &pk).map(|_| pk);
     }
@@ -658,6 +671,21 @@ pub(crate) mod tests {
         assert!(s("Url").read_only && s("Url").read_only_source == "env");
         assert_eq!(s("Prod").read_only_source, "flag");
         assert!(s("Url").insecure && !s("Dev").insecure && s("Dev").transportable);
+    }
+
+    #[test]
+    fn rfc_kaydi_taninir() {
+        let d = Gecici::new("rfc-kayit");
+        let kayit = |ad: &str| format!(r#""{ad}":{{"command":"C:\\k\\vsp-baslat.exe","args":["SAP-Kokpit:_Yok:{ad}","--sap-rfc","--url","http://dev.ornek.local:8000","--client","100","--insecure","--read-only","--expect","ABC.100","--language","TR"]}}"#);
+        let mcp = format!(r#"{{"mcpServers":{{{},{}}}}}"#, kayit("SAP-Dev"), kayit("SAP-Prod"));
+        // Klasördeki vsp ayarları bu bağlantıyı etkilemez.
+        let c = kur(&d, "A", Some(WS), Some(&mcp), Some("SAP_URL=https://a\nSAP_READ_ONLY=false\nSAP_ALLOW_TRANSPORTABLE_EDITS=true\n"));
+        let s = find_system(&c, "SAP-Dev").unwrap();
+        assert_eq!((s.launcher.as_str(), s.read_only, s.read_only_source.as_str(), s.transportable), (RFC, true, "flag", false));
+        assert_eq!((s.url.as_str(), s.client.as_str(), s.sid.as_str(), s.dil.as_str()), ("http://dev.ornek.local:8000", "100", "ABC", "TR"));
+        assert_eq!(s.cred_target.as_deref(), Some("SAP-Kokpit:_Yok:SAP-Dev"));
+        assert!(is_rfc(&c) && find_system(&c, "SAP-Prod").unwrap().live);
+        assert!(!c.problems.iter().any(|p| p.contains("onay sorulamıyor") || p.contains("yönetmiyor")), "{:?}", c.problems);
     }
 
     #[test]

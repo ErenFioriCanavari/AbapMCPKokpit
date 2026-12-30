@@ -736,7 +736,7 @@ async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<si
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
         let mut a = sistem::add(&mcp, &kokpit, &bilgi, kasa::write)?;
-        if a.yeni && bilgi.rol == "Dev" {
+        if a.yeni && bilgi.rol == "Dev" && bilgi.tur != musteri::RFC {
             // Yeni müşteri ajan kitiyle kurulur; bunun için SAP'ye sap-adt ile bağlanması gerekir.
             match yeni_kurulum(&mcp, &kokpit, &a) {
                 Ok(n) => a.notlar.extend(n),

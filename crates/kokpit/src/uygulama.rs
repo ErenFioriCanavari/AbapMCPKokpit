@@ -248,17 +248,33 @@ pub struct Conn {
 }
 
 /// Girişin reddedildiğini belirten hata; kendiliğinden yeniden denenmez.
-pub const LOGIN_REJECTED: &str = "SAP kullanıcı veya şifreyi kabul etmedi. Hesap kilitlenmesin diye yeniden denenmedi.";
+pub const LOGIN_REJECTED: &str = "SAP girişi kabul etmedi: kullanıcı, şifre veya client yanlış olabilir. Hesap kilitlenmesin diye yeniden denenmedi.";
 
 /// Sistemin kasadaki şifresiyle bağlantı bilgisi.
 pub fn connect(s: &System) -> Result<Conn, String> {
+    if s.launcher == crate::musteri::RFC {
+        return Err(format!("{}: ADT'siz (SOAP-RFC) bağlantıda bu işlem yapılamaz.", s.name));
+    }
+    let c = credential(s)?;
+    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), lang: adt::language_of(s).into(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone(), ca_pin: s.ca_pin.clone() })
+}
+
+/// Sistemin kasadaki kullanıcısı ve şifresi.
+fn credential(s: &System) -> Result<kasa::Credential, String> {
     let c = s.cred_target.as_deref().and_then(kasa::read).filter(|c| !c.password.is_empty())
         .ok_or_else(|| format!("{}: şifre Windows kasasında yok. Bağlantılar sekmesinden \"Şifre gir\" ile girin.", s.name))?;
     // Yanlış kullanıcıyla deneme SAP hesabını kilitleyebilir.
     if !s.user.is_empty() && !c.user.eq_ignore_ascii_case(&s.user) {
         return Err(format!("{}: kasadaki kullanıcı ({}) bağlantıdakiyle ({}) aynı değil. Şifreyi yeniden girin.", s.name, c.user, s.user));
     }
-    Ok(Conn { url: s.url.trim_end_matches('/').into(), client: s.client.clone(), lang: adt::language_of(s).into(), user: c.user, password: c.password, insecure: s.insecure, ca_file: s.ca_file.clone(), ca_pin: s.ca_pin.clone() })
+    Ok(c)
+}
+
+/// ADT'siz sistemin SOAP-RFC istemcisi.
+pub fn rfc_client(s: &System) -> Result<rfc::Client, String> {
+    let c = credential(s)?;
+    rfc::Client::new(rfc::Conn { url: s.url.clone(), client: s.client.clone(), user: c.user, password: c.password, language: adt::language_of(s).into(), insecure: s.insecure })
+        .map_err(|e| e.to_string())
 }
 
 fn encode(s: &str) -> String {

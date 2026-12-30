@@ -289,6 +289,35 @@ fn language(spras: &str) -> String {
 
 const PATHS: [&str; 4] = ["/sap/bc/adt/core/http/systeminformation", "/sap/bc/adt/system/information", "/sap/bc/adt/system/components", "/sap/public/bc/ui5_ui5/resources/sap-ui-version.json"];
 
+/// Bileşenlerden ürün, ABAP sürümü ve gösterilecek liste.
+fn set_components(i: &mut Info, all: Vec<Component>) {
+    i.urun = product(&all);
+    if let Some(b) = all.iter().find(|c| c.ad == "SAP_BASIS") {
+        (i.release, i.sp) = (b.surum.clone(), b.sp.clone());
+    }
+    let main = ["SAP_BASIS", "SAP_ABA", "SAP_GWFND", "SAP_UI", "S4CORE", "S4FND", "SAP_APPL", "SAP_HR", "S4HCM", "PERSONAS", "UIBAS001", "UIS4HOP1", "ST-PI"];
+    i.bilesenler = all.into_iter().filter(|c| main.contains(&c.ad.as_str())).collect();
+}
+
+const EMPTY: &str = "Giriş yapıldı ama sistem bilgileri okunamadı (yetki veya eski sürüm).";
+
+/// ADT'siz sistemin SOAP-RFC ile okunan bilgisi. SAPUI5 ve client rolü bu yolla okunmaz.
+fn rfc_info(s: &System, r: Result<rfc::tools::SystemInfo, rfc::SapError>) -> Result<Info, String> {
+    let r = r.map_err(|e| if e.code == rfc::AUTH { uygulama::LOGIN_REJECTED.to_string() } else { e.message })?;
+    let mut i = Info { url: s.url.clone(), client: s.client.clone(), sid: clean(&r.sid).to_uppercase(), kernel: clean(&r.kernel), ..Info::default() };
+    i.veritabani = match clean(&r.database).as_str() { "HDB" => "HANA".into(), x => x.into() };
+    set_components(&mut i, r.components.iter().map(|(ad, surum, sp)| Component { ad: clean(ad), surum: clean(surum), sp: trim_sp(&clean(sp)) }).collect());
+    if i.sid.is_empty() && i.release.is_empty() {
+        return Err(EMPTY.into());
+    }
+    for (ad, v) in [("SID", &i.sid), ("ABAP sürümü", &i.release), ("veritabanı", &i.veritabani)] {
+        if v.is_empty() {
+            i.eksik.push(ad.into());
+        }
+    }
+    Ok(i)
+}
+
 fn parse(s: &System, r: &[(u16, String)]) -> Info {
     let body = |i: usize| r.get(i).filter(|x| x.0 == 200).map(|x| x.1.as_str()).unwrap_or("");
     let mut i = Info { url: s.url.clone(), client: s.client.clone(), ..Info::default() };
@@ -307,12 +336,7 @@ fn parse(s: &System, r: &[(u16, String)]) -> Info {
         let p: Vec<&str> = t.split(';').collect();
         Component { ad: clean(&ad), surum: clean(p.first().unwrap_or(&"")), sp: trim_sp(&clean(p.get(2).unwrap_or(&""))) }
     }).collect();
-    i.urun = product(&all);
-    if let Some(b) = all.iter().find(|c| c.ad == "SAP_BASIS") {
-        (i.release, i.sp) = (b.surum.clone(), b.sp.clone());
-    }
-    let main = ["SAP_BASIS", "SAP_ABA", "SAP_GWFND", "SAP_UI", "S4CORE", "S4FND", "SAP_APPL", "SAP_HR", "S4HCM", "PERSONAS", "UIBAS001", "UIS4HOP1", "ST-PI"];
-    i.bilesenler = all.into_iter().filter(|c| main.contains(&c.ad.as_str())).collect();
+    set_components(&mut i, all);
     i.ui5 = serde_json::from_str::<Value>(body(3)).ok().and_then(|v| v["version"].as_str().map(clean)).unwrap_or_default();
     let t = table(body(4));
     if let Some(n) = t.get("MANDT").and_then(|m| m.iter().position(|x| *x == s.client)) {
@@ -336,6 +360,9 @@ fn fetch(s: &System) -> Result<Info, String> {
     if s.client.len() != 3 || !s.client.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("{}: client tanımlı değil.", s.name));
     }
+    if s.launcher == musteri::RFC {
+        return rfc_info(s, rfc::tools::system_info(&uygulama::rfc_client(s)?));
+    }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = std::env::temp_dir().join(format!("sap-kokpit-bilgi-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&tmp).map_err(|e| format!("Geçici klasör oluşturulamadı: {e}"))?;
@@ -347,7 +374,7 @@ fn fetch(s: &System) -> Result<Info, String> {
     let _ = fs::remove_dir_all(&tmp);
     let i = parse(s, &r?);
     if i.sid.is_empty() && i.release.is_empty() {
-        return Err("Giriş yapıldı ama sistem bilgileri okunamadı (yetki veya eski sürüm).".into());
+        return Err(EMPTY.into());
     }
     Ok(i)
 }
@@ -496,6 +523,24 @@ fn read_with(mcp: &Path, kokpit: &Path, id: &str, s: &System, fetch: impl Fn(&Sy
 mod tests {
     use super::*;
     use crate::dosya::tests::Gecici;
+
+    #[test]
+    fn rfc_bilgisi() {
+        let s = System { launcher: musteri::RFC.into(), ..musteri::tests::baglanti("http://dev.ornek.local:8000", "100", "x") };
+        let c = |a: &str, r: &str, sp: &str| (a.to_string(), r.to_string(), sp.to_string());
+        let si = rfc::tools::SystemInfo { sid: "abc".into(), database: "ORACLE".into(), kernel: "720".into(), components: vec![c("SAP_BASIS", "700", "0025"), c("SAP_APPL", "600", "0018"), c("BI_CONT", "703", "0001")] };
+        let i = rfc_info(&s, Ok(si)).unwrap();
+        assert_eq!((i.url.as_str(), i.client.as_str(), i.sid.as_str()), ("http://dev.ornek.local:8000", "100", "ABC"));
+        assert_eq!((i.release.as_str(), i.sp.as_str(), i.urun.as_str()), ("700", "25", "ECC (SAP_APPL 600 SP 18)"));
+        assert_eq!((i.veritabani.as_str(), i.kernel.as_str(), i.bilesenler.len()), ("ORACLE", "720", 2));
+        assert!(i.eksik.is_empty(), "{:?}", i.eksik);
+        // Reddedilen giriş, kendiliğinden yeniden denenmesin diye aynı iletiyle döner.
+        let e = |code: &str| rfc_info(&s, Err(rfc::SapError { code: code.into(), message: "m".into() })).unwrap_err();
+        assert!(uygulama::LOGIN_REJECTED.contains("client")); // yanlış client da aynı yanıtı verir
+        assert_eq!((e(rfc::AUTH).as_str(), e("NETWORK").as_str()), (uygulama::LOGIN_REJECTED, "m"));
+        let bos = rfc::tools::SystemInfo { sid: String::new(), database: String::new(), kernel: String::new(), components: vec![] };
+        assert!(rfc_info(&s, Ok(bos)).is_err());
+    }
 
     const MCP: &str = r#"{"mcpServers":{
         "SAP-Dev":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:_Yok:Dev","vsp.exe","--url","https://dev:443","--client","200","--expect","ABC.200"]},

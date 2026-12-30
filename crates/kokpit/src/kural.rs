@@ -37,6 +37,9 @@ const SERVER_ONLY: [&str; 4] = ["SYSTEM_MATCH", "READ_ONLY_DEFAULT", "TLS_VERIFY
 const TOPICS: &str = include_str!("../sablon/kurallar/dizin.json");
 const BASE: &str = include_str!("../sablon/kurallar/temel.md");
 const ARCHIVE: &str = include_str!("../sablon/kurallar/arsiv.md");
+const RFC: &str = include_str!("../sablon/kurallar/rfc.md");
+/// SOAP-RFC yalnızca okur: yazma, denetim ve debug kurallarının bu bağlantıda karşılığı yoktur.
+const RFC_SKIP: [&str; 3] = ["yazma.md", "test.md", "debug.md"];
 const INDEX: &str = include_str!("../sablon/kurallar/AGENTS.md");
 const KIT_INDEX: &str = include_str!("../sablon/kurallar/AGENTS-kit.md");
 
@@ -99,6 +102,19 @@ fn files(s: &ayar::Settings, id: &str, adt: bool) -> Vec<RuleFile> {
         let metin = format!("---\ndescription: {}\nne_zaman: {when}\n{OWNER}\n---\n\n# {}\n\n{}\n", t.baslik, t.baslik, body.trim());
         Some(RuleFile { yol: format!("{RULES}/{DIR}/{}", t.dosya), ne_zaman: t.ne_zaman, metin })
     }).collect()
+}
+
+/// ADT'siz (SOAP-RFC) müşterinin kuralları: konu dosyaları ve bu bağlantıyla nasıl çalışılacağı.
+fn rfc_files(s: &ayar::Settings, id: &str) -> Vec<RuleFile> {
+    let mut l = files(s, id, false);
+    l.retain(|f| !RFC_SKIP.iter().any(|n| f.yol.ends_with(&format!("/{n}"))));
+    let title = "ADT'siz sistemde çalışma";
+    l.insert(0, RuleFile {
+        yol: format!("{RULES}/{DIR}/rfc.md"),
+        ne_zaman: "**Her iş**: ADT'siz sistem, bağlantı yalnızca okur".into(),
+        metin: format!("---\ndescription: {title}\nne_zaman: Her iş\n{OWNER}\n---\n\n# {title}\n\n{}\n", RFC.replace("\r\n", "\n").trim()),
+    });
+    l
 }
 
 /// Ajan kitiyle çalışan müşteri için: geliştirici, request kalıbı, kapalı kurallar ve kitte anlatılmayan kurallar.
@@ -313,8 +329,12 @@ pub fn sync(mcp: &Path, kokpit: &Path, id: &str) -> Result<Vec<RuleFile>, String
     } else {
         kit::is_vsp(&c) && kit::vsp_customer(mcp, kokpit, &c).is_ok()
     };
+    let is_rfc = musteri::is_rfc(&c);
+    if is_rfc {
+        let _ = kit::rfc_customer(mcp, kokpit, &c); // engeli müşteri kartı söyler; kurallar yine yazılır
+    }
     let s = ayar::read(kokpit);
-    let mut list = if with_kit { vec![kit_file(&s, id)] } else { files(&s, id, is_adt) };
+    let mut list = if with_kit { vec![kit_file(&s, id)] } else if is_rfc { rfc_files(&s, id) } else { files(&s, id, is_adt) };
     write_files(&dir, &list)?;
     let table = index(mcp, &dir, &list, with_kit);
     update(kokpit, id, &dir, "AGENTS.md", |t| with_index(t, &table))?;

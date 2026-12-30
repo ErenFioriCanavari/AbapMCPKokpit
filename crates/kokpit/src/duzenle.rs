@@ -105,7 +105,11 @@ pub fn delete_system(mcp_dir: &Path, kokpit_dir: &Path, id: &str, system: &str, 
     }
     // Yalnızca Kokpit'in yazdığı bağlantı satırı silinir, elle yazılmış kurallar kalır.
     edit_text(&dir.join("CLAUDE.md"), |md| {
-        let own = [format!("- Bağlantı: MCP sunucusu `{system}`"), format!("- Ek bağlantı: MCP sunucusu `{system}`")];
+        let mut own = vec![format!("- Bağlantı: MCP sunucusu `{system}`"), format!("- Ek bağlantı: MCP sunucusu `{system}`")];
+        // Son ADT'siz bağlantı da gittiyse "yalnızca okur" kuralı sonradan eklenecek ADT'li sisteme kalmasın.
+        if s.launcher == musteri::RFC && c.systems.len() == 1 {
+            own.push(crate::sistem::RFC_LINE.into());
+        }
         md.split_inclusive('\n').filter(|l| !own.iter().any(|o| l.starts_with(o.as_str()))).collect()
     });
     if let Some(e) = forget_target.and_then(|t| forget(&t).err()) {
@@ -512,7 +516,7 @@ mod tests {
         for (rol, url) in [("Dev", "https://10.0.0.1:44300"), ("Test", "https://10.0.0.2:44300"), ("Prod", "https://10.0.0.3:44300")] {
             let r = NewSystem {
                 musteri: "Ornek".into(), ad: String::new(), rol: rol.into(), url: url.into(), sid: "abc".into(), client: "100".into(),
-                kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()],
+                kullanici: "KUL".into(), sifre: String::new(), dil: String::new(), paketler: vec!["ZPP".into()], tur: String::new(),
             };
             add(&d.0, &k, &r, |_, _, _| Ok(())).unwrap();
         }

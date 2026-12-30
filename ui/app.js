@@ -1314,6 +1314,8 @@ const SETTINGS_TABS = [[SETTINGS, T('Genel')], [RULES, T('Kurallar')], [STATUS, 
 const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules, [STATUS]: renderStatus };
 
 const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
+/** ADT'siz (SOAP-RFC, salt okunur) sistemlerin müşterisi. */
+const isRfc = (c) => c.systems.some((s) => s.launcher === 'rfc');
 
 /** Haftalık sınırlar eskiden tarayıcı verisindeydi; proje klasöründeki ayarlara geçer. */
 async function moveLimits() {
@@ -1401,7 +1403,7 @@ function renderStatus() {
           const why = PARTS.filter(([k]) => r[k].neden).map(([k, ad]) => `<li><b>${ad}:</b> ${esc(TR(r[k].neden))}</li>`).join('');
           return `<tr><td><button class="link" data-view="${esc(r.id)}">${esc(r.id)}</button></td>${PARTS.map(([k]) => cell(r[k])).join('')}</tr>${why ? `<tr class="why"><td colspan="${PARTS.length + 1}"><ul>${why}</ul></td></tr>` : ''}`;
         }).join('')}</tbody></table>
-      <p class="usage-note"><b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.</p>`);
+      <p class="usage-note"><b>Yok</b>, o bağlantı türünde bulunmadığını gösterir (Public Cloud, ADT'siz sistem, yalnızca VS Code eklentisi). Boş müşteri bilgileri, sistem bilgileri SAP'den okununca dolar.</p>`);
 }
 
 async function repairAll(button) {
@@ -1838,7 +1840,8 @@ function renderRules() {
     }).join('');
 
   let note = '';
-  if (c && !isAdt(c)) note = T`${esc(c.id)} hâlâ vsp ile bağlanıyor. Bu kurallar, müşteri sap-adt sunucusuna geçene kadar uygulanmaz.`;
+  if (c && isRfc(c)) note = T`${esc(c.id)} ADT'siz (SOAP-RFC) bağlanıyor ve yalnızca okuyor. Kurallar Claude'a yazılı olarak verilir, sunucu denetlemez.`;
+  else if (c && !isAdt(c)) note = T`${esc(c.id)} hâlâ vsp ile bağlanıyor. Bu kurallar, müşteri sap-adt sunucusuna geçene kadar uygulanmaz.`;
   else if (!c && vsp.length) note = T`Kurallar yalnızca sap-adt sunucusuyla bağlanan müşterilerde uygulanır. Şu müşterilerde etkisi yok: ${vsp.map((x) => esc(x.id)).join(', ')}.`;
 
   return settingsPage(T("Claude'un SAP'de neyi yapıp yapamayacağı. Değişiklik sonraki işlemde, araç açan kurallar yeni Claude oturumunda geçerli olur."), T`
@@ -2013,7 +2016,7 @@ function sysInfo(c, s) {
   if (!i) {
     if (!s.credTarget) return { row: '' };
     const why = !s.credSaved ? T('Önce şifreyi girin; ilk başarılı girişte okunur.')
-      : s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; önce şifreyi değiştirin.</span>')
+      : s.girisRed ? T('<span style="color:var(--bad)">SAP son girişi reddetti; kullanıcıyı, şifreyi ve client\'ı kontrol edin.</span>')
       : s.live ? T('Canlı sistem olduğu için kendiliğinden okunmaz; okumadan önce onay istenir.') : T('İlk bağlantıda okunur ve müşterinin kurallarına yazılır.');
     return { row: T`<div class="row"><span class="row-icon">${ICON.info}</span><div class="row-main">
       <div class="row-label">Sistem bilgileri henüz okunmadı</div><div class="row-desc">${why}</div></div>${s.credSaved ? button(T('Şimdi oku')) : ''}</div>` };
@@ -2037,8 +2040,9 @@ function systemCard(c, s) {
   const key = `${c.id}|${s.name}`;
   const editing = state.editing?.key === key;
   const adt = s.launcher === 'sap-adt';
+  const rfc = s.launcher === 'rfc';
   const locked = s.readOnlySource === 'flag';
-  const launcher = { exe: T('Windows kasası'), node: T('Kasa (eski başlatıcı)'), dogrudan: T('Doğrudan vsp'), 'sap-adt': T('sap-adt + kasa') }[s.launcher] || s.launcher;
+  const launcher = { exe: T('Windows kasası'), node: T('Kasa (eski başlatıcı)'), dogrudan: T('Doğrudan vsp'), 'sap-adt': T('sap-adt + kasa'), rfc: T('SAP-RFC + kasa') }[s.launcher] || s.launcher;
 
   const all = allPackages(s);
   const editAll = editing && state.editing.all;
@@ -2069,10 +2073,11 @@ function systemCard(c, s) {
   const credBad = s.plainPassword || (s.credTarget && !s.credSaved);
   const open = editing || state.open.has(key);
   const warn = (t) => `<span class="warn-text">${t}</span>`;
+  const plain = rfc && !/^https:/i.test(s.url); // http: şifre ağda açık gider
   const summary = [
-    all ? (s.readOnly ? T('Tüm paketler') : warn(T('Tüm paketlere yazılır'))) : s.packages.length ? T`Paketler: <span class="mono">${s.packages.map(esc).join(', ')}</span>`
+    rfc ? T('ADT\'siz, yalnızca okur') : all ? (s.readOnly ? T('Tüm paketler') : warn(T('Tüm paketlere yazılır'))) : s.packages.length ? T`Paketler: <span class="mono">${s.packages.map(esc).join(', ')}</span>`
       : adt ? T('İzinli paket yok: yazma kapalı') : s.readOnly ? T('Paket kısıtı yok') : warn(T('Kısıt yok: tüm paketlere erişim')),
-    !adt && s.insecure ? warn(T('Sertifika kontrolü atlanıyor')) : T('Sertifika doğrulanıyor'),
+    plain ? warn(T('Şifre ağda şifrelenmiyor (http)')) : !adt && s.insecure ? warn(T('Sertifika kontrolü atlanıyor')) : T('Sertifika doğrulanıyor'),
     !adt && !s.readOnly && s.transportable ? warn(T('Taşınabilir paketlerde düzenleme açık')) : '',
     s.credTarget && !credBad ? T('Şifre kasada') : '',
   ].filter(Boolean).join(' · ');
@@ -2085,7 +2090,7 @@ function systemCard(c, s) {
         <span class="row-icon">${s.live ? ICON.lock : ICON.server}</span>
         <span class="card-title">${esc(s.name)}<small>${ENVS[envOf(s)]}</small></span>
         ${s.live ? T('<span class="pill live" title="Claude veya Kokpit bu sisteme bağlanmadan önce size sorulur"><span class="dot live"></span>Canlı · onay ister</span>') : statusPill(st?.systems[s.name], !st, T('Port açık'), T('Porta ulaşılamıyor · VPN?'))}
-        ${down ? T`<button class="btn small" data-addr="${esc(s.name)}" title="VPN açıkken de ulaşılamıyorsa adres yanlış olabilir">Adresi bul</button>` : ''}
+        ${down && !rfc ? T`<button class="btn small" data-addr="${esc(s.name)}" title="VPN açıkken de ulaşılamıyorsa adres yanlış olabilir">Adresi bul</button>` : ''}
         <span class="card-acts">
         <button class="btn small" data-gui="${esc(s.name)}" title="Sistemi SAP GUI'de kendi kullanıcınızla açar. Salt okunur ayarı ve kurallar orada geçerli değildir" ${guiBusy.has(`${c.id}|${s.name}`) ? 'disabled' : ''}>${ICON.window} ${guiBusy.has(`${c.id}|${s.name}`) ? T('Açılıyor…') : T('SAP GUI')}</button>
         <label class="switch" title="${adt ? (locked ? T('Yalnızca geliştirme sistemi yazılabilir yapılabilir') : T('config.json içindeki readOnly')) : locked ? T('.mcp.json içinde --read-only ile sabit') : T('.env içindeki SAP_READ_ONLY')}">
@@ -2108,7 +2113,10 @@ function systemCard(c, s) {
         <button class="row more" data-more="${esc(key)}" aria-expanded="${open}" ${editing ? 'disabled' : ''}>
           <span class="row-icon">${ICON.info}</span><span class="row-main">${info.title ? `<span class="row-label">${esc(info.title)}</span>` : ''}<span class="row-desc sys-sum">${open ? T('Ayrıntıları gizle') : [info.summary && esc(info.summary), summary].filter(Boolean).join('<br>')}</span></span><span class="chev">${ICON.chev}</span>
         </button>
-        ${open ? T`${info.detail ?? ''}<div class="row" style="align-items:flex-start">
+        ${open && rfc ? T`${info.detail ?? ''}<div class="row"><span class="row-icon">${ICON.shield}</span><div class="row-main">
+          <div class="row-label">Güvenlik ayarları</div>
+          <div class="row-desc">${plain ? T('Adres http: şifre ağda şifrelenmeden gider; yalnızca VPN içinde kullanın.') : s.insecure ? T('Sertifika kontrolü atlanıyor') : T('Sertifika doğrulanıyor')}</div></div></div>
+        ${credBad ? '' : credRow}` : open ? T`${info.detail ?? ''}<div class="row" style="align-items:flex-start">
           <span class="row-icon" style="margin-top:2px">${ICON.pkg}</span>
           <div class="row-main">
             <div class="row-label">İzinli paketler</div>
@@ -2231,7 +2239,7 @@ function appList(c) {
         <button class="btn small" data-act="klasor" data-app="${esc(a.klasor)}" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button></div>`).join('');
   return T`
     <div class="tab-bar"><span>${list.length ? T`${list.length} uygulama` : ''}</span><div class="actions">
-      ${c.systems.length ? T('<button class="btn accent" data-app-download>Sistemden indir</button>') : ''}
+      ${c.systems.length && !isRfc(c) ? T('<button class="btn accent" data-app-download>Sistemden indir</button>') : ''}
       <button class="btn" data-app-copy>Klasörden ekle</button></div></div>
     ${rows ? `<div class="card"><div class="rows">${rows}</div></div>` : T('<div class="empty">Bu müşteri klasöründe Fiori uygulaması yok.</div>')}`;
 }
@@ -2453,7 +2461,7 @@ function renderDetail(c) {
     if (c.eklenti.length) body += T`<div class="note" style="margin-bottom:12px">${ICON.info}<div>VS Code eklentisi (ABAP FS) üzerinden bağlanıyor: <b>${c.eklenti.map(esc).join(', ')}</b>. Claude bu bağlantıyı ancak müşterinin VS Code penceresi açıkken kullanabilir. Ayarlar'daki kurallar burada uygulanmaz.</div></div>`;
     body += c.systems.map((s) => systemCard(c, s)).join('') + (c.cloud ? cloudCard(c) : '');
     if (!c.systems.length && !c.cloud && !c.eklenti.length) body += T('<div class="empty"><p>Bu klasörde bağlantı tanımı yok. Kurallar ve ajanlar ilk sistem eklenince kurulur.</p><button class="btn accent" data-sys-add>Sistem ekle</button></div>');
-    if (c.systems.length && !c.cloud && !isAdt(c)) {
+    if (c.systems.length && !c.cloud && !isAdt(c) && !isRfc(c)) {
       body += T`<div class="card" style="margin-top:16px"><div class="row"><span class="row-icon">${ICON.rules}</span><div class="row-main">
         <div class="row-label">Bu müşteri vsp ile bağlanıyor</div>
         <div class="row-desc">Kurallar Claude'a yazılı olarak verilir, ama uyulup uyulmadığını sunucu denetlemez. Kesin uygulanması için sap-adt sunucusuna geçirin.</div></div>
@@ -2473,7 +2481,7 @@ function renderDetail(c) {
           <button class="btn big" data-act="vscode" ${c.workspace ? '' : 'disabled'}>${ICON.code} VS Code</button>
           ${c.workspace ? T('<button class="btn icon" data-color title="VS Code penceresinin ve bu müşterinin rengi" aria-label="Rengi değiştir"><span class="color-dot"></span></button>') : ''}
           <button class="btn icon" data-act="klasor" title="Klasörü Gezgin'de aç" aria-label="Klasörü Gezgin'de aç">${ICON.folder}</button>
-          ${c.systems.length && !c.cloud && !isAdt(c) ? T('<button class="btn" data-share title="Ayarları, kullanıcı ve şifre olmadan bir dosyaya aktar">Paylaş</button>') : ''}
+          ${c.systems.length && !c.cloud && !isAdt(c) && !isRfc(c) ? T('<button class="btn" data-share title="Ayarları, kullanıcı ve şifre olmadan bir dosyaya aktar">Paylaş</button>') : ''}
           <button class="btn icon" data-cust-edit title="Müşterinin adını değiştir" aria-label="Müşterinin adını değiştir">${ICON.edit}</button>
           <button class="btn icon" data-cust-del title="Müşteriyi sil" aria-label="Müşteriyi sil">${ICON.trash}</button>
         </div>
@@ -2722,7 +2730,7 @@ const SECRET = /(pass(word|wd)?|pwd|parola|[sş]ifre|secret|token|api_?key)\w*\b
 function docsTab(c) {
   const docs = needDocs(c);
   if (docs === 'okunuyor') return T('<div class="empty">Yükleniyor…</div>');
-  const canRead = c.systems.some((s) => s.credSaved);
+  const canRead = !isRfc(c) && c.systems.some((s) => s.credSaved);
   const newNote = T`<button class="btn" data-note-new>Not ekle</button>${canRead ? T('<button class="btn" data-archive title="Nesnelerin SAP\'deki kodunu arşive kaydeder; SAP\'de hiçbir şey değişmez">SAP\'den al</button>') : ''}<button class="btn icon" data-docs-refresh title="Belgeleri yenile" aria-label="Belgeleri yenile">${ICON.refresh}</button>`;
   if (!docs.length) {
     return T`<div class="empty">Bu müşteride henüz belge yok.<br>${isAdt(c) ? T('Claude\'un aktive ettiği her nesnenin kodu buraya kendiliğinden kaydedilir.') : T('Claude\'a bir iş bitince "kodu arşivle" derseniz dosyası burada görünür.')}<br><br><span class="docs-empty">${newNote}</span></div>`;
@@ -3362,20 +3370,22 @@ const instanceOf = (url) => hostOf(url).match(/:(?:443|80)(\d\d)$/)?.[1] ?? '00'
 
 function editSystemDialog(c, s, server = false) {
   const adt = s.launcher === 'sap-adt'; // adı ve SID'si config.json ile AGENTS.md'de sabittir
+  const rfc = s.launcher === 'rfc';
   formDialog(T`
     <h2>Bağlantıyı düzenle</h2>
     <p>${esc(c.id)} · ${esc(s.name)}</p>
     ${adt ? '' : formField(T('Bağlantı adı'), 'es-name', s.name)}
-    ${formField(s.live ? T('Sunucu') : T('Sunucu (yalnızca IP veya ad yazarsanız port aranır)'), 'es-url', s.url)}
+    ${formField(s.live || rfc ? T('Sunucu') : T('Sunucu (yalnızca IP veya ad yazarsanız port aranır)'), 'es-url', s.url)}
     <div class="${adt ? 'form-2' : 'form-3'}">${adt ? '' : formField(T('SID (boş olabilir)'), 'es-sid', s.sid)}<label class="field"><span>Client</span><div class="input">${clientInput('es-client', s.client)}</div></label>
       <label class="field"><span>Oturum dili</span><div class="input">${langSelect('es-lang', s.dil, s.bilgi?.diller)}</div></label></div>
-    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? T('Şifreyi değiştir') : T('Şifre gir')}</b> butonuyla değişir.${adt ? '' : T(' SID doluysa Claude yalnızca o sisteme bağlanır.')}</p>
+    <p>Kullanıcı ve şifre, karttaki <b>${s.credSaved ? T('Şifreyi değiştir') : T('Şifre gir')}</b> butonuyla değişir.${adt || rfc ? '' : T(' SID doluysa Claude yalnızca o sisteme bağlanır.')}</p>
     ${s.readOnly ? '' : T`<div class="note warn">${ICON.err}<div>Bu bağlantıda yazma izni açık. Adresi veya client'ı değiştirirseniz izin yeni sistemde de geçerli olur.</div></div>`}`,
   async (el) => {
     const ad = adt ? s.name : el('es-name').value.trim();
     let url = el('es-url').value.trim();
     let note = '';
     if (!url.includes('://')) {
+      if (rfc) throw T('ADT\'siz sistemde port aranmaz. Adresi http://sunucu:8000 biçiminde yazın.');
       if (s.live) throw T('Canlı sistemde port aranmaz. Adresi https://sunucu:port biçiminde yazın.');
       const a = await invoke('adres_bul', { sunucu: url, instance: instanceOf(s.url) });
       url = a.url;
@@ -3542,18 +3552,30 @@ function addClientForm(c, s) {
 }
 
 /** 2. adım: client, kullanıcı ve şifre. Diğer her şey dolu gelir; `s` yoksa müşteri ve sunucu da sorulur. */
+/** ADT'siz sistemin olası adresi: SAP'nin http portu 80<örnek no>. SAP GUI portu (32NN) yalnızca örnek numarasını verir. */
+function rfcUrl(host, instance = '00') {
+  if (!host || host.includes('://')) return host;
+  const [name, port] = host.split(':');
+  const nn = port?.match(/^32(\d\d)$/)?.[1];
+  return `http://${name}:${port && !nn ? port : `80${nn ?? instance}`}`;
+}
+
 function newSystemForm(s, used = [], target = null) {
   const field = (label, inner) => `<label class="field"><span>${label}</span><div class="input">${inner}</div></label>`;
   const text = (id, value, ph = '') => `<input id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
   const live = s?.rol === 'Prod';
   // Müşteri sayfasından gelindiyse ad bellidir ve değiştirilmez.
   const name = target ? `<input type="hidden" id="ns-name" value="${esc(target.id)}">` : field(T('Müşteri adı'), text('ns-name', s?.musteri ?? '', T('Örn. Örnek Holding')));
+  // Bir müşterinin bütün sistemleri aynı türdendir; var olan müşteride tür seçilmez.
+  const fixed = target?.systems.length ? (isRfc(target) ? 'rfc' : 'adt') : '';
   openDialog(T`
     <form id="ns-form">
       <div class="dialog-body scroll">
         <h2>${s ? esc(s.baslik ?? s.ad) : T('Yeni sistem')}</h2>
         ${target || s ? T`<p>Müşteri: <b id="ns-who">${esc(target?.id ?? s.musteri)}</b></p>` : ''}
         ${s ? '' : name + field(T('Sunucu'), text('ns-host', '', T('10.0.0.5 veya https://sunucu:44300')))}
+        ${field(T('Bağlantı türü'), `<select id="ns-kind" ${fixed ? 'disabled' : ''}><option value="adt">ADT</option><option value="rfc" ${fixed === 'rfc' ? 'selected' : ''}>${T('ADT\'siz (SOAP-RFC, salt okunur)')}</option></select>`)}
+        <div class="hint warn-text" id="ns-http" hidden>Şifre ağda şifrelenmeden gider; yalnızca VPN içinde kullanın.</div>
         <div class="field"><span>Client ve türü</span><div id="ns-clients"></div>
           <button type="button" class="link" id="ns-more">+ Client ekle</button>
           <div class="hint">${live ? T('Adında canlı geçtiği için türü değiştirilemez; bağlanırken onay istenir.') : T('Aynı sistemde client\'lar ayrılıyorsa (ör. 100 geliştirme, 200 test) her birini ekleyin; ayrı bağlantı olurlar.')}${used.length ? T` Zaten ekli: ${esc(used.join(', '))}.` : ''}</div></div>
@@ -3565,11 +3587,12 @@ function newSystemForm(s, used = [], target = null) {
           ${s ? name : ''}
           ${field(T('SID'), text('ns-sid', s?.sid ?? ''))}
           ${s ? field(T('Adres'), text('ns-url', s.url ?? '', T('Otomatik bulunur'))) : ''}
-          ${field(T('İzinli paketler'), text('ns-pkg', 'ZPP, ZMM'))}
+          <div id="ns-packages">${field(T('İzinli paketler'), text('ns-pkg', 'ZPP, ZMM'))}
           <label class="check"><input type="checkbox" id="ns-all"> Tüm paketler</label>
-          <div class="hint warn-text" id="ns-all-hint" hidden>Paket kısıtı olmaz: yazmaya açıldığında Claude her pakete yazabilir.</div>
+          <div class="hint warn-text" id="ns-all-hint" hidden>Paket kısıtı olmaz: yazmaya açıldığında Claude her pakete yazabilir.</div></div>
         </details>
-        <p>Bağlantılar <b>salt okunur</b> eklenir. Müşterinin ilk geliştirme bağlantısı dışındakilerde bu ayar kilitlidir.</p>
+        <p id="ns-adt-note">Bağlantılar <b>salt okunur</b> eklenir. Müşterinin ilk geliştirme bağlantısı dışındakilerde bu ayar kilitlidir.</p>
+        <p id="ns-rfc-note" hidden>Bu bağlantı yalnızca okur. Claude değişikliği kod olarak verir, SAP'ye siz yapıştırırsınız. SAP'de /sap/bc/soap/rfc servisi açık olmalıdır.</p>
         <div class="error" id="ns-err"></div>
       </div>
       <div class="dialog-foot"><button type="button" class="btn" data-no>Vazgeç</button><button type="submit" class="btn accent" id="ns-ok">Ekle</button></div>
@@ -3600,21 +3623,45 @@ function newSystemForm(s, used = [], target = null) {
     addRow(live ? 'Prod' : used.length ? 'Test' : s?.rol ?? 'Dev');
     el('more').onclick = () => { addRow(live ? 'Prod' : 'Test'); box.lastElementChild.querySelector('input').focus(); };
 
+    const rfc = () => el('kind').value === 'rfc';
+    // Kendiliğinden yazılan adres tür değişince yenilenir; elle yazılan kalır.
+    let auto = '';
+    let adt = null;
+    const suggest = (url, note) => {
+      if ([auto, ''].includes(val('url'))) el('url').value = auto = url;
+      el('addr').textContent = note;
+    };
+    const showKind = () => {
+      el('packages').hidden = el('adt-note').hidden = rfc();
+      el('rfc-note').hidden = !rfc();
+      if (s && !s.url) {
+        const url = rfcUrl(s.host, s.instance);
+        if (rfc()) suggest(url, T`Olası adres: ${url}. Farklıysa Ayrıntılar'dan düzeltin.`);
+        else if (adt) suggest(...adt);
+        else suggest('', T('Adres aranıyor…'));
+      }
+      showHttp();
+    };
+    const showHttp = () => { el('http').hidden = !rfc() || /^https:/i.test(s ? val('url') : val('host')); };
+    el('kind').addEventListener('change', showKind);
+    el(s ? 'url' : 'host').addEventListener('input', showHttp);
+
     // Adres arka planda aranır; siz kullanıcı ve şifreyi yazarken biter.
     let probe = null;
     if (s?.url) {
       el('addr').textContent = T`Adres: ${s.url}`;
     } else if (live) {
       // Canlı sistemin portları onaysız taranmaz; gerekirse karttaki "Adresi bul" onayla arar.
-      el('url').value = `https://${s.host}:443${s.instance}`;
-      el('addr').textContent = T`Olası adres: ${val('url')}. Canlı sistem olduğu için otomatik aranmadı.`;
-    } else if (s) {
+      const url = `https://${s.host}:443${s.instance}`;
+      adt = [url, T`Olası adres: ${url}. Canlı sistem olduğu için otomatik aranmadı.`];
+    } else if (s && fixed !== 'rfc') {
       probe = invoke('adres_bul', { sunucu: s.host, instance: s.instance });
       probe.then((a) => {
-        el('addr').textContent = a.bulundu ? T`Adres bulundu: ${a.url}` : T`Sunucuya şu an ulaşılamıyor (VPN kapalı olabilir). Olası adres: ${a.url}${s.router ? T('. SAP GUI bu sisteme SAProuter ile bağlanıyor; ADT için sunucuya doğrudan erişim gerekir.') : ''}`;
-        if (!val('url')) el('url').value = a.url;
-      }).catch((e) => { el('addr').textContent = String(e); });
+        adt = [a.url, a.bulundu ? T`Adres bulundu: ${a.url}` : T`Sunucuya şu an ulaşılamıyor (VPN kapalı olabilir). Olası adres: ${a.url}${s.router ? T('. SAP GUI bu sisteme SAProuter ile bağlanıyor; ADT için sunucuya doğrudan erişim gerekir.') : ''}`];
+        if (!rfc()) suggest(...adt);
+      }).catch((e) => { adt = ['', String(e)]; if (!rfc()) suggest(...adt); });
     }
+    showKind();
 
     el('form').onsubmit = async (e) => {
       e.preventDefault();
@@ -3636,13 +3683,14 @@ function newSystemForm(s, used = [], target = null) {
       const notlar = [];
       try {
         let url = s ? val('url') : '';
+        if (rfc()) url = rfcUrl(url || (s ? s.host : val('host')), s?.instance);
         // Yalnızca canlı client ekleniyorsa sunucunun portları taranmaz.
         if (!url && !s && !val('host').includes('://') && list.every((x) => x.rol === 'Prod')) url = `https://${val('host').split(':')[0]}:44300`;
         url ||= (await (probe ?? invoke('adres_bul', { sunucu: val('host'), instance: '00' }))).url;
         for (const x of list) {
           r = await invoke('sistem_ekle', { bilgi: {
           musteri: val('name'), ad: s?.ad ?? '', rol: x.rol, url, sid: val('sid'),
-          client: x.client, dil: val('lang'), kullanici: val('user'), sifre: el('pass').value, paketler: el('all').checked ? [ALL_PACKAGES] : val('pkg').split(/[\s,;]+/).filter(Boolean),
+          client: x.client, dil: val('lang'), kullanici: val('user'), sifre: el('pass').value, tur: rfc() ? 'rfc' : '', paketler: rfc() ? [] : el('all').checked ? [ALL_PACKAGES] : val('pkg').split(/[\s,;]+/).filter(Boolean),
           } });
           uyari ||= r.uyari ?? '';
           notlar.push(...r.notlar);

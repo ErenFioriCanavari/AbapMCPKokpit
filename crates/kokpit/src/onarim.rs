@@ -76,7 +76,7 @@ pub fn setup(mcp: &Path, kokpit: &Path, id: &str) -> Result<Report, String> {
     let dir = mcp.join(&c.id);
     let workspace = || musteri::workspace_file(&dir).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
     let mut paths: Vec<String> = kit::folders(&c).into_iter().map(String::from).collect();
-    if !paths.is_empty() {
+    if !paths.is_empty() && !musteri::is_rfc(&c) {
         paths.extend([".ai-rules\\local", ".ai-state", ".claude\\settings.json"].map(String::from));
     }
     paths.extend(["AGENTS.md", "CLAUDE.md", "GEMINI.md"].map(String::from));

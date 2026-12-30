@@ -596,6 +596,9 @@ fn plan(dir: &Path, c: &Customer, req: &Migration) -> Result<Plan, String> {
     if c.cloud.is_some() || c.systems.is_empty() {
         return Err("Yalnızca vsp ile bağlanan on-premise müşteriler geçirilebilir.".into());
     }
+    if musteri::is_rfc(c) {
+        return Err(format!("{} ADT'siz (SOAP-RFC) bir müşteri; sap-adt ile çalışmaz.", c.id));
+    }
     let main = main_system(dir, c).ok_or("Geçirilecek geliştirme veya test sistemi yok.")?;
     if let Some(i) = main.bilgi.as_ref().filter(|i| i.urun.starts_with("ECC")) {
         return Err(format!("{} eski bir SAP sürümü ({}); sap-adt ile çalışmaz, vsp'de kalmalı.", main.name, i.urun));
