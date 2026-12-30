@@ -2,6 +2,8 @@
 //!
 //! Yalnızca okuma vardır: SAP'ye yazan bir fonksiyon çağrılmaz.
 
+pub mod mcp;
 mod soap;
+pub mod tools;
 
 pub use soap::{Caller, Client, Conn, Fields, Params, SapError, Value, AUTH};
