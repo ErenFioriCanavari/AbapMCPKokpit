@@ -14,6 +14,7 @@ const state = {
   open: new Set(),     // ayrıntısı açık sistem kartları: 'id|sistem'
   editing: null,       // { key: 'id|sistem', draft: [...] }
   rules: {},           // id -> CLAUDE.md metni
+  extAll: undefined,   // Ayarlar'daki liste: { plugins, skills, cakisan, hata } ; null: okunuyor
   ext: {},             // id -> { plugins, skills, hata } ; yoksa okunuyor
   apps: {},            // id -> [{ klasor, appId, baslik, bsp, paket }]
   backups: {},         // id -> [{ ad, zaman, dosya }]
@@ -1317,8 +1318,9 @@ function homeAi() {
 const SETTINGS = '#ayarlar';
 const RULES = '#kurallar';
 const STATUS = '#durum';
-const SETTINGS_TABS = [[SETTINGS, T('Genel')], [RULES, T('Kurallar')], [STATUS, T('Kural durumu')], [USAGE, T('Kullanım')]];
-const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules, [STATUS]: renderStatus };
+const EXTENSIONS = '#uzantilar';
+const SETTINGS_TABS = [[SETTINGS, T('Genel')], [RULES, T('Kurallar')], [EXTENSIONS, T('Plugin ve skiller')], [STATUS, T('Kural durumu')], [USAGE, T('Kullanım')]];
+const PAGES = { home: renderHome, [USAGE]: renderUsage, [SETTINGS]: renderSettings, [RULES]: renderRules, [EXTENSIONS]: renderExtensions, [STATUS]: renderStatus };
 
 const isAdt = (c) => c.systems.some((s) => s.launcher === 'sap-adt');
 /** ADT'siz (SOAP-RFC, salt okunur) sistemlerin müşterisi. */
@@ -1740,8 +1742,6 @@ function renderSettings() {
         <label class="switch"><input type="checkbox" data-cust-theme aria-label="Ekran rengi müşteriye göre değişsin" ${s.musteriTema ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div>
         <div class="row"><div class="row-main"><div class="row-label">VS Code pencerelerini müşteri rengine boya</div><div class="row-desc">Kapalıyken başlık ve durum çubuğu boyanmaz; Kokpit'teki müşteri renkleri kalır.</div></div>
         <label class="switch"><input type="checkbox" data-vsc-color aria-label="VS Code pencerelerini müşteri rengine boya" ${s.vscRenk ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
-      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Plugin ve skill'ler varsayılan olarak kapalı</div><div class="row-desc">Bütün müşterilerde geçerlidir; sonradan eklenen müşteri, plugin ve skill'ler de kapalı gelir. Kokpit'in kendi skill'leri açık kalır. Müşterinin Plugin ve skiller sekmesinden tek tek açabilirsiniz.</div></div>
-        <label class="switch"><input type="checkbox" data-ext-default aria-label="Plugin ve skill'ler varsayılan olarak kapalı" ${s.uzantiKapali ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
         <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
         <button type="submit" class="btn accent">Kaydet</button>
@@ -2502,6 +2502,64 @@ function renderDetail(c) {
 
 // ---------- Plugin ve skiller ----------
 
+const extRow = (kind, name, on, title, desc) => `<div class="row"><div class="row-main"><div class="row-label">${esc(title)}</div><div class="row-desc">${desc.filter(Boolean).join(' · ')}</div></div>
+    <label class="switch"><input type="checkbox" data-ext="${kind}" data-name="${esc(name)}" aria-label="${esc(title)}" ${on ? 'checked' : ''} ${state.extBusy ? 'disabled' : ''}></label></div>`;
+const extParts = (p) => [esc(p.id), p.skill && T`${p.skill} skill`, p.ajan && T`${p.ajan} ajan`, p.hook && T('hook (oturum başında çalışabilir)')];
+const extFrom = (s) => (s.sistem && s.klasorde ? T('Kokpit\'in skill\'i') : s.klasorde ? T('Müşteri klasöründe') : s.eslenen ? T('claude.ai hesabından') : T('Kişisel'));
+/** Aynı adlı kişisel skill Kokpit'inkinin yerine çalışır; ada göre kapatmak ikisini de kapatır. */
+const shadowNote = (names) => (names.length ? T`<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>Kişisel skill Kokpit'inkinin yerine çalışıyor: <b>${esc(names.join(', '))}</b>. <code>.claude\\skills</code> klasörünüzde o skill'in klasörünü silin veya klasörünü ve <code>SKILL.md</code> içindeki adını değiştirin.</div></div>` : '');
+
+function renderExtensions() {
+  const s = state.settings;
+  const x = state.extAll;
+  const sub = T('Bütün müşteriler için geçerlidir. Kokpit\'in kendi skill\'leri ve ajanları bu listede yoktur; buradan kapatılmazlar.');
+  if (!s || !x) return settingsPage(sub, T('<div class="empty">Okunuyor…</div>'));
+  if (typeof x === 'string') return settingsPage(sub, `<div class="note warn">${ICON.err}<div>${esc(TR(x))}</div></div>`);
+  const count = (i) => i.toplam > 0 && (i.acik_sayi === 0 ? T('hiçbir müşteride açık değil') : i.acik_sayi === i.toplam ? T('bütün müşterilerde açık') : T`${i.toplam} müşteriden ${i.acik_sayi} tanesinde açık`);
+  const plugins = x.plugins.map((p) => extRow('plugin', p.id, p.acik, p.ad, [count(p), ...extParts(p)])).join('');
+  const skills = x.skills.map((i) => extRow('skill', i.ad, i.acik, i.ad, [count(i), extFrom(i), esc(i.aciklama)])).join('');
+  const open = [...x.plugins, ...x.skills].filter((i) => i.acik).length;
+  return settingsPage(sub, T`
+      ${settingsError()}
+      ${shadowNote(x.cakisan)}
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Plugin ve skill'ler varsayılan olarak kapalı</div><div class="row-desc">Sonradan eklenen müşteri, plugin ve skill'ler de kapalı gelir. Böylece dışarıdan gelen bir plugin Kokpit'in kurallarının ve ajanlarının önüne geçmez.</div></div>
+        <label class="switch"><input type="checkbox" data-ext-default aria-label="Plugin ve skill'ler varsayılan olarak kapalı" ${s.uzantiKapali ? 'checked' : ''} ${s.hata || state.extBusy ? 'disabled' : ''}></label></div></div>
+      <div class="tab-bar"><span>${open ? T`${open} plugin ve skill açık` : T('Kokpit\'e ait olmayanların hepsi kapalı')}</span><button class="btn" data-ext-close-all ${open && !state.extBusy ? '' : 'disabled'} title="Bütün plugin'leri ve Kokpit'e ait olmayan skill'leri bütün müşterilerde kapatır.">${state.extBusy ? T('Uygulanıyor…') : T('Tümünü kapat')}</button></div>
+      <div class="section-title">Plugin'ler</div>
+      ${x.hata ? `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(x.hata))}</div></div>` : ''}
+      <div class="card"><div class="rows">${plugins || T('<div class="empty">Kurulu plugin yok.</div>')}</div></div>
+      <div class="section-title">Skill'ler</div>
+      <div class="card"><div class="rows">${skills || T('<div class="empty">Skill yok.</div>')}</div></div>
+      <div class="note" style="margin-top:16px">${ICON.info}<div>Buradaki açma ve kapatma, müşterilerde daha önce yapılmış seçimin yerine geçer ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Tek bir müşteride farklı olsun isterseniz sonra o müşterinin <b>Plugin ve skiller</b> sekmesinden değiştirin.</div></div>`);
+}
+
+async function loadAllExtensions() {
+  state.extAll ??= null;
+  try { state.extAll = await invoke('uzanti_genel'); } catch (e) { state.extAll = String(e); }
+  render();
+}
+
+/** `work` uyarı listesi döner; Claude Code'a sorulduğu için birkaç saniye sürebilir. */
+async function applyToAll(work, done) {
+  state.extBusy = true;
+  render();
+  try {
+    const warn = await work();
+    state.ext = {};
+    state.backups = {};
+    if (warn.length) toast(T`Bazıları uygulanamadı: ${warn.map(TR).join(' ')}`, 'err');
+    else toast(done);
+  } catch {}
+  state.extBusy = false;
+  await loadSettings();
+  await loadAllExtensions();
+}
+
+const toggleForAll = ({ dataset: { ext, name: ad }, checked: acik }) => applyToAll(() => call('uzanti_genel_kaydet', { plugin: ext === 'plugin', ad, acik }),
+  T`${ad}: bütün müşterilerde ${acik ? T('açıldı') : T('kapatıldı')}. Açık Claude oturumlarını yeniden başlatın.`);
+
+const closeAllExtensions = () => applyToAll(() => call('uzanti_genel_kapat'), T('Plugin ve skill\'ler bütün müşterilerde kapatıldı. Açık Claude oturumlarını yeniden başlatın.'));
+
 function extensionList(c) {
   const x = state.ext[c.id];
   if (!x) {
@@ -2509,21 +2567,19 @@ function extensionList(c) {
     return T('<div class="empty">Okunuyor…</div>');
   }
   if (typeof x === 'string') return `<div class="note warn">${ICON.err}<div>${esc(TR(x))}</div></div>`;
-  const row = (kind, name, on, title, desc) => `<div class="row"><div class="row-main"><div class="row-label">${esc(title)}</div><div class="row-desc">${desc}</div></div>
-    <label class="switch"><input type="checkbox" data-ext="${kind}" data-name="${esc(name)}" aria-label="${esc(title)}" ${on ? 'checked' : ''}></label></div>`;
-  const parts = (p) => [p.skill && T`${p.skill} skill`, p.ajan && T`${p.ajan} ajan`, p.hook && T('hook (oturum başında çalışabilir)')].filter(Boolean).join(' · ');
-  const plugins = x.plugins.map((p) => row('plugin', p.id, p.acik, p.ad, [esc(p.id), parts(p)].filter(Boolean).join(' · '))).join('');
-  const from = (s) => (s.sistem && s.klasorde ? T('Kokpit\'in skill\'i') : s.klasorde ? T('Müşteri klasöründe') : s.eslenen ? T('claude.ai hesabından') : T('Kişisel'));
+  const plugins = x.plugins.map((p) => extRow('plugin', p.id, p.acik, p.ad, extParts(p))).join('');
   const open = x.plugins.filter((p) => p.acik).length + x.skills.filter((s) => s.acik && !s.sistem).length;
-  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [from(s), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
+  const skills = x.skills.map((s) => extRow('skill', s.ad, s.acik, s.ad, [extFrom(s), esc(s.aciklama)])).join('');
+  const shadow = x.skills.filter((s) => s.sistem && !s.klasorde && !s.eslenen).map((s) => s.ad);
   return T`
+    ${shadowNote(shadow)}
     <div class="tab-bar"><span>${open ? T`${open} plugin ve skill açık` : T('Kokpit\'e ait olmayanların hepsi kapalı')}</span><button class="btn" data-ext-close ${open && !state.extBusy ? '' : 'disabled'} title="Bütün plugin'leri, kişisel skill'leri ve klasördeki skill'leri bu müşteride kapatır. Kokpit'in kendi skill'leri açık kalır.">${state.extBusy ? T('Kapatılıyor…') : T('Tümünü kapat')}</button></div>
     <div class="section-title">Plugin'ler</div>
     ${x.hata ? `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(x.hata))}</div></div>` : ''}
     <div class="card"><div class="rows">${plugins || T('<div class="empty">Kurulu plugin yok.</div>')}</div></div>
     <div class="section-title">Skill'ler</div>
     <div class="card"><div class="rows">${skills || T('<div class="empty">Skill yok.</div>')}</div></div>
-    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. Bütün müşterilerde kapatmak için Ayarlar > Genel'e bakın.</div></div>`;
+    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. Bütün müşteriler için <button class="link" data-view="${EXTENSIONS}">Ayarlar > Plugin ve skiller</button> sayfasını kullanın.</div></div>`;
 }
 
 async function loadExtensions(id) {
@@ -2564,18 +2620,8 @@ async function closeExtensions(c) {
   await loadExtensions(c.id);
 }
 
-async function toggleExtensionDefault(box) {
-  const kapali = box.checked;
-  box.disabled = true; // Claude Code'a sorulur, birkaç saniye sürebilir
-  try {
-    const warn = await call('uzanti_varsayilan_kaydet', { kapali });
-    state.ext = {};
-    state.backups = {};
-    if (warn.length) toast(T`Bazıları uygulanamadı: ${warn.map(TR).join(' ')}`, 'err');
-    else toast(kapali ? T('Plugin ve skill\'ler bütün müşterilerde kapatıldı. Açık Claude oturumlarını yeniden başlatın.') : T('Kokpit\'in kapattığı plugin ve skill\'ler geri açıldı. Açık Claude oturumlarını yeniden başlatın.'));
-  } catch {}
-  await loadSettings();
-}
+const toggleExtensionDefault = ({ checked: kapali }) => applyToAll(() => call('uzanti_varsayilan_kaydet', { kapali }),
+  kapali ? T('Plugin ve skill\'ler bütün müşterilerde kapatıldı. Açık Claude oturumlarını yeniden başlatın.') : T('Kokpit\'in kapattığı plugin ve skill\'ler geri açıldı. Açık Claude oturumlarını yeniden başlatın.'));
 
 // ---------- Basit Markdown (CLAUDE.md görüntüleme) ----------
 
@@ -3884,7 +3930,8 @@ function go(view, tab = 'sistemler') {
   render();
   if (view === 'home') loadLast();
   if (view === 'home' || view === USAGE) loadUsage(usageStale());
-  if (view === SETTINGS || view === RULES) loadSettings();
+  if (view === SETTINGS || view === RULES || view === EXTENSIONS) loadSettings();
+  if (view === EXTENSIONS) loadAllExtensions();
   if (view === STATUS) loadStatus();
   if (view === SETTINGS && !toolBusy()) loadTools();
 }
@@ -3986,6 +4033,7 @@ $('#main').addEventListener('click', async (e) => {
     return;
   }
   if (t.dataset.extClose !== undefined && c) return closeExtensions(c);
+  if (t.dataset.extCloseAll !== undefined) return closeAllExtensions();
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.ext[c.id]; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
 
   if (t.dataset.act && c) {
@@ -4188,6 +4236,7 @@ $('#main').addEventListener('change', async (e) => {
   }
   const c = state.customers.find((x) => x.id === state.view);
   if (e.target.dataset.ext && c) return toggleExtension(c, e.target);
+  if (e.target.dataset.ext && state.view === EXTENSIONS) return toggleForAll(e.target);
   if (e.target.dataset.pkgAll !== undefined && state.editing) { state.editing.all = e.target.checked; return render(); }
   if (e.target.dataset.extDefault !== undefined) return toggleExtensionDefault(e.target);
   if (e.target.dataset.vscColor !== undefined) return togglePainting(e.target.checked);

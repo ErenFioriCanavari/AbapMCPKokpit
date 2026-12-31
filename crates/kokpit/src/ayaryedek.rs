@@ -246,7 +246,7 @@ pub fn restore(mcp: &Path, kokpit: &Path, text: &str, with_settings: bool) -> Re
     let existing = tasi::customers(mcp);
     if with_settings {
         // Burada zaten olan müşterilerde neyin kapatıldığını yedek değil, bu bilgisayardaki kayıt bilir.
-        let here = ayar::extensions(kokpit).unwrap_or_default().1;
+        let here = ayar::extensions(kokpit).map(|e| e.applied).unwrap_or_default();
         ayar::restore(kokpit, &b.ayarlar)?;
         for id in &existing {
             ayar::set_closed(kokpit, id, here.get(id).cloned())?;
@@ -380,7 +380,7 @@ mod tests {
     #[ignore]
     fn gercek_klasorun_durumu_ve_yedegi() {
         let mcp = kasa::project_dir().unwrap();
-        for r in crate::kdurum::list(&mcp) {
+        for r in crate::kdurum::list(&mcp, &mcp) {
             println!("durum: {} {} {} {}", r.kurallar.durum, r.ajanlar.durum, r.beceriler.durum, r.bilgi.durum);
         }
         let y = make(&mcp, &mcp.join("_kokpit")).unwrap();

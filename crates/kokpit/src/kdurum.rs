@@ -2,7 +2,7 @@
 //! Yalnızca okur; düzeltmeyi "Yeniden kur" (`onarim::setup`) yapar.
 
 use crate::musteri::{self, Customer};
-use crate::{dosya, esitle, kit, kural};
+use crate::{dosya, esitle, kit, kural, uzanti};
 use serde::Serialize;
 use std::path::Path;
 
@@ -52,6 +52,14 @@ fn rules(root: &Path, c: &Customer) -> Part {
     }
 }
 
+/// Aynı adlı kişisel skill Kokpit'inkinin yerine çalışır.
+fn skills(p: Part, shadow: &[String]) -> Part {
+    if p.durum != "tamam" || shadow.is_empty() {
+        return p;
+    }
+    Part::bad(format!("Aynı adlı kişisel skill Kokpit'inkinin yerine çalışıyor: {}", shadow.join(", ")), false)
+}
+
 fn info(root: &Path, c: &Customer) -> Part {
     let path = root.join(&c.id).join("AGENTS.md");
     let Some(t) = dosya::read_text(&path) else {
@@ -65,7 +73,9 @@ fn info(root: &Path, c: &Customer) -> Part {
     if blank.is_empty() { Part::ok() } else { Part { durum: "uyari", neden: format!("Boş: {}", blank.join(", ")), onarilir: false } }
 }
 
-pub fn list(root: &Path) -> Vec<Row> {
+/// `home`: kullanıcının Claude klasörü.
+pub fn list(root: &Path, home: &Path) -> Vec<Row> {
+    let shadow = uzanti::shadowing(home);
     musteri::scan(root).into_iter().map(|c| {
         if kit::folders(&c).is_empty() {
             return Row { id: c.id, kurallar: Part::none(), ajanlar: Part::none(), beceriler: Part::none(), bilgi: Part::none() };
@@ -73,7 +83,7 @@ pub fn list(root: &Path) -> Vec<Row> {
         Row {
             kurallar: rules(root, &c),
             ajanlar: folder(root, &c, ".claude\\agents"),
-            beceriler: if kit::folders(&c).contains(&".claude\\skills") { folder(root, &c, ".claude\\skills") } else { Part::none() },
+            beceriler: if kit::folders(&c).contains(&".claude\\skills") { skills(folder(root, &c, ".claude\\skills"), &shadow) } else { Part::none() },
             bilgi: info(root, &c),
             id: c.id,
         }
@@ -95,7 +105,7 @@ mod tests {
         fs::write(a.join(".mcp.json"), r#"{"mcpServers":{"SAP-Dev":{"command":"vsp-baslat.exe","args":["SAP-Kokpit:_YokRfc:SAP-Dev","--sap-rfc","--url","http://dev.ornek.local:8000","--client","100","--insecure","--read-only","--language","TR"]}}}"#).unwrap();
         let r = onarim::setup(&d.0, &d.0.join("_kokpit"), "Eski").unwrap();
         assert!(r.adimlar.iter().all(|s| s.durum != "eksik"), "{r:?}");
-        let r = list(&d.0).into_iter().find(|r| r.id == "Eski").unwrap();
+        let r = list(&d.0, &d.0.join(".ev")).into_iter().find(|r| r.id == "Eski").unwrap();
         assert_eq!((r.kurallar.durum, r.ajanlar.durum, r.beceriler.durum), ("tamam", "tamam", "yok"), "{r:?}");
     }
 
@@ -108,7 +118,7 @@ mod tests {
         fs::write(d.0.join("Bulut/Bulut.code-workspace"), r#"{"folders":[{"path":"."}]}"#).unwrap();
         fs::write(a.join(".mcp.json"), r#"{"mcpServers":{"sap-adt":{"command":"vsp-baslat.exe","args":["--sap-adt","Ornek","s.mjs","c.json"]}}}"#).unwrap();
         fs::write(a.join(".sap-adt/config.json"), r#"{"defaultSystem":"SAP-Dev","systems":{"SAP-Dev":{"host":"https://dev.ornek.local:44300","client":"100","user":"U","password":"env:X"}},"packages":{"allow":["ZPP"]}}"#).unwrap();
-        let row = |id: &str| list(&d.0).into_iter().find(|r| r.id == id).unwrap();
+        let row = |id: &str| list(&d.0, &d.0.join(".ev")).into_iter().find(|r| r.id == id).unwrap();
         let r = row("Ornek");
         assert!([&r.kurallar, &r.ajanlar, &r.beceriler, &r.bilgi].iter().all(|p| p.durum == "eksik" && p.onarilir), "{r:?}");
         assert_eq!(row("Bulut").kurallar.durum, "yok");
@@ -116,6 +126,11 @@ mod tests {
         onarim::setup(&d.0, &k, "Ornek").unwrap();
         let r = row("Ornek");
         assert!([&r.kurallar, &r.ajanlar, &r.beceriler].iter().all(|p| p.durum == "tamam"), "{r:?}");
+        fs::create_dir_all(d.0.join(".ev/skills/deploy")).unwrap();
+        fs::write(d.0.join(".ev/skills/deploy/SKILL.md"), "x").unwrap();
+        let ezilen = row("Ornek").beceriler;
+        assert!(ezilen.durum == "eksik" && ezilen.neden.ends_with("deploy") && !ezilen.onarilir, "{ezilen:?}");
+        fs::remove_dir_all(d.0.join(".ev")).unwrap();
         // SAP'ye hiç bağlanılmadı: SID ve sürümler boş.
         assert!(r.bilgi.durum == "uyari" && r.bilgi.neden.contains("SID"), "{r:?}");
 

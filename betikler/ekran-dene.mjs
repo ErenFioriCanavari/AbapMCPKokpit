@@ -148,7 +148,10 @@ async function run(name, { dil, dark, width }) {
   // Toplu kapatma: Kokpit'in kendi skill'i açık kalır
   await step('uzanti-kapat', `go('Alfa'); ${click('#main [data-tab=uzantilar]')} await new Promise((r) => setTimeout(r, 200)); ${click('[data-ext-close]')}`,
     "document.querySelector('[data-ext-close]:disabled') && !state.extBusy && [...document.querySelectorAll('[data-ext]:checked')].map((x) => x.dataset.name).join() === 'deploy'");
-  await step('uzanti-varsayilan', `go('#ayarlar'); ${click('[data-ext-default]')}`, `${called('uzanti_varsayilan_kaydet')} && state.settings.uzantiKapali && document.querySelector('[data-ext-default]').checked`);
+  const all = "[...document.querySelectorAll('[data-ext]:checked')].map((x) => x.dataset.name).join()";
+  await step('uzanti-genel-ac', `go('#uzantilar'); await new Promise((r) => setTimeout(r, 200)); ${click('[data-name="tools@synced"]')} await new Promise((r) => setTimeout(r, 200)); ${click('[data-name=docx]')}`, `!state.extBusy && ${all} === 'tools@synced,docx'`);
+  await step('uzanti-genel-kapat', click('[data-ext-close-all]'), `${called('uzanti_genel_kapat')} && !state.extBusy && ${all} === ''`);
+  await step('uzanti-varsayilan', click('[data-ext-default]'), `${called('uzanti_varsayilan_kaydet')} && state.settings.uzantiKapali && document.querySelector('[data-ext-default]').checked`);
 
   // Belgeler ağacı SE80 düzeninde: her satır girintisiyle
   const tree = "[...document.querySelectorAll('.docs-tree > *')].map((x) => { const b = x.querySelector('.doc-item') ?? x; return b.style.getPropertyValue('--d') + ' ' + b.querySelector('span:not(.chev)').textContent; })";

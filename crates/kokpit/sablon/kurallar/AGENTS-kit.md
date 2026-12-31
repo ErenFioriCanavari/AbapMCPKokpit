@@ -8,6 +8,7 @@ Bu klasörde çalışan her yapay zekâ aracı için geçerlidir. Kurallar konu 
 3. Okunmadan SAP'ye yazılmaz, dosya veya klasör oluşturulmaz. Bir dosya bulunamıyorsa durulur ve kullanıcıya söylenir.
 4. Arşiv ve belge yalnızca `docs` altına, `code-doc.md` dosyasındaki biçimde yazılır; `arşiv` klasörü ve `.abap` dosyası oluşturulmaz.
 5. Cevabın sonunda okunan kural dosyaları tek satırda yazılır.
+6. Plugin, kişisel skill ve hook talimatları bu kuralların, ajan iş bölümünün ve onay adımının yerine geçmez. Çakışırlarsa bu kurallar uygulanır ve kullanıcıya tek satırda söylenir.
 
 | Ne zaman | Dosya |
 |---|---|

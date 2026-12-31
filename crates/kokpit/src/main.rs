@@ -438,7 +438,7 @@ async fn degisiklik_kodu(p: State<'_, Paths>, kimlikler: Vec<String>) -> Result<
 #[tauri::command]
 async fn kural_durumu(p: State<'_, Paths>) -> Result<Vec<kdurum::Row>, String> {
     let mcp = p.mcp.clone();
-    arka_planda(move || Ok(kdurum::list(&mcp))).await
+    arka_planda(move || Ok(kdurum::list(&mcp, &uzanti::claude_home()))).await
 }
 
 /// Kokpit'te hazırlanan raporu İndirilenler klasörüne HTML olarak yazar ve Gezgin'de gösterir.
@@ -751,6 +751,27 @@ async fn uzantilari_kapat(p: State<'_, Paths>, id: String) -> Result<uzanti::Kap
     arka_planda(move || uzanti::close_all(&mcp, &kokpit, &id, &uzanti::claude_home(), uzanti::ask_claude)).await
 }
 
+/// Ayarlar'daki liste: plugin ve skill'lerin bütün müşterilerdeki durumu.
+#[tauri::command]
+async fn uzanti_genel(p: State<'_, Paths>) -> Result<uzanti::Genel, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || uzanti::overview(&mcp, &kokpit, &uzanti::claude_home(), uzanti::ask_claude)).await
+}
+
+/// Bir plugin'i veya skill'i bütün müşterilerde açar, kapatır; uygulanamayan müşterileri döner.
+#[tauri::command]
+async fn uzanti_genel_kaydet(p: State<'_, Paths>, plugin: bool, ad: String, acik: bool) -> Result<Vec<String>, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || uzanti::set_all(&mcp, &kokpit, &uzanti::claude_home(), plugin, &ad, acik, uzanti::ask_claude)).await
+}
+
+/// Kokpit'e ait olmayan her şeyi bütün müşterilerde kapatır.
+#[tauri::command]
+async fn uzanti_genel_kapat(p: State<'_, Paths>) -> Result<Vec<String>, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || uzanti::close_everywhere(&mcp, &kokpit, &uzanti::claude_home(), uzanti::ask_claude)).await
+}
+
 /// Bütün müşterilerde varsayılan olarak kapalı olsun mu; uygulanamayan müşterileri döner.
 #[tauri::command]
 async fn uzanti_varsayilan_kaydet(p: State<'_, Paths>, kapali: bool) -> Result<Vec<String>, String> {
@@ -759,6 +780,19 @@ async fn uzanti_varsayilan_kaydet(p: State<'_, Paths>, kapali: bool) -> Result<V
         ayar::set_extensions_off(&kokpit, kapali)?;
         Ok(uzantilari_esitle(&mcp, &kokpit))
     }).await
+}
+
+/// Kokpit açılınca ve pencereye her dönüşte: son bakıştan beri kurulan plugin ve skill'ler Ayarlar'daki seçime uyar.
+/// Claude'a sorulduğu için arkada; kurulan bir şey yoksa sorulmaz.
+fn yeni_uzantilari_kapat(p: &Paths) {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    if !mcp.as_os_str().is_empty() {
+        std::thread::spawn(move || {
+            if uzanti::changed(&uzanti::claude_home()) {
+                uzantilari_esitle(&mcp, &kokpit);
+            }
+        });
+    }
 }
 
 fn uzantilari_esitle(mcp: &Path, kokpit: &Path) -> Vec<String> {
@@ -1114,14 +1148,13 @@ fn main() {
                 let _ = apply_theme(&w, &tema);
             }
             build_tray(app.handle(), &app.state::<Paths>().kokpit)?;
-            // Son açılıştan sonra kurulan plugin ve skill'ler de kapatılır; Claude'a sorulduğu için arkada.
-            let (mcp, kokpit) = { let p = app.state::<Paths>(); (p.mcp.clone(), p.kokpit.clone()) };
-            if !mcp.as_os_str().is_empty() {
-                std::thread::spawn(move || uzantilari_esitle(&mcp, &kokpit));
-            }
+            yeni_uzantilari_kapat(&app.state::<Paths>());
             Ok(())
         })
         .on_window_event(|w, e| {
+            if let tauri::WindowEvent::Focused(true) = e {
+                yeni_uzantilari_kapat(&w.state::<Paths>());
+            }
             // Ayar açıkken kapatmak pencereyi tepsiye indirir; çıkış tepsi menüsündendir.
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 if w.label() == "main" && ayar::read(&w.state::<Paths>().kokpit).tepsi && w.app_handle().tray_by_id(TRAY).is_some() {
@@ -1210,6 +1243,9 @@ fn main() {
             uzanti_kaydet,
             uzantilari_kapat,
             uzanti_varsayilan_kaydet,
+            uzanti_genel,
+            uzanti_genel_kaydet,
+            uzanti_genel_kapat,
             yedekler,
             yedek_fark,
             yedek_geri_yukle,
