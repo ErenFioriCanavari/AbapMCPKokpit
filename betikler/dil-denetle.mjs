@@ -49,7 +49,7 @@ for (const m of src.matchAll(/(?<![\w$.])T(?:(`)|\((?=['"]))/g)) {
 for (const m of read('ui/index.html').matchAll(/(?:title|aria-label|placeholder)="([^"]+)"/g)) need(m[1], 'index.html');
 
 // Çeviri işareti unutulmuş Türkçe metinler. Veri olanlar bu listede durur.
-const DATA = /^(canlı live|Haftalık|Diğer|<.*>|Açık|şifre|Türkçe|Nesne işlemi)$/;
+const DATA = /^(canlı live|Haftalık|Diğer|<.*>|Açık|şifre|Türkçe|Nesne işlemi|Sınıf|Fonksiyon grubu)$/;
 const groups = src.slice(src.indexOf('const OBJ_GROUPS'), src.indexOf(']];', src.indexOf('const OBJ_GROUPS')));
 src.split('\n').forEach((l, n) => {
   if (/^\s*(\/\/|\/?\*)/.test(l) || groups.includes(l.trim().slice(0, 40))) return;

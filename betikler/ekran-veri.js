@@ -61,6 +61,22 @@
   const skill = (ad, x) => ({ ad, acik: true, klasorde: false, eslenen: false, sistem: false, aciklama: 'Example description', ...x });
   const ext = { plugins: [{ id: 'tools@synced', ad: 'tools', acik: true, skill: 3, ajan: 1, hook: true }], skills: [skill('deploy', { klasorde: true, sistem: true }), skill('own', { klasorde: true }), skill('docx', { eslenen: true }), skill('personal')], hata: null };
 
+  // Belgeler: include'un başlığı yanlışlıkla sınıf der; ZFG grubunun kendisi arşivde yoktur.
+  const sec = (ad, grup, baslik, x) => ({ ad, grup, paket: 'ZSD', baslik, ilk: 0, son: 3, include: [], ust: '', sinif: null, ...x });
+  const page = (yol, baslik, nesneler, tur = 'nesne') => ({ yol, tur, konu: tur === 'is' ? 'kod' : 'nesne', baslik, tarih: '2026-12-30', modul: '', request: '', saat: '', sistem: '', is: '', nesneler });
+  const docs = [
+    page('docs/kod/2026-12-30_order.md', 'Order simulation', [
+      sec('ZSD_I_ORDER_CLS', 'Sınıf', 'ZSD_I_ORDER_CLS - Definition (CLASS DEFINITION)', { sinif: false }), sec('ZSD_I_ORDER_CLS', 'Sınıf', 'ZSD_I_ORDER_CLS - GET_DATA (Metot)'),
+      sec('ZSD_I_LONELY_CLS', 'Sınıf', 'ZSD_I_LONELY_CLS (CLASS)', { sinif: false }),
+    ], 'is'),
+    page('docs/nesne/program/ZSD_P_ORDER.md', 'ZSD_P_ORDER', [sec('ZSD_P_ORDER', 'Program', 'ZSD_P_ORDER (Program)', { include: ['ZSD_I_ORDER_TOP', 'ZSD_I_ORDER_CLS'] })]),
+    page('docs/nesne/include/ZSD_I_ORDER_TOP.md', 'ZSD_I_ORDER_TOP', [sec('ZSD_I_ORDER_TOP', 'Include', 'ZSD_I_ORDER_TOP (Include)')]),
+    page('docs/nesne/sinif/ZCL_SD_ORDER.md', 'ZCL_SD_ORDER', [sec('ZCL_SD_ORDER', 'Sınıf', 'ZCL_SD_ORDER (Class)', { sinif: true })]),
+    page('docs/nesne/fonksiyon/ZF_SD_X.md', 'ZF_SD_X', [sec('ZF_SD_X', 'Fonksiyon', 'ZF_SD_X (Fonksiyon modülü, grup ZFG)', { ust: 'ZFG' })]),
+    page('docs/nesne/include/LZFGTOP.md', 'LZFGTOP', [sec('LZFGTOP', 'Include', 'LZFGTOP (Include)')]),
+    page('docs/nesne/tablo/ZSD_T_LOG.md', 'ZSD_T_LOG', [sec('ZSD_T_LOG', 'Tablo', 'ZSD_T_LOG (Table)')]),
+  ];
+  const docText = Object.fromEntries(docs.map((d) => [d.yol, '```abap\nDATA lv_a TYPE i.\n```\n']));
   const R = {
     yazma_suresi: () => [],
     dil: async () => (new URLSearchParams(location.search).get('dil') === 'en' ? { dil: 'en', sozluk: await (await fetch('/__en.json')).json() } : { dil: 'tr' }),
@@ -78,7 +94,11 @@
     uygulamalar: () => [{ klasor: 'zorder', appId: 'a', baslik: 'Order approval', bsp: '', paket: '' }],
     yedekler: () => [{ ad: 'y1', zaman: '20261230-101500', dosya: '.env' }],
     yedek_fark: () => ({ ayni: false, uyarilar: [], satirlar: [{ tur: '-', metin: 'A=1' }, { tur: '+', metin: 'A=2' }] }),
-    belgeler: () => [],
+    belgeler: (a) => (a.id === 'Alfa' ? docs : []),
+    belge_oku: (a) => docText[a.yol],
+    arsiv_ara: () => ({ paket: 'ZSD', kesildi: false, nesneler: [['PROG', 'ZSD_P_ORDER'], ['INCL', 'ZSD_I_ORDER_CLS'], ['INCL', 'ZSD_I_COMMON'], ['TABL', 'ZSD_T_LOG']].map(([type, name]) => ({ type, name, description: '' })) }),
+    arsiv_ana_program: () => ({ ekle: [{ type: 'PROG', name: 'ZSD_P_ORDER' }], sor: [{ ad: 'ZSD_I_COMMON', programlar: [{ type: 'PROG', name: 'ZSD_P_A' }, { type: 'PROG', name: 'ZSD_P_B' }] }], yok: ['MV45AFZZ'] }),
+    arsiv_kaydet: (a) => ({ sonuc: [...a.nesneler, ...a.ana.map((o) => ({ ...o, related: true }))].map((o) => ({ ...o, status: 'new' })) }),
     adres_bul: () => ({ url: 'https://dev.example:44305', bulundu: true }),
     sistem_ekle: (a) => ({ id: a.bilgi.musteri, sistem: 'SAP-Dev', uyari: null, notlar: [] }),
     uzantilar: () => ext,

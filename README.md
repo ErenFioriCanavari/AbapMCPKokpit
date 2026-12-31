@@ -11,7 +11,7 @@ SAP Kokpit, SAP sistemlerini Claude Code'a (ADT / MCP) bağlayan müşteri klas�
 - **Tek tıkla işe başlama:** Kaldığınız müşteriyi Claude veya VS Code ile açar.
 - **Canlı sistem koruması:** Adında canlı geçen hiçbir sisteme onayınız olmadan bağlanılmaz.
 - **Kurallar:** Claude'un SAP'de neyi yapıp yapamayacağını 44 kuralla siz belirlersiniz.
-- **Belge arşivi:** Üzerinde çalışılan nesneleri koduyla birlikte Paket > Tip > Nesne düzeninde saklar.
+- **Belge arşivi:** Üzerinde çalışılan nesneleri koduyla birlikte SE80'deki paket düzeniyle saklar.
 - **SAP GUI'ye giriş:** Kasadaki şifreyle sistemi SAP GUI'de açar.
 - **Fiori uygulamaları:** Z ve Y uygulamalarını SAP'den müşteri klasörüne indirir.
 - **Güvenli şifre:** Şifreler dosyada değil, Windows kasasında durur.
@@ -79,10 +79,10 @@ Müşteri klasöründeki doküman arşivi. Ellediğiniz nesnenin kodunu, hangi i
 
 ![Belgeler sekmesi: paket, tip ve nesne ağacı ile renkli ABAP kodu](docs/goruntuler/belge.png)
 
-- **Düzen:** Nesneler ağaçta **Paket > Tip > Nesne** sırasıyla durur. Include'lar, onları çağıran programın altında listelenir (programın arşivdeki kodundaki `INCLUDE` satırlarından); programı arşivde olmayanlar "Include'lar" altında kalır. Paket, iş dosyasındaki "Nesneler" tablosundan veya nesnenin arşiv sayfasından okunur; bulunamazsa nesne "Paketi bilinmeyenler" altında görünür. `docs\kod` altındaki iş dosyaları, notlar, `docs` altındaki diğer konular ve uygulama kartları bunların altındadır.
+- **Düzen:** Nesneler ağaçta SE80'deki gibi durur: **Paket > Programlar > Program > Include'lar**, **Fonksiyon grupları > Grup > Fonksiyon modülleri**, **Sınıf kütüphanesi**, **Sözlük nesneleri**. Yalnızca arşivdeki nesneler görünür. Bir programın `INCLUDE` ettiği nesne, kaydın başlığı ne derse desin include sayılır; programı arşivde olmayanlar paketin "Include'lar" klasöründe kalır. Paket, iş dosyasındaki "Nesneler" tablosundan veya nesnenin arşiv sayfasından okunur; bulunamazsa nesne "Paketi bilinmeyenler" altında görünür. `docs\kod` altındaki iş dosyaları, notlar, `docs` altındaki diğer konular ve uygulama kartları bunların altındadır.
 - **Nesne sayfası:** Nesnenin geçtiği bütün işleri yeniden eskiye toplar. Sınıfın her metodu ayrı açılır, ABAP kodu renkli gösterilir. Arama kodun içine de bakar.
 - **Kendiliğinden kayıt:** sap-adt ile bağlanan müşteride Claude'un aktive ettiği her nesne `docs\nesne` altına kaydedilir (Kurallar'da kapatılabilir). Başka bir işte değişen nesnenin önceki hâli saklanır.
-- **SAP'den al:** Var olan nesneleri ada veya request numarasına göre arşive kaydeder. SAP'de bir şey değiştirmez, Node.js 22.19 gerektirir.
+- **SAP'den al:** Var olan nesneleri ada, pakete veya request numarasına göre arşive kaydeder. Include ana programıyla, program include'larıyla, fonksiyon grubu modülleriyle birlikte gelir; include birden çok programda kullanılıyorsa hangilerinin alınacağı sorulur. Paketin alt paketleri alınmaz. SAP'de bir şey değiştirmez, Node.js 22.19 gerektirir.
 - **Not ekle:** Notlar `docs\notlar` altında md dosyası olur. Kokpit diğer belgeleri değiştirmez.
 - **Yenile:** Belgeleri klasörden yeniden okur. Sekme açılınca ve Kokpit penceresine dönünce de kendiliğinden yapılır.
 

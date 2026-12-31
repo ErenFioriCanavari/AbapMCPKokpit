@@ -29,6 +29,10 @@ pub struct Section {
     pub son: usize,
     /// Kodun INCLUDE ettiği programlar, koddaki sırayla.
     pub include: Vec<String>,
+    /// Fonksiyon modülünün grubu; bilinmiyorsa boş.
+    pub ust: String,
+    /// Kodda `CLASS … DEFINITION/IMPLEMENTATION` varsa: bu nesnenin kendisi mi (global sınıf), yoksa yerel sınıf mı.
+    pub sinif: Option<bool>,
 }
 
 #[derive(Serialize, Debug)]
@@ -103,6 +107,8 @@ fn group(kind: &str, name: &str) -> &'static str {
             "Yapı"
         } else if has(&["tablo", "tabl"]) {
             "Tablo"
+        } else if has(&["fonksiyon grubu", "function group", "fugr"]) && !has(&["mod", "fugr/ff"]) {
+            if k.contains("fugr/i") { "Include" } else { "Fonksiyon grubu" }
         } else if has(&["fonksiyon", "func", "fugr"]) || k.trim() == "fm" {
             "Fonksiyon"
         } else if has(&["sınıf", "clas", "metot"]) {
@@ -147,7 +153,9 @@ fn object(title: &str) -> Option<(String, &'static str)> {
     let t = title.replace('`', "");
     let name = t.split_whitespace().next()?.trim_end_matches([':', ',']);
     let kind = t.split_once('(').map_or("", |(_, k)| k);
-    let abap = name.len() > 2 && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "_/".contains(c)) && (name.contains('_') || name.starts_with(['Z', 'Y']));
+    // LZFGTOP, SAPLZFG ve MV45AFZZ'nin adında "_" yoktur, Z ile de başlamaz.
+    let known = ["LZ", "LY", "SAPLZ", "SAPLY", "SAPMZ", "SAPMY"].iter().any(|p| name.starts_with(p)) || group(kind, name) == "Include";
+    let abap = name.len() > 2 && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "_/".contains(c)) && (known || name.contains('_') || name.starts_with(['Z', 'Y']));
     let file = !kind.is_empty() && name.contains('.') && !name.ends_with('.') && !name.starts_with(|c: char| c.is_ascii_digit());
     (abap || file).then(|| (name.to_string(), group(kind, name)))
 }
@@ -180,6 +188,25 @@ fn includes(line: &str, chain: &mut bool, out: &mut Vec<String>) {
     *chain = many && !end;
 }
 
+/// `ZF_X (Fonksiyon modülü, grup ZFG)` başlığındaki grup.
+fn function_group(title: &str) -> String {
+    let mut words = title.split(|c: char| c.is_whitespace() || "(),:;".contains(c)).filter(|w| !w.is_empty()).skip(1);
+    let found = words.any(|w| matches!(w.to_lowercase().as_str(), "grup" | "grubu" | "group" | "fugr")).then(|| words.next()).flatten();
+    found.map(package).unwrap_or_default()
+}
+
+/// Satır `CLASS x DEFINITION` veya `IMPLEMENTATION` ise x, bu nesne mi?
+fn class_line(line: &str, name: &str) -> Option<bool> {
+    let up = line.to_uppercase();
+    let mut w = up.split_whitespace();
+    if w.next() != Some("CLASS") {
+        return None;
+    }
+    let class = w.next()?;
+    let kind = w.next()?.trim_end_matches('.');
+    matches!(kind, "DEFINITION" | "IMPLEMENTATION").then_some(class == name)
+}
+
 fn is_date(s: &str) -> bool {
     s.len() == 10 && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
 }
@@ -206,7 +233,11 @@ fn parse(yol: &str, text: &str) -> Doc {
             if ticks >= fence && l.trim_end().len() == ticks {
                 fence = 0;
             } else if open {
-                includes(l, &mut chain, &mut list.last_mut().unwrap().include);
+                let s = list.last_mut().unwrap();
+                includes(l, &mut chain, &mut s.include);
+                if let Some(own) = class_line(l, &s.ad) {
+                    s.sinif = Some(own || s.sinif == Some(true));
+                }
             }
             continue;
         }
@@ -239,7 +270,9 @@ fn parse(yol: &str, text: &str) -> Doc {
             let o = object(t.trim());
             open = o.is_some();
             if let Some((ad, grup)) = o {
-                list.push(Section { ad, grup, paket: String::new(), baslik: t.trim().replace('`', ""), ilk: i, son: 0, include: vec![] });
+                let baslik = t.trim().replace('`', "");
+                let ust = if grup == "Fonksiyon" { function_group(&baslik) } else { String::new() };
+                list.push(Section { ad, grup, paket: String::new(), baslik, ilk: i, son: 0, include: vec![], ust, sinif: None });
             }
         }
         if list.is_empty() {
@@ -421,6 +454,7 @@ mod tests {
         assert_eq!((g("ZPP_MSG (MSAG, mesaj 054)"), g("ZPP_MSG (Mesaj sınıfı)")), (Some("Mesaj sınıfı"), Some("Mesaj sınıfı")));
         assert_eq!((g("ZCL_A - ZIF_B~C (Metot)"), g("ZPP_D (Veri öğesi)"), g("ZPP_I (CDS)")), (Some("Sınıf"), Some("Sözlük"), Some("CDS")));
         assert_eq!((g("Amaç"), g("i18n (3 dosya)"), g("Değişiklik özeti"), g("SAP tarafı")), (None, None, None, None));
+        assert_eq!((g("LZFGTOP (Include)"), g("MV45AFZZ (Include)"), g("API (REST)")), (Some("Include"), Some("Include"), None));
     }
 
     #[test]
@@ -437,6 +471,16 @@ mod tests {
         let d = parse("docs/nesne/program/ZPP_X.md", &format!("# ZPP_X\n\nINCLUDE zdisarida.\n\n## ZPP_X (Program)\n\n```abap\n{kod}\n```\n\n## ZPP_X (Program, Seçim metinleri)\n"));
         assert_eq!(d.nesneler[0].include, ["ZPP_X_TOP", "/ABC/X_FRM", "ZPP_X_PBO", "ZPP_X_PAI"]);
         assert!(d.nesneler[1].include.is_empty());
+    }
+
+    #[test]
+    fn yerel_sinif_ve_fonksiyon_grubu_ayirt_edilir() {
+        let t = "# İş\n\n## ZSD_I_X_CLS - Tanım (CLASS DEFINITION)\n```abap\nCLASS cls_local DEFINITION.\n```\n## ZCL_A (Sınıf)\n```abap\nCLASS zcl_b DEFINITION LOAD.\nclass zcl_a definition\n  PUBLIC.\nCLASS lcl_c IMPLEMENTATION.\n```\n## ZCL_A - KAYDET (Metot)\n```abap\n* CLASS x DEFINITION\n```\n\
+            ## ZF_X (Fonksiyon modülü, grup ZFG)\n## ZF_Y (FUGR/FF)\n## ZFG (Fonksiyon grubu)\n## LZFGTOP (FUGR/I)\n";
+        let d = parse("docs/kod/2026-01-02_x.md", t);
+        assert_eq!(d.nesneler.iter().map(|s| (s.grup, s.sinif, s.ust.as_str())).collect::<Vec<_>>(), [
+            ("Sınıf", Some(false), ""), ("Sınıf", Some(true), ""), ("Sınıf", None, ""), ("Fonksiyon", None, "ZFG"), ("Fonksiyon", None, ""), ("Fonksiyon grubu", None, ""), ("Include", None, ""),
+        ]);
     }
 
     #[test]

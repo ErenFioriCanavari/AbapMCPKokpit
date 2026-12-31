@@ -197,17 +197,24 @@ async fn belge_oku(p: State<'_, Paths>, id: String, yol: String) -> Result<Strin
     arka_planda(move || belge::read(&dir, &yol)).await
 }
 
-/// Arşive alınacak nesneleri SAP'de arar.
+/// Arşive alınacak nesneleri SAP'de arar: ad, paket veya request.
 #[tauri::command]
 async fn arsiv_ara(p: State<'_, Paths>, id: String, sistem: String, onay: bool, metin: String) -> Result<serde_json::Value, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || arsiv::search(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, &metin)).await
 }
 
+/// Seçilen include'ların ana programlarını SAP'de bulur.
 #[tauri::command]
-async fn arsiv_kaydet(p: State<'_, Paths>, id: String, sistem: String, onay: bool, nesneler: serde_json::Value, request: String) -> Result<serde_json::Value, String> {
+async fn arsiv_ana_program(p: State<'_, Paths>, id: String, sistem: String, onay: bool, nesneler: serde_json::Value) -> Result<serde_json::Value, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || arsiv::save(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, nesneler, &request)).await
+    arka_planda(move || arsiv::main_programs(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, nesneler)).await
+}
+
+#[tauri::command]
+async fn arsiv_kaydet(p: State<'_, Paths>, id: String, sistem: String, onay: bool, nesneler: serde_json::Value, ana: serde_json::Value, request: String) -> Result<serde_json::Value, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || arsiv::save(&mcp, &kokpit, &id, &canli_onayi(&mcp, &id, &sistem, onay)?, nesneler, ana, &request)).await
 }
 
 /// Belgeyi Gezgin'de seçili gösterir.
@@ -1178,6 +1185,7 @@ fn main() {
             belgeler,
             belge_ara,
             arsiv_ara,
+            arsiv_ana_program,
             arsiv_kaydet,
             belge_oku,
             belge_goster,

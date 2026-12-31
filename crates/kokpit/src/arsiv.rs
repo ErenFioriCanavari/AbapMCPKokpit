@@ -47,13 +47,19 @@ pub fn call(server: &Path, dir: &Path, req: &Value) -> Result<Value, String> {
     }
 }
 
-/// Ada (`ZPP*`) veya request numarasına göre nesneler.
+/// Ada (`ZPP*`), pakete veya request numarasına göre nesneler.
 pub fn search(mcp: &Path, kokpit: &Path, id: &str, s: &System, metin: &str) -> Result<Value, String> {
     run(mcp, kokpit, id, s, json!({ "islem": "ara", "metin": metin }))
 }
 
-pub fn save(mcp: &Path, kokpit: &Path, id: &str, s: &System, nesneler: Value, request: &str) -> Result<Value, String> {
-    run(mcp, kokpit, id, s, json!({ "islem": "kaydet", "nesneler": nesneler, "request": request }))
+/// Seçilen include'ların ana programları: `ekle` (tek), `sor` (birden çok), `yok`.
+pub fn main_programs(mcp: &Path, kokpit: &Path, id: &str, s: &System, nesneler: Value) -> Result<Value, String> {
+    run(mcp, kokpit, id, s, json!({ "islem": "anaProgram", "nesneler": nesneler }))
+}
+
+/// Programların include'ları ve fonksiyon gruplarının modülleri de birlikte kaydedilir.
+pub fn save(mcp: &Path, kokpit: &Path, id: &str, s: &System, nesneler: Value, ana: Value, request: &str) -> Result<Value, String> {
+    run(mcp, kokpit, id, s, json!({ "islem": "kaydet", "nesneler": nesneler, "anaProgramlar": ana, "request": request }))
 }
 
 #[cfg(test)]
