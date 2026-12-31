@@ -2,6 +2,13 @@
 
 Kokpit'in güncelleme penceresinde ve GitHub sürüm sayfasında görünen metin. Her sürümün bir `## <sürüm>` bölümü olur: en çok 10 satır ve 600 karakter.
 
+## 1.22.0
+- Ayarlar > Plugin ve skiller: hepsi tek yerden, tüm müşteriler için açılıp kapatılır; "Tümünü kapat" düğmesi
+- DİKKAT: Plugin ve skill'ler artık varsayılan kapalı. Müşteride seçim yapmadıklarınız ilk açılışta kapanır; dosyalar silinmez, Ayarlar'dan açılır
+- Sonradan kurulanlar da kendiliğinden kapanır
+- Kurallar: plugin veya skill çelişirse Kokpit kuralları geçerlidir
+- Kokpit skill'iyle aynı adlı kişisel skill varsa uyarı verilir
+
 ## 1.21.0
 - Belgeler ağacı SE80 düzeninde: include'lar programının, fonksiyon modülleri grubunun altında
 - SAP'den al: include ana programıyla birlikte gelir; paket adıyla da aranır

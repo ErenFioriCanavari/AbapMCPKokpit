@@ -202,11 +202,11 @@ pub fn set(mcp_dir: &Path, kokpit_dir: &Path, id: &str, plugin: bool, name: &str
         }
     })?;
     // Elle yapılan seçim varsayılandan önce gelir: kapatılan, varsayılan geri alınınca açılmaz; açılan yeniden kapatılmaz.
-    let (off, mut applied) = ayar::extensions(kokpit_dir)?;
-    let mut c = applied.remove(id).unwrap_or_default();
+    let mut e = ayar::extensions(kokpit_dir)?;
+    let mut c = e.applied.remove(id).unwrap_or_default();
     let list = if plugin { &mut c.plugins } else { &mut c.skills };
     list.retain(|x| x != name);
-    if on && off {
+    if on && e.closed(plugin, name) {
         list.push(name.into());
     }
     remember(kokpit_dir, id, c)
@@ -233,7 +233,7 @@ pub fn close_all(mcp_dir: &Path, kokpit_dir: &Path, id: &str, home: &Path, claud
         plugins.extend(p.iter().map(|x| (x.clone(), json!(false))));
         skills.extend(s.iter().map(|x| (x.clone(), json!("off"))));
     })?;
-    let mut c = ayar::extensions(kokpit_dir)?.1.remove(id).unwrap_or_default();
+    let mut c = ayar::extensions(kokpit_dir)?.applied.remove(id).unwrap_or_default();
     c.plugins.retain(|x| !p.contains(x));
     c.skills.retain(|x| !s.contains(x));
     remember(kokpit_dir, id, c)?;
@@ -246,57 +246,209 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// "Varsayılan olarak kapalı" ayarını bütün müşterilere uygular; ayar kapalıysa daha önce kapattıklarını geri açar.
+/// Ayarlar'daki seçimi bütün müşterilere uygular; açık olması gerekenlerden Kokpit'in kapattıklarını geri açar.
 /// Müşteride seçimi yapılmış olana dokunmaz. Uygulanamayanları döner.
 pub fn sync(mcp_dir: &Path, kokpit_dir: &Path, home: &Path, claude: impl Fn(&Path) -> Result<String, String>) -> Vec<String> {
     let _guard = lock();
-    let (off, mut applied) = match ayar::extensions(kokpit_dir) {
+    let mut e = match ayar::extensions(kokpit_dir) {
         Ok(x) => x,
         Err(e) => return vec![e],
     };
-    if !off && applied.is_empty() {
+    let ask = e.off || !e.plugins.is_empty();
+    if !ask && e.skills.is_empty() && e.applied.is_empty() {
         return vec![];
     }
     let mut warn = vec![];
-    let installed = if off { plugins(mcp_dir, claude).unwrap_or_else(|e| { warn.push(e); vec![] }) } else { vec![] };
+    let installed = if ask { plugins(mcp_dir, claude).unwrap_or_else(|x| { warn.push(x); vec![] }) } else { vec![] };
     for c in musteri::scan(mcp_dir) {
         let id = c.id;
-        let mut done = applied.remove(&id).unwrap_or_default();
-        let mut result = if off {
-            let names: Vec<String> = skills(&mcp_dir.join(&id), home).into_iter().filter(|s| !s.sistem).map(|s| s.ad).collect();
-            edit(mcp_dir, kokpit_dir, &id, |plugins, skills| {
-                for p in &installed {
-                    if !plugins.contains_key(&p.id) && !done.plugins.contains(&p.id) {
-                        plugins.insert(p.id.clone(), json!(false));
-                        done.plugins.push(p.id.clone());
-                    }
+        let mut done = e.applied.remove(&id).unwrap_or_default();
+        let names: Vec<String> = skills(&mcp_dir.join(&id), home).into_iter().filter(|s| !s.sistem).map(|s| s.ad).collect();
+        let result = edit(mcp_dir, kokpit_dir, &id, |plugins, skills| {
+            plugins.retain(|k, v| *v != json!(false) || !done.plugins.contains(k) || e.closed(true, k));
+            skills.retain(|k, v| *v != json!("off") || !done.skills.contains(k) || e.closed(false, k));
+            done.plugins.retain(|k| e.closed(true, k));
+            done.skills.retain(|k| e.closed(false, k));
+            for p in installed.iter().filter(|p| !plugins.contains_key(&p.id) && !done.plugins.contains(&p.id)).collect::<Vec<_>>() {
+                if e.closed(true, &p.id) {
+                    plugins.insert(p.id.clone(), json!(false));
+                    done.plugins.push(p.id.clone());
+                } else if !p.acik && e.plugins.contains_key(&p.id) {
+                    plugins.insert(p.id.clone(), json!(true)); // bilgisayarda kapalı, Ayarlar'da açılmış
                 }
-                for s in names {
-                    if !skills.contains_key(&s) && !done.skills.contains(&s) {
-                        skills.insert(s.clone(), json!("off"));
-                        done.skills.push(s);
-                    }
-                }
-            })
-        } else {
-            let r = edit(mcp_dir, kokpit_dir, &id, |plugins, skills| {
-                plugins.retain(|k, v| *v != json!(false) || !done.plugins.contains(k));
-                skills.retain(|k, v| *v != json!("off") || !done.skills.contains(k));
-            });
-            if r.is_ok() {
-                done = Closed::default();
             }
-            r
-        };
+            for s in names {
+                if e.closed(false, &s) && !skills.contains_key(&s) && !done.skills.contains(&s) {
+                    skills.insert(s.clone(), json!("off"));
+                    done.skills.push(s);
+                }
+            }
+        });
         // Yazılamayan müşterinin kaydı değişmez; sonraki açılışta yeniden denenir.
-        if result.is_ok() {
-            result = remember(kokpit_dir, &id, done);
-        }
-        if let Err(e) = result {
-            warn.push(format!("{id}: {e}"));
+        if let Err(x) = result.and_then(|_| remember(kokpit_dir, &id, done)) {
+            warn.push(format!("{id}: {x}"));
         }
     }
     warn
+}
+
+/// Kurulu plugin ve skill'lerin değiştiğini gösteren iz: Claude'a sormadan anlaşılır.
+fn trace(home: &Path) -> Vec<Option<std::time::SystemTime>> {
+    let (p, s) = (home.join("plugins"), home.join("skills"));
+    let mut l = vec![p.join("installed_plugins.json"), p.join("synced"), s.clone(), s.join("synced")];
+    let mut accounts: Vec<PathBuf> = entries(&p.join("synced")).chain(entries(&s.join("synced"))).collect();
+    accounts.sort();
+    l.extend(accounts);
+    l.iter().map(|x| fs::metadata(x).and_then(|m| m.modified()).ok()).collect()
+}
+
+/// Son bakıştan beri plugin veya skill kurulmuş mu? İlk çağrıda her zaman evet.
+pub fn changed(home: &Path) -> bool {
+    static SEEN: Mutex<Option<Vec<Option<std::time::SystemTime>>>> = Mutex::new(None);
+    let now = Some(trace(home));
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let new = *seen != now;
+    *seen = now;
+    new
+}
+
+/// Kokpit'in skill'iyle aynı adlı kişisel skill'ler. Claude kişisel olanı çalıştırır; ada göre kapatmak
+/// Kokpit'inkini de kapatacağı için çözüm kişisel klasörün adını değiştirmektir.
+pub fn shadowing(home: &Path) -> Vec<String> {
+    skills_in(&home.join("skills"), false, false).filter(|s| s.sistem).map(|s| s.ad).collect()
+}
+
+/// Bütün müşterilerdeki durum: kaç müşteride açık, kaçında var.
+#[derive(Serialize)]
+pub struct Yaygin<T> {
+    #[serde(flatten)]
+    pub oge: T,
+    pub acik_sayi: usize,
+    pub toplam: usize,
+}
+
+#[derive(Serialize)]
+pub struct Genel {
+    pub plugins: Vec<Yaygin<Plugin>>,
+    pub skills: Vec<Yaygin<Skill>>,
+    pub cakisan: Vec<String>,
+    pub hata: Option<String>,
+}
+
+/// Ayarlar'daki liste: bütün müşterilerde geçerli plugin'ler ve Kokpit'e ait olmayan skill'ler.
+pub fn overview(mcp_dir: &Path, kokpit_dir: &Path, home: &Path, claude: impl Fn(&Path) -> Result<String, String>) -> Result<Genel, String> {
+    let e = ayar::extensions(kokpit_dir)?;
+    let (installed, hata) = match plugins(mcp_dir, claude) {
+        Ok(l) => (l, None),
+        Err(e) => (vec![], Some(e)),
+    };
+    let dirs: Vec<PathBuf> = musteri::scan(mcp_dir).into_iter().map(|c| mcp_dir.join(c.id)).collect();
+    let read = |p: PathBuf| dosya::read_text(&p).and_then(|t| dosya::parse_jsonc(&t)).unwrap_or(Value::Null);
+    let own: Vec<(Value, Value)> = dirs.iter().map(|d| (read(settings_path(d)), read(d.join(".claude").join("settings.json")))).collect();
+    let mut plugins: Vec<Yaygin<Plugin>> = installed.into_iter().map(|p| {
+        let on = own.iter().filter(|(l, s)| [l, s].iter().find_map(|v| v["enabledPlugins"][&p.id].as_bool()).unwrap_or(p.acik)).count();
+        Yaygin { oge: p, acik_sayi: on, toplam: dirs.len() }
+    }).collect();
+    // Müşterisi olmayan bilgisayarda da kişisel olanlar görünür.
+    let mut skills: Vec<Yaygin<Skill>> = self::skills(Path::new(""), home).into_iter().filter(|s| !s.klasorde && !s.sistem)
+        .map(|oge| Yaygin { oge, acik_sayi: 0, toplam: 0 }).collect();
+    for (d, (l, _)) in dirs.iter().zip(&own) {
+        let mut seen = vec![];
+        for s in self::skills(d, home).into_iter().filter(|s| !s.sistem) {
+            if seen.contains(&s.ad) {
+                continue;
+            }
+            seen.push(s.ad.clone());
+            let on = usize::from(l["skillOverrides"][&s.ad] != "off");
+            match skills.iter_mut().find(|x| x.oge.ad == s.ad) {
+                Some(x) => (x.acik_sayi, x.toplam) = (x.acik_sayi + on, x.toplam + 1),
+                None => skills.push(Yaygin { oge: s, acik_sayi: on, toplam: 1 }),
+            }
+        }
+    }
+    for p in &mut plugins {
+        p.oge.acik = if p.toplam == 0 { !e.closed(true, &p.oge.id) } else { p.acik_sayi > 0 };
+    }
+    for s in &mut skills {
+        s.oge.acik = if s.toplam == 0 { !e.closed(false, &s.oge.ad) } else { s.acik_sayi > 0 };
+    }
+    plugins.sort_by(|a, b| a.oge.id.cmp(&b.oge.id));
+    skills.sort_by(|a, b| a.oge.ad.cmp(&b.oge.ad));
+    Ok(Genel { plugins, skills, cakisan: shadowing(home), hata })
+}
+
+/// Bütün müşterilerde kapatır ve kapattıklarını kaydeder. Skill yalnızca bulunduğu müşteride yazılır.
+fn close_in_all(mcp_dir: &Path, kokpit_dir: &Path, home: &Path, ids: &[String], skill: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    let mut e = ayar::extensions(kokpit_dir)?;
+    let mut warn = vec![];
+    for c in musteri::scan(mcp_dir) {
+        let id = c.id;
+        let mut done = e.applied.remove(&id).unwrap_or_default();
+        let names: Vec<String> = skills(&mcp_dir.join(&id), home).into_iter().filter(|s| !s.sistem && skill(&s.ad)).map(|s| s.ad).collect();
+        let result = edit(mcp_dir, kokpit_dir, &id, |plugins, skills| {
+            let close = |map: &mut Map<String, Value>, done: &mut Vec<String>, name: &String, off: Value| {
+                if map.insert(name.clone(), off.clone()) != Some(off) && !done.contains(name) {
+                    done.push(name.clone());
+                }
+            };
+            ids.iter().for_each(|p| close(plugins, &mut done.plugins, p, json!(false)));
+            names.iter().for_each(|s| close(skills, &mut done.skills, s, json!("off")));
+        });
+        if let Err(x) = result.and_then(|_| remember(kokpit_dir, &id, done)) {
+            warn.push(format!("{id}: {x}"));
+        }
+    }
+    Ok(warn)
+}
+
+/// Ayarlar'dan tek bir plugin'i veya skill'i bütün müşterilerde açar, kapatır; müşterideki eski seçimin yerine geçer.
+pub fn set_all(mcp_dir: &Path, kokpit_dir: &Path, home: &Path, plugin: bool, name: &str, on: bool, claude: impl Fn(&Path) -> Result<String, String>) -> Result<Vec<String>, String> {
+    if name.is_empty() {
+        return Err("Ad boş olamaz.".into());
+    }
+    if !plugin && kit::skill_names().any(|k| k == name) {
+        return Err("Kokpit'in kendi skill'i buradan kapatılamaz.".into());
+    }
+    let _guard = lock();
+    // Bilgisayarda zaten açık olan plugin için müşteriye ayrıca yazılmaz.
+    let already = plugin && on && plugins(mcp_dir, claude).is_ok_and(|l| l.iter().any(|p| p.id == name && p.acik));
+    ayar::choose_extension(kokpit_dir, plugin, name, on)?;
+    if !on {
+        let ids = if plugin { vec![name.to_string()] } else { vec![] };
+        return close_in_all(mcp_dir, kokpit_dir, home, &ids, |s| !plugin && s == name);
+    }
+    let mut e = ayar::extensions(kokpit_dir)?;
+    let mut warn = vec![];
+    for c in musteri::scan(mcp_dir) {
+        let mut done = e.applied.remove(&c.id).unwrap_or_default();
+        let result = edit(mcp_dir, kokpit_dir, &c.id, |plugins, skills| {
+            if !plugin {
+                skills.shift_remove(name);
+            } else if already {
+                plugins.shift_remove(name);
+            } else {
+                plugins.insert(name.into(), json!(true));
+            }
+        });
+        if plugin { &mut done.plugins } else { &mut done.skills }.retain(|x| x != name);
+        if let Err(x) = result.and_then(|_| remember(kokpit_dir, &c.id, done)) {
+            warn.push(format!("{}: {x}", c.id));
+        }
+    }
+    Ok(warn)
+}
+
+/// Kokpit'e ait olmayan her şeyi bütün müşterilerde kapatır; tek tek açılmış olanlar da kapanır.
+pub fn close_everywhere(mcp_dir: &Path, kokpit_dir: &Path, home: &Path, claude: impl Fn(&Path) -> Result<String, String>) -> Result<Vec<String>, String> {
+    let _guard = lock();
+    let (ids, error) = match plugins(mcp_dir, claude) {
+        Ok(l) => (l.into_iter().map(|p| p.id).collect(), None),
+        Err(e) => (vec![], Some(e)),
+    };
+    ayar::set_extensions_off(kokpit_dir, true)?;
+    let mut warn = close_in_all(mcp_dir, kokpit_dir, home, &ids, |_| true)?;
+    warn.extend(error);
+    Ok(warn)
 }
 
 #[cfg(test)]
@@ -398,7 +550,8 @@ mod tests {
     fn varsayilan_kapali_uygulanir_ve_geri_alinir() {
         let (d, k, home) = hazir("uzanti-varsayilan");
         let esitle = |l: &'static str| sync(&d.0, &k, &home, |_| Ok(l.into()));
-        // Ayar açılmadan hiçbir şeye dokunulmaz.
+        // Varsayılan kapatılmışsa hiçbir şeye dokunulmaz.
+        ayar::set_extensions_off(&k, false).unwrap();
         assert!(esitle(IKI).is_empty() && ayar_oku(&d, "B").is_null());
         set(&d.0, &k, "A", false, "benim", false).unwrap(); // kullanıcının kendi seçimi
         ayar::set_extensions_off(&k, true).unwrap();
@@ -420,17 +573,67 @@ mod tests {
         ayar::set_extensions_off(&k, false).unwrap();
         assert!(esitle(IKI).is_empty());
         assert_eq!((ayar_oku(&d, "A"), ayar_oku(&d, "C")), (json!({ "skillOverrides": { "benim": "off" } }), json!({ "enabledPlugins": { "p1@x": true } })));
-        assert_eq!(ayar::extensions(&k).unwrap(), (false, Default::default()));
+        assert_eq!(ayar::extensions(&k).unwrap(), ayar::Extensions::default());
     }
 
     #[test]
     fn bozuk_ayar_dosyasi_digerlerini_engellemez() {
         let (d, k, home) = hazir("uzanti-bozuk");
         yaz(settings_path(&d.0.join("A")), "{ // yorum\n}");
-        ayar::set_extensions_off(&k, true).unwrap();
+        // Ayar hiç yazılmamış: varsayılan kapalıdır.
         let w = sync(&d.0, &k, &home, |_| Ok(IKI.into()));
         assert!(w.len() == 1 && w[0].starts_with("A: "));
         assert_eq!(ayar_oku(&d, "B")["enabledPlugins"]["p1@x"], false);
-        assert!(!ayar::extensions(&k).unwrap().1.contains_key("A"));
+        assert!(!ayar::extensions(&k).unwrap().applied.contains_key("A"));
+    }
+
+    #[test]
+    fn ayarlardan_butun_musterilerde_acilip_kapatilir() {
+        let (d, k, home) = hazir("uzanti-genel");
+        let claude = |_: &Path| Ok(IKI.to_string());
+        let bak = || overview(&d.0, &k, &home, claude).unwrap();
+        let hepsi = |plugin, ad, acik| set_all(&d.0, &k, &home, plugin, ad, acik, claude).unwrap();
+        assert!(sync(&d.0, &k, &home, claude).is_empty());
+        let g = bak();
+        assert!(g.plugins.iter().all(|p| !p.oge.acik && p.toplam == 2) && g.cakisan.is_empty());
+        assert_eq!(g.skills.iter().map(|s| (s.oge.ad.as_str(), s.oge.acik, s.toplam)).collect::<Vec<_>>(), [("benim", false, 1), ("docx", false, 2), ("kisisel", false, 2)]);
+
+        // Açılan, eşitlemede ve sonradan eklenen müşteride açık kalır; bilgisayarda kapalı plugin için açıkça yazılır.
+        assert!(hepsi(true, "p1@x", true).is_empty() && hepsi(true, "p2@x", true).is_empty() && hepsi(false, "docx", true).is_empty());
+        yaz(d.0.join("C/C.code-workspace"), r#"{"folders":[{"path":"."}]}"#);
+        assert!(sync(&d.0, &k, &home, claude).is_empty());
+        for id in ["B", "C"] {
+            assert_eq!(ayar_oku(&d, id), json!({ "enabledPlugins": { "p2@x": true }, "skillOverrides": { "kisisel": "off" } }), "{id}");
+        }
+        assert!(bak().plugins.iter().all(|p| p.acik_sayi == 3));
+
+        // Kapatmak müşterideki eski seçimin de yerine geçer; skill yalnızca bulunduğu müşteride yazılır.
+        set(&d.0, &k, "B", true, "p1@x", true).unwrap();
+        assert!(hepsi(true, "p1@x", false).is_empty() && hepsi(false, "benim", false).is_empty());
+        assert_eq!(ayar_oku(&d, "B")["enabledPlugins"], json!({ "p2@x": true, "p1@x": false }));
+        assert_eq!(ayar_oku(&d, "B")["skillOverrides"].get("benim"), None);
+        assert!(set_all(&d.0, &k, &home, false, "deploy", false, claude).is_err());
+
+        // Tümünü kapat, tek tek açılanları da kapatır.
+        assert!(close_everywhere(&d.0, &k, &home, claude).unwrap().is_empty());
+        let g = bak();
+        assert!(g.plugins.iter().all(|p| p.acik_sayi == 0) && g.skills.iter().all(|s| s.acik_sayi == 0));
+        assert_eq!(ayar_oku(&d, "A")["skillOverrides"].get("deploy"), None);
+        ayar::set_extensions_off(&k, false).unwrap();
+        assert!(sync(&d.0, &k, &home, claude).is_empty());
+        assert_eq!(bak().plugins.iter().map(|p| p.acik_sayi).collect::<Vec<_>>(), [3, 0]);
+    }
+
+    #[test]
+    fn kokpitinkini_ezen_kisisel_skill_ve_yeni_kurulan_bulunur() {
+        let (d, _, home) = hazir("uzanti-ezen");
+        assert!(shadowing(&home).is_empty());
+        let once = trace(&home);
+        assert_eq!(once, trace(&home));
+        yaz(home.join("skills/deploy/SKILL.md"), "x");
+        yaz(home.join("plugins/installed_plugins.json"), "{}");
+        assert_ne!(once, trace(&home));
+        assert_eq!(shadowing(&home), ["deploy"]);
+        drop(d);
     }
 }
