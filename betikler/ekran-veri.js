@@ -30,12 +30,12 @@
     for (let k = 0; k < 5; k++) {
       const saatMs = new Date(t).setHours(8 + k * 2, 0, 0, 0);
       const where = k < 3 ? yer : 'Alfa';
-      rows.push({ yer: where, model, saatMs, istek: 10 + k * 9, token: 900000, agirlik: (10 + k * 9) * (d % 2 ? 2 : 5) });
+      rows.push({ yer: where, model, saatMs, istek: 10 + k * 9, token: 900000, onbellek: 850000, agirlik: (10 + k * 9) * (d % 2 ? 2 : 5) });
       calls.push({ yer: where, sunucu: 'SAP-Dev', saatMs, adet: 12 });
     }
     const start = new Date(t).setHours(8, 5, 0, 0);
     const oturum = `0000000${d}-aaaa`;
-    talks.push({ id: oturum, yer, model, bas: start, son: start + 3 * H, istek: 60, token: 5400000, agirlik: 300, devam: d % 5 !== 4 });
+    talks.push({ id: oturum, yer, model, bas: start, son: start + 3 * H, istek: 60, token: 5400000, onbellek: 5100000, agirlik: 300, devam: d % 5 !== 4 });
     for (let k = 0; k < 7; k++) {
       changes.push({ id: `c${d}_${k}`, oturum, yer, sunucu: 'SAP-Dev', ms: start + 2 * H - k * 300000, islem: ['Değişiklik', 'Aktivasyon', 'Oluşturma'][k % 3], nesne: ['ZCL_ORDER_APPROVAL', 'ZMM_R_STOCK', 'ZCL_A_VERY_LONG_OBJECT_NAME_FOR_THE_LIST_ROW'][k % 3], tasima: k % 5 ? `DEVK9004${10 + (d % 4)}` : '', hata: k === 3 });
     }
@@ -55,9 +55,11 @@
   });
   const same = (n) => Array.from({ length: n }, (_, i) => ({ tur: ' ', metin: `    WRITE / 'line ${i}'.` }));
   const code = (id) => ({ id, ms: now - H, tam: false, onceki: true, satirlar: [...same(12), { tur: '-', metin: "    lv_total = lv_total + 1." }, { tur: '+', metin: "    lv_total += 1." }, { tur: '+', metin: "    \" <b>comment</b> that is long enough to wrap onto a second line in the narrow side by side column" }, ...same(12)] });
-  const settings = { gelistirici: '', requestKalibi: '<XX>:<ACIKLAMA>', varsayilanKalip: '<XX>:<ACIKLAMA>', tema: '', katalog: { categories: ['Bağlantı'], rules: [{ id: 'SINGLE_CONNECTION', category: 'Bağlantı', title: 'Tek bağlantı', description: 'Oturum yalnızca workspace’in kendi sistemlerine bağlanır' }] }, rulesOff: [], usageHidden: [], customers: {}, limits: {}, vscRenk: true, musteriTema: true, tepsi: false, hata: null };
+  const settings = { gelistirici: '', requestKalibi: '<XX>:<ACIKLAMA>', varsayilanKalip: '<XX>:<ACIKLAMA>', tema: '', katalog: { categories: ['Bağlantı'], rules: [{ id: 'SINGLE_CONNECTION', category: 'Bağlantı', title: 'Tek bağlantı', description: 'Oturum yalnızca workspace’in kendi sistemlerine bağlanır' }] }, rulesOff: [], usageHidden: [], customers: {}, limits: {}, vscRenk: true, musteriTema: true, tepsi: false, uzantiKapali: false, hata: null };
   const preview = { zaman: '20261230-101500', yeni: ['Epsilon'], var: ['Alfa'], degisiklik: 8, ayarVar: true };
   let tries = 0;
+  const skill = (ad, x) => ({ ad, acik: true, klasorde: false, eslenen: false, sistem: false, aciklama: 'Example description', ...x });
+  const ext = { plugins: [{ id: 'tools@synced', ad: 'tools', acik: true, skill: 3, ajan: 1, hook: true }], skills: [skill('deploy', { klasorde: true, sistem: true }), skill('own', { klasorde: true }), skill('docx', { eslenen: true }), skill('personal')], hata: null };
 
   const R = {
     yazma_suresi: () => [],
@@ -79,7 +81,9 @@
     belgeler: () => [],
     adres_bul: () => ({ url: 'https://dev.example:44305', bulundu: true }),
     sistem_ekle: (a) => ({ id: a.bilgi.musteri, sistem: 'SAP-Dev', uyari: null, notlar: [] }),
-    uzantilar: () => ({ plugins: [], skills: [{ ad: 'deploy', acik: true, klasorde: true, aciklama: 'Deploys an app' }], hata: null }),
+    uzantilar: () => ext,
+    uzantilari_kapat: () => { const l = [...ext.plugins, ...ext.skills].filter((x) => x.acik && !x.sistem); l.forEach((x) => { x.acik = false; }); return { adet: l.length, hata: null }; },
+    uzanti_varsayilan_kaydet: (a) => { settings.uzantiKapali = a.kapali; return []; },
     kokpit_kurallari: () => [{ yol: '.ai-rules/shared/AgentRules/common.md', ne_zaman: 'Always', metin: '# Common' }],
     kurallar: () => '# Rules\n\nText',
     degisiklik_sil: (a) => { a.kimlikler.forEach((x) => gone.add(x)); return null; },

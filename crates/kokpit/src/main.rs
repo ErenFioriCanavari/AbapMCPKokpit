@@ -325,9 +325,11 @@ async fn klasor_incele(p: State<'_, Paths>, yol: String) -> Result<ekle::Plan, S
 async fn klasor_ekle(app: tauri::AppHandle, p: State<'_, Paths>, yol: String, ad: String) -> Result<ekle::Done, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
     arka_planda(move || {
-        ekle::add(&mcp, &kokpit, &yol, &ad, &|m| {
+        let mut done = ekle::add(&mcp, &kokpit, &yol, &ad, &|m| {
             let _ = app.emit("tasima", m);
-        })
+        })?;
+        done.uyarilar.extend(uzantilari_esitle(&mcp, &kokpit));
+        Ok(done)
     })
     .await
 }
@@ -472,7 +474,11 @@ async fn ayar_yedek_ozeti(p: State<'_, Paths>, metin: String) -> Result<ayaryede
 #[tauri::command]
 async fn ayar_yedek_yukle(p: State<'_, Paths>, metin: String, ayarlar: bool) -> Result<ayaryedek::Restored, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
-    arka_planda(move || ayaryedek::restore(&mcp, &kokpit, &metin, ayarlar)).await
+    arka_planda(move || {
+        let mut r = ayaryedek::restore(&mcp, &kokpit, &metin, ayarlar)?;
+        r.uyarilar.extend(uzantilari_esitle(&mcp, &kokpit));
+        Ok(r)
+    }).await
 }
 
 /// Aylık kullanım raporunu İndirilenler klasörüne yazar ve Gezgin'de gösterir.
@@ -731,6 +737,27 @@ fn uzanti_kaydet(p: State<'_, Paths>, id: String, plugin: bool, ad: String, acik
     uzanti::set(&p.mcp, &p.kokpit, &id, plugin, &ad, acik)
 }
 
+/// Müşterideki bütün plugin'leri ve Kokpit'e ait olmayan skill'leri kapatır.
+#[tauri::command]
+async fn uzantilari_kapat(p: State<'_, Paths>, id: String) -> Result<uzanti::Kapatilan, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || uzanti::close_all(&mcp, &kokpit, &id, &uzanti::claude_home(), uzanti::ask_claude)).await
+}
+
+/// Bütün müşterilerde varsayılan olarak kapalı olsun mu; uygulanamayan müşterileri döner.
+#[tauri::command]
+async fn uzanti_varsayilan_kaydet(p: State<'_, Paths>, kapali: bool) -> Result<Vec<String>, String> {
+    let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
+    arka_planda(move || {
+        ayar::set_extensions_off(&kokpit, kapali)?;
+        Ok(uzantilari_esitle(&mcp, &kokpit))
+    }).await
+}
+
+fn uzantilari_esitle(mcp: &Path, kokpit: &Path) -> Vec<String> {
+    uzanti::sync(mcp, kokpit, &uzanti::claude_home(), uzanti::ask_claude)
+}
+
 #[tauri::command]
 async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<sistem::Added, String> {
     let (mcp, kokpit) = (p.mcp.clone(), p.kokpit.clone());
@@ -747,6 +774,9 @@ async fn sistem_ekle(p: State<'_, Paths>, bilgi: sistem::NewSystem) -> Result<si
         // Sistem eklendi; kurallar yazılamadıysa bu, eklemeyi geri almaz ama söylenir.
         if let Err(e) = kural::sync(&mcp, &kokpit, &a.id) {
             a.notlar.push(format!("Kurallar yazılamadı: {e}"));
+        }
+        if a.yeni {
+            a.notlar.extend(uzantilari_esitle(&mcp, &kokpit));
         }
         Ok(a)
     }).await
@@ -1077,6 +1107,11 @@ fn main() {
                 let _ = apply_theme(&w, &tema);
             }
             build_tray(app.handle(), &app.state::<Paths>().kokpit)?;
+            // Son açılıştan sonra kurulan plugin ve skill'ler de kapatılır; Claude'a sorulduğu için arkada.
+            let (mcp, kokpit) = { let p = app.state::<Paths>(); (p.mcp.clone(), p.kokpit.clone()) };
+            if !mcp.as_os_str().is_empty() {
+                std::thread::spawn(move || uzantilari_esitle(&mcp, &kokpit));
+            }
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1165,6 +1200,8 @@ fn main() {
             tepsi_kaydet,
             uzantilar,
             uzanti_kaydet,
+            uzantilari_kapat,
+            uzanti_varsayilan_kaydet,
             yedekler,
             yedek_fark,
             yedek_geri_yukle,

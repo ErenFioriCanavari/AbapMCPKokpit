@@ -39,6 +39,8 @@ pub struct Row {
     pub saat_ms: i64,
     pub istek: u32,
     pub token: u64,
+    /// `token` içinde önbellekten yeniden okunan kısım: her yanıtta bütün sohbet yeniden sayıldığı için toplamı şişirir.
+    pub onbellek: u64,
     /// Limite etkisi yaklaşık: token türleri fiyat oranlarıyla çarpılır (önbellek ucuz, çıktı pahalı).
     pub agirlik: f64,
 }
@@ -53,6 +55,7 @@ pub struct Session {
     pub son: i64,
     pub istek: u32,
     pub token: u64,
+    pub onbellek: u64,
     pub agirlik: f64,
     /// Müşterinin klasöründe başladı mı? Claude bir sohbeti yalnızca başladığı klasörde sürdürür.
     pub devam: bool,
@@ -106,6 +109,7 @@ struct Entry {
     model: String,
     ms: i64,
     token: u64,
+    onbellek: u64,
     agirlik: f64,
 }
 
@@ -216,12 +220,13 @@ fn sessions(entries: &[Entry]) -> Vec<Session> {
     let mut map: HashMap<&str, (Session, HashMap<&str, f64>)> = HashMap::new();
     for e in entries.iter().filter(|e| !e.oturum.is_empty()) {
         let (s, models) = map.entry(&e.oturum).or_insert_with(|| (Session {
-            id: e.oturum.clone(), yer: e.yer.clone(), model: String::new(), bas: e.ms, son: e.ms, istek: 0, token: 0, agirlik: 0.0, devam: false,
+            id: e.oturum.clone(), yer: e.yer.clone(), model: String::new(), bas: e.ms, son: e.ms, istek: 0, token: 0, onbellek: 0, agirlik: 0.0, devam: false,
         }, HashMap::new()));
         s.bas = s.bas.min(e.ms);
         s.son = s.son.max(e.ms);
         s.istek += 1;
         s.token += e.token;
+        s.onbellek += e.onbellek;
         s.agirlik += e.agirlik;
         *models.entry(&e.model).or_default() += e.agirlik;
     }
@@ -315,9 +320,10 @@ fn group<'a>(entries: impl Iterator<Item = &'a Entry>) -> Vec<Row> {
     let mut map: HashMap<(String, String, i64), Row> = HashMap::new();
     for e in entries {
         let hour = e.ms.div_euclid(HOUR_MS) * HOUR_MS;
-        let r = map.entry((e.yer.clone(), e.model.clone(), hour)).or_insert(Row { yer: e.yer.clone(), model: e.model.clone(), saat_ms: hour, istek: 0, token: 0, agirlik: 0.0 });
+        let r = map.entry((e.yer.clone(), e.model.clone(), hour)).or_insert(Row { yer: e.yer.clone(), model: e.model.clone(), saat_ms: hour, istek: 0, token: 0, onbellek: 0, agirlik: 0.0 });
         r.istek += 1;
         r.token += e.token;
+        r.onbellek += e.onbellek;
         r.agirlik += e.agirlik;
     }
     let mut rows: Vec<Row> = map.into_values().collect();
@@ -423,7 +429,7 @@ fn claude(roots: &[PathBuf], names: &Names, dir: &Path, config: &Path) -> Tool {
             let (unit, cached) = price(model, inp + read + write);
             let agirlik = unit * (inp as f64 + 5.0 * out as f64 + cached * read as f64 + 2.0 * hour_write as f64 + 1.25 * (write - hour_write) as f64);
             let oturum = v["sessionId"].as_str().unwrap_or("").to_string();
-            seen.insert(id.to_string(), Entry { oturum, yer, model: model.into(), ms, token, agirlik });
+            seen.insert(id.to_string(), Entry { oturum, yer, model: model.into(), ms, token, onbellek: read, agirlik });
         });
     }
     let entries: Vec<Entry> = seen.into_values().collect();
@@ -473,7 +479,7 @@ fn codex(roots: &[PathBuf], names: &Names, dir: &Path) -> Tool {
             total = sum;
             let (inp, cached, out) = (num(&u["input_tokens"]), num(&u["cached_input_tokens"]), num(&u["output_tokens"]));
             let agirlik = inp.saturating_sub(cached) as f64 + 0.1 * cached as f64 + 8.0 * out as f64;
-            entries.push(Entry { oturum: oturum.clone(), yer: yer.clone(), model: model.clone(), ms, token: inp + out, agirlik });
+            entries.push(Entry { oturum: oturum.clone(), yer: yer.clone(), model: model.clone(), ms, token: inp + out, onbellek: cached.min(inp), agirlik });
         });
     }
     if let Some((ms, r)) = last {
@@ -610,6 +616,7 @@ mod tests {
         let t = claude(std::slice::from_ref(&mcp), &yok, &d.0.join("c"), &d.0.join(".claude.json"));
         let yerler: Vec<_> = t.satirlar.iter().map(|r| (r.yer.as_str(), r.istek, r.token)).collect();
         assert_eq!(yerler, [("Diğer klasörler", 1, 134), ("MCP klasörü", 1, 134), ("Ornek", 1, 134), ("SAP Kokpit", 1, 134)]);
+        assert!(t.satirlar.iter().all(|r| r.onbellek == 100));
         assert_eq!(t.satirlar[0].agirlik, 4.0 * (10.0 + 20.0 + 5.0 + 40.0)); // tanınmayan model: Opus oranı
         assert_eq!(t.satirlar[0].saat_ms, 1_798_182_000_000);
         // Arayüz bu adla okur.
@@ -652,6 +659,7 @@ mod tests {
         let t = codex(std::slice::from_ref(&d.0), &Names::new(), &d.0.join("x"));
         assert_eq!((t.oturumlar.len(), t.oturumlar[0].id.as_str(), t.oturumlar[0].istek), (1, "rollout-1", 2));
         assert_eq!((t.satirlar.len(), t.satirlar[0].istek, t.satirlar[0].token), (1, 2, 220));
+        assert_eq!((t.satirlar[0].onbellek, t.oturumlar[0].onbellek), (120, 120));
         assert_eq!((t.satirlar[0].yer.as_str(), t.satirlar[0].model.as_str(), t.satirlar[0].agirlik), ("Ornek", "g1", 2.0 * 126.0));
         assert_eq!(t.limitler, [
             Limit { ad: "Oturum (5 saat)".into(), yuzde: 7.5, sifirlanma_ms: Some(1_000_000), sure_ms: Some(5 * HOUR_MS) },

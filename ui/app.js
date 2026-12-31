@@ -760,6 +760,13 @@ function short(n) {
   return n >= 1e9 ? f(n / 1e9, T('Mr')) : n >= 1e6 ? f(n / 1e6, T('Mn')) : n >= 1e3 ? f(n / 1e3, T('B')) : String(n);
 }
 
+// Her yanıtta sohbetin tamamı önbellekten yeniden okunur; toplama katılırsa tek sohbet milyonlarca token görünür.
+const freshTokens = (x) => x.token - x.onbellek;
+const NEW_TOKENS = T('Yeni işlenen token: yazdıklarınız, okunan dosyalar ve Claude\'un yanıtları.');
+const CACHED_TOKENS = T('Önbellekten yeniden okunan token: her yanıtta sohbetin o ana kadarki tamamı yeniden sayılır. Token başına haktan, yeni token\'ın en çok onda biri kadar harcar.');
+const tokenHeads = () => T`<th class="n" title="${NEW_TOKENS}">Yeni token</th><th class="n" title="${CACHED_TOKENS}">Önbellekten</th>`;
+const tokenCells = (x) => `<td class="n" title="${freshTokens(x).toLocaleString(LOC)}">${short(freshTokens(x))}</td><td class="n" title="${x.onbellek.toLocaleString(LOC)}">${short(x.onbellek)}</td>`;
+
 function limitCard(t, l) {
   const key = usageKey(t, l);
   const pin = T`<label class="pin"><input type="checkbox" data-usage-home="${esc(key)}" ${onHome(key) ? 'checked' : ''} ${!state.settings || state.settings.hata ? 'disabled' : ''}>Ana sayfaya ekle</label>`;
@@ -782,8 +789,8 @@ function limitCard(t, l) {
 function sumBy(rows, key) {
   const m = new Map();
   for (const r of rows) {
-    const x = m.get(r[key]) ?? { ad: r[key], istek: 0, token: 0, agirlik: 0 };
-    x.istek += r.istek; x.token += r.token; x.agirlik += r.agirlik;
+    const x = m.get(r[key]) ?? { ad: r[key], istek: 0, token: 0, onbellek: 0, agirlik: 0 };
+    x.istek += r.istek; x.token += r.token; x.onbellek += r.onbellek; x.agirlik += r.agirlik;
     m.set(r[key], x);
   }
   return [...m.values()].sort((a, b) => b.agirlik - a.agirlik);
@@ -793,11 +800,11 @@ function usageTable(title, rows, week = null) {
   const total = rows.reduce((n, r) => n + r.agirlik, 0) || 1;
   const pct = (r) => { const p = (r.agirlik / total) * 100; return p > 0 && p < 1 ? '<1' : Math.round(p); };
   return T`
-    <table class="usage">
-      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th>${week ? T('<th class="n" title="Haftalık hakkın bu müşteriye giden kısmı (yaklaşık)">Haftalık hak</th>') : ''}<th class="n">Yanıt</th><th class="n">Token</th></tr></thead>
-      <tbody>${rows.map((r) => T`<tr title="${esc(TR(r.ad))}: ${r.token.toLocaleString(LOC)} token"><td>${esc(TR(r.ad))}</td>
+    <table class="usage tight">
+      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th>${week ? T('<th class="n" title="Haftalık hakkın bu müşteriye giden kısmı (yaklaşık)">Haftalık hak</th>') : ''}<th class="n">Yanıt</th>${tokenHeads()}</tr></thead>
+      <tbody>${rows.map((r) => T`<tr><td title="${esc(TR(r.ad))}">${esc(TR(r.ad))}</td>
         <td><div class="share"><div class="bar"><i style="width:${(r.agirlik / total) * 100}%"></i></div><span>${pcts(pct(r))}</span></div></td>
-        ${week ? `<td class="n">${week[r.ad] ? pcts(pctText(week[r.ad].hafta)) : '—'}</td>` : ''}<td class="n">${r.istek.toLocaleString(LOC)}</td><td class="n">${short(r.token)}</td></tr>`).join('')}</tbody>
+        ${week ? `<td class="n">${week[r.ad] ? pcts(pctText(week[r.ad].hafta)) : '—'}</td>` : ''}<td class="n">${r.istek.toLocaleString(LOC)}</td>${tokenCells(r)}</tr>`).join('')}</tbody>
     </table>`;
 }
 
@@ -859,11 +866,11 @@ function customerUsage(c) {
       <div class="row"><div class="row-main"><div class="row-label">SAP çağrıları (son 7 gün)</div><div class="row-desc">${[...calls].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${esc(s)}: ${n.toLocaleString(LOC)}`).join(' · ') || T('Çağrı yok.')}</div></div></div>
     </div></div>
     ${sessions.length ? T`<div class="section-title">En çok hak harcayan sohbetler</div>
-      <table class="usage"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th><th class="n">Token</th><th style="width:150px"></th></tr></thead>
+      <table class="usage tight"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th>${tokenHeads()}<th style="width:92px"></th></tr></thead>
       <tbody>${sessions.slice(0, 10).map((o) => `<tr><td title="${esc(dateTime(o.bas))} – ${esc(dateTime(o.son))}">${esc(dateTime(o.bas))}</td><td title="${esc(o.model)}">${esc(o.model)}</td>
-        <td class="n">${pcts(pctText((o.agirlik / total) * 100))}</td><td class="n">${o.istek.toLocaleString(LOC)}</td><td class="n">${short(o.token)}</td>
+        <td class="n">${pcts(pctText((o.agirlik / total) * 100))}</td><td class="n">${o.istek.toLocaleString(LOC)}</td>${tokenCells(o)}
         <td class="n">${o.devam ? T`<button class="link" data-resume="${esc(o.id)}" title="Bu sohbeti Claude terminalinde açar">Devam et</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
-    <p class="usage-note">Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
+    <p class="usage-note">Her yanıtta sohbetin tamamı önbellekten yeniden okunur; bu yüzden önbellek sayısı hızla büyür. Bu token'lar haktan, yeni token'ın en çok onda biri kadar harcar. Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
 }
 
 const periodBtns = () => [[1, T('Bugün')], [7, T('Son 7 gün')], [30, T('Son 30 gün')]]
@@ -876,7 +883,7 @@ function renderUsage() {
       ${state.usage ? state.usage.map(usageTool).join('') : T('<div class="empty">Kullanım kayıtları okunuyor…</div>')}
       ${monthsView()}
       <div class="usage-head"><h2>GitHub Copilot</h2><span class="grow">Kullanım bilgisini bilgisayara kaydetmez; GitHub hesabınızdan görülür.</span><button class="btn" data-usage-page="Copilot">Hesap sayfasını aç</button></div>
-      <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
+      <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Her yanıtta sohbetin tamamı önbellekten yeniden okunur; bu yüzden önbellek sayısı hızla büyür. Bu token'lar haktan, yeni token'ın en çok onda biri kadar harcar.</p>`);
 }
 
 // ---------- Değişiklikler ----------
@@ -1291,7 +1298,7 @@ function homeAi() {
     ${activityCalendar()}
     <div class="usage-bar" style="margin-top:28px">${periodBtns()}<span class="grow"></span><button class="link" data-view="${USAGE}">Ayrıntılı kullanım</button></div>
     <div class="stats" style="margin-top:12px">
-      ${tile(T('Yanıt'), num(answers), before ? (delta ? T`Önceki 7 güne göre ${delta > 0 ? '+' : '−\u2060'}${pcts(Math.abs(delta))}` : T('Önceki 7 günle aynı')) : T`${short(sum(rows, 'token'))} token`)}
+      ${tile(T('Yanıt'), num(answers), before ? (delta ? T`Önceki 7 güne göre ${delta > 0 ? '+' : '−\u2060'}${pcts(Math.abs(delta))}` : T('Önceki 7 günle aynı')) : T`${short(sum(rows, 'token') - sum(rows, 'onbellek'))} yeni token`)}
       ${tile(T('Sohbet'), num(talkList.length), talkList.length ? T`${new Set(talkList.map((o) => o.yer)).size} klasörde` : '')}
       ${tile(T('SAP çağrısı'), num(sum(calls, 'adet')), T`${new Set(calls.map((x) => `${x.yer}|${x.sunucu}`)).size} bağlantıda`)}
       ${tile(T('SAP değişikliği'), num(chg.length), chg.length ? T`${pcts(pctText((bad / chg.length) * 100))} hatalı` : T('Değişiklik yok'))}
@@ -1733,6 +1740,8 @@ function renderSettings() {
         <label class="switch"><input type="checkbox" data-cust-theme aria-label="Ekran rengi müşteriye göre değişsin" ${s.musteriTema ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div>
         <div class="row"><div class="row-main"><div class="row-label">VS Code pencerelerini müşteri rengine boya</div><div class="row-desc">Kapalıyken başlık ve durum çubuğu boyanmaz; Kokpit'teki müşteri renkleri kalır.</div></div>
         <label class="switch"><input type="checkbox" data-vsc-color aria-label="VS Code pencerelerini müşteri rengine boya" ${s.vscRenk ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Plugin ve skill'ler varsayılan olarak kapalı</div><div class="row-desc">Bütün müşterilerde geçerlidir; sonradan eklenen müşteri, plugin ve skill'ler de kapalı gelir. Kokpit'in kendi skill'leri açık kalır. Müşterinin Plugin ve skiller sekmesinden tek tek açabilirsiniz.</div></div>
+        <label class="switch"><input type="checkbox" data-ext-default aria-label="Plugin ve skill'ler varsayılan olarak kapalı" ${s.uzantiKapali ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
         <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
         <button type="submit" class="btn accent">Kaydet</button>
@@ -2504,14 +2513,17 @@ function extensionList(c) {
     <label class="switch"><input type="checkbox" data-ext="${kind}" data-name="${esc(name)}" aria-label="${esc(title)}" ${on ? 'checked' : ''}></label></div>`;
   const parts = (p) => [p.skill && T`${p.skill} skill`, p.ajan && T`${p.ajan} ajan`, p.hook && T('hook (oturum başında çalışabilir)')].filter(Boolean).join(' · ');
   const plugins = x.plugins.map((p) => row('plugin', p.id, p.acik, p.ad, [esc(p.id), parts(p)].filter(Boolean).join(' · '))).join('');
-  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [s.klasorde ? T('Müşteri klasöründe') : T('Kişisel'), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
+  const from = (s) => (s.sistem && s.klasorde ? T('Kokpit\'in skill\'i') : s.klasorde ? T('Müşteri klasöründe') : s.eslenen ? T('claude.ai hesabından') : T('Kişisel'));
+  const open = x.plugins.filter((p) => p.acik).length + x.skills.filter((s) => s.acik && !s.sistem).length;
+  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [from(s), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
   return T`
+    <div class="tab-bar"><span>${open ? T`${open} plugin ve skill açık` : T('Kokpit\'e ait olmayanların hepsi kapalı')}</span><button class="btn" data-ext-close ${open && !state.extBusy ? '' : 'disabled'} title="Bütün plugin'leri, kişisel skill'leri ve klasördeki skill'leri bu müşteride kapatır. Kokpit'in kendi skill'leri açık kalır.">${state.extBusy ? T('Kapatılıyor…') : T('Tümünü kapat')}</button></div>
     <div class="section-title">Plugin'ler</div>
     ${x.hata ? `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(x.hata))}</div></div>` : ''}
     <div class="card"><div class="rows">${plugins || T('<div class="empty">Kurulu plugin yok.</div>')}</div></div>
     <div class="section-title">Skill'ler</div>
     <div class="card"><div class="rows">${skills || T('<div class="empty">Skill yok.</div>')}</div></div>
-    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. claude.ai'den eşitlenen tekil skill'ler burada listelenmez.</div></div>`;
+    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. Bütün müşterilerde kapatmak için Ayarlar > Genel'e bakın.</div></div>`;
 }
 
 async function loadExtensions(id) {
@@ -2537,6 +2549,32 @@ async function toggleExtension(c, box) {
     toast(T`${c.id} · ${ad}: ${acik ? T('açıldı') : T('kapatıldı')}. Açık Claude oturumlarını yeniden başlatın.`);
   } catch {}
   render();
+}
+
+async function closeExtensions(c) {
+  state.extBusy = true;
+  render();
+  try {
+    const r = await call('uzantilari_kapat', { id: c.id });
+    delete state.backups[c.id];
+    if (r.hata) toast(T`${r.adet} skill kapatıldı, plugin'ler kapatılamadı. ${TR(r.hata)}`, 'err');
+    else toast(T`${c.id}: ${r.adet} plugin ve skill kapatıldı. Açık Claude oturumlarını yeniden başlatın.`);
+  } catch {}
+  state.extBusy = false;
+  await loadExtensions(c.id);
+}
+
+async function toggleExtensionDefault(box) {
+  const kapali = box.checked;
+  box.disabled = true; // Claude Code'a sorulur, birkaç saniye sürebilir
+  try {
+    const warn = await call('uzanti_varsayilan_kaydet', { kapali });
+    state.ext = {};
+    state.backups = {};
+    if (warn.length) toast(T`Bazıları uygulanamadı: ${warn.map(TR).join(' ')}`, 'err');
+    else toast(kapali ? T('Plugin ve skill\'ler bütün müşterilerde kapatıldı. Açık Claude oturumlarını yeniden başlatın.') : T('Kokpit\'in kapattığı plugin ve skill\'ler geri açıldı. Açık Claude oturumlarını yeniden başlatın.'));
+  } catch {}
+  await loadSettings();
 }
 
 // ---------- Basit Markdown (CLAUDE.md görüntüleme) ----------
@@ -3885,6 +3923,7 @@ $('#main').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(t.closest('.code').querySelector('pre').textContent); toast(T('Kod kopyalandı.')); } catch { toast(T('Kopyalanamadı.'), 'err'); }
     return;
   }
+  if (t.dataset.extClose !== undefined && c) return closeExtensions(c);
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.ext[c.id]; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
 
   if (t.dataset.act && c) {
@@ -4088,6 +4127,7 @@ $('#main').addEventListener('change', async (e) => {
   const c = state.customers.find((x) => x.id === state.view);
   if (e.target.dataset.ext && c) return toggleExtension(c, e.target);
   if (e.target.dataset.pkgAll !== undefined && state.editing) { state.editing.all = e.target.checked; return render(); }
+  if (e.target.dataset.extDefault !== undefined) return toggleExtensionDefault(e.target);
   if (e.target.dataset.vscColor !== undefined) return togglePainting(e.target.checked);
   if (e.target.dataset.custTheme !== undefined) return call('musteri_tema_kaydet', { acik: e.target.checked }).catch(() => {}).then(loadSettings);
   if (e.target.dataset.tray !== undefined) return call('tepsi_kaydet', { acik: e.target.checked }).catch(() => {}).then(loadSettings);

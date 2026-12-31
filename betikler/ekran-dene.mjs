@@ -145,6 +145,11 @@ async function run(name, { dil, dark, width }) {
     for (const t of await ev("[...document.querySelectorAll('#main [data-tab]')].map((x) => x.dataset.tab)")) await step(`${id}-${t}`, click(`#main [data-tab="${t}"]`));
   }
 
+  // Toplu kapatma: Kokpit'in kendi skill'i açık kalır
+  await step('uzanti-kapat', `go('Alfa'); ${click('#main [data-tab=uzantilar]')} await new Promise((r) => setTimeout(r, 200)); ${click('[data-ext-close]')}`,
+    "document.querySelector('[data-ext-close]:disabled') && !state.extBusy && [...document.querySelectorAll('[data-ext]:checked')].map((x) => x.dataset.name).join() === 'deploy'");
+  await step('uzanti-varsayilan', `go('#ayarlar'); ${click('[data-ext-default]')}`, `${called('uzanti_varsayilan_kaydet')} && state.settings.uzantiKapali && document.querySelector('[data-ext-default]').checked`);
+
   // Zaman çizgisi ve raporlar
   await step('onceki-gun', `go('home'); ${click('[data-day="1"]')}`, 'state.dayBack === 1');
   await step('gun-raporu', click('[data-day-report]'), dialog('.report table'));
@@ -201,7 +206,7 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const start = Date.now();
 const LIMIT = 90000;
 try {
-  const all = [['tr-acik', { dil: 'tr', dark: false, width: 1320 }], ['en-koyu', { dil: 'en', dark: true, width: 980 }]];
+  const all = [['tr-acik', { dil: 'tr', dark: false, width: 1320 }], ['en-koyu', { dil: 'en', dark: true, width: 980 }], ['tr-genis', { dil: 'tr', dark: false, width: 2300 }]];
   const late = wait(LIMIT).then(() => bad.push(`deneme ${LIMIT / 1000} saniyede bitmedi`));
   const one = ([name, o]) => run(name, o).catch((e) => bad.push(`${name}: ${e.message}`));
   // Görüntü alınırken sırayla: bilgisayar yavaşsa iki pencere birbirini bekletmesin.

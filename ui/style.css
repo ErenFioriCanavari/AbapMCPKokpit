@@ -188,7 +188,7 @@ svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-li
   border-radius: 32px;
   margin: 4px 12px 12px 0;
 }
-.page { max-width: 1140px; margin: 0 auto; padding: 24px 16px 40px 28px; animation: enter .22s ease-out; }
+.page { max-width: 1920px; margin: 0 auto; padding: 24px 16px 40px 28px; animation: enter .22s ease-out; }
 @keyframes enter { from { opacity: 0; transform: translateY(6px); } }
 .page-title { font: 700 28px/36px var(--font); margin: 0 0 4px; }
 .page-sub { color: var(--text-2); margin: 0 0 24px; }
@@ -610,7 +610,7 @@ table.usage {
 .usage th { font-weight: 600; font-size: 13px; color: var(--text-2); background: var(--layer); text-align: left; }
 .usage th, .usage td { padding: 8px 16px; }
 .usage td { border-top: 1px solid var(--stroke); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.usage .wide { width: 42%; }
+.usage .wide { width: 32%; }
 .usage.tight th, .usage.tight td { padding-inline: 12px; }
 .usage.tight .n { width: 90px; }
 .usage .n { text-align: right; width: 110px; font-variant-numeric: tabular-nums; }
@@ -746,6 +746,9 @@ div.type .doc-item.part { padding-left: 58px; }
 /* Dar pencere (en az 980 px): sekmeler tek satırda, kart düğmeleri bir arada kalır */
 @media (max-width: 1120px) {
   .tab { padding-inline: 11px; }
+  .usage.tight th, .usage.tight td { padding-inline: 8px; }
+  .usage.tight .n { width: 80px; }
+  .usage .wide { width: 24%; }
   .card-head { gap: 8px 6px; padding-inline: 16px; }
   .card-head .pill .ms { display: none; }
   .facts { grid-template-columns: 1fr 1fr; padding-inline: 16px; }
