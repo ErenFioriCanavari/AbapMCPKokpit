@@ -304,7 +304,7 @@ fn csv(s: &Store, month: &str) -> String {
         *total.entry(&d.arac).or_default() += d.agirlik;
     }
     let cell = |t: &str| format!("\"{}\"", t.replace('"', "\"\""));
-    let mut out = format!("\u{feff}{}\r\n", crate::dil::tr("Ay;Araç;Müşteri / klasör;Model;Kullanılan gün;Yanıt;Token;Aracın aylık kullanımındaki payı (%)"));
+    let mut out = format!("\u{feff}{}\r\n", crate::dil::tr("Ay;Araç;Müşteri / klasör;Model;Kullanılan gün;Yanıt;Token (önbellek dahil);Aracın aylık kullanımındaki payı (%)"));
     for ((arac, yer, model), (istek, token, w, days)) in map {
         let share = format!("{:.1}", w / total[arac].max(f64::MIN_POSITIVE) * 100.0).replace('.', ",");
         out += &format!("{month};{};{};{};{};{istek};{token};{share}\r\n", cell(arac), cell(yer), cell(model), days.len());
@@ -329,7 +329,7 @@ mod tests {
     use crate::dosya::tests::Gecici;
 
     fn tool(yer: &str, ms: i64, token: u64) -> Tool {
-        let r = Row { yer: yer.into(), model: "m".into(), saat_ms: ms, istek: 1, token, agirlik: token as f64 };
+        let r = Row { yer: yer.into(), model: "m".into(), saat_ms: ms, istek: 1, token, onbellek: 0, agirlik: token as f64 };
         Tool { ad: "Claude", satirlar: vec![r], ..Default::default() }
     }
     fn change(id: &str, yer: &str, hata: bool) -> Change {

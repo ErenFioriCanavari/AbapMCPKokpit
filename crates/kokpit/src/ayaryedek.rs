@@ -245,7 +245,12 @@ pub fn restore(mcp: &Path, kokpit: &Path, text: &str, with_settings: bool) -> Re
 
     let existing = tasi::customers(mcp);
     if with_settings {
+        // Burada zaten olan müşterilerde neyin kapatıldığını yedek değil, bu bilgisayardaki kayıt bilir.
+        let here = ayar::extensions(kokpit).unwrap_or_default().1;
         ayar::restore(kokpit, &b.ayarlar)?;
+        for id in &existing {
+            ayar::set_closed(kokpit, id, here.get(id).cloned())?;
+        }
     }
     if let Err(e) = gecmis::import(&gecmis::data_dir(kokpit), b.gecmis, &b.kok) {
         warn.push(e);

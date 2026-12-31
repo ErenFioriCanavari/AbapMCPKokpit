@@ -234,6 +234,11 @@ pub fn shared_text(rel: &str) -> Option<String> {
     shared(&PLACES).chain(shared(&VSP_PLACES)).find(|f| f.0 == rel).map(|f| f.1)
 }
 
+/// Kokpit'in kendi skill'leri; toplu kapatmada açık kalırlar.
+pub fn skill_names() -> impl Iterator<Item = &'static str> {
+    FILES.iter().filter_map(|f| f.0.strip_prefix("skills/")?.split('/').next())
+}
+
 /// Ortak kural klasörlerinden birinin içindeki metin dosyası mı?
 pub fn is_shared(rel: &str) -> bool {
     let inside = PLACES.iter().chain(&VSP_PLACES).any(|(_, to)| rel.strip_prefix(to).is_some_and(|r| r.starts_with('\\')));

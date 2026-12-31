@@ -18,6 +18,9 @@ applies_to: [ecc, s4, cloud]
 - `archive_objects` aracı varsa nesnenin kodu onunla arşivlenir, dosya elle yazılmaz. Yoksa aşağıdaki biçimle yazılır.
 - `<tür>` şunlardan biridir: `program`, `include`, `sinif`, `interface`, `fonksiyon`, `fonksiyon-grubu`, `tablo`, `yapi`, `veri-ogesi`, `domain`, `cds`, `cds-erisim`, `cds-metadata`, `behavior`, `service`, `mesaj`.
 - Sayfa varsa ve kod değiştiyse önce eski dosya `gecmis` altına kopyalanır; adındaki zaman eski sayfanın **Kayıt** satırından alınır.
+- Başlıktaki tür nesnenin SAP'deki türüdür. Include her zaman `## <NESNE> (Include)` yazılır; içinde yerel sınıf olsa da "Sınıf" veya "CLASS DEFINITION" denmez. `Sınıf` yalnızca global sınıftır.
+- Include tek başına arşivlenmez: ana programı ve programın diğer include'ları da arşivlenir. Include birden çok programda kullanılıyorsa hangilerinin alınacağı kullanıcıya sorulur. Standart SAP programı arşivlenmez.
+- Fonksiyon modülünün başlığı grubunu da taşır: `## <MODÜL> (Fonksiyon modülü, grup <GRUP>)`.
 - Kod SAP'deki aktif sürümden birebir kopyalanır; kısaltılmaz, özetlenmez.
 
 ## Nesne sayfası

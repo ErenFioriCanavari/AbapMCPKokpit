@@ -145,6 +145,24 @@ async function run(name, { dil, dark, width }) {
     for (const t of await ev("[...document.querySelectorAll('#main [data-tab]')].map((x) => x.dataset.tab)")) await step(`${id}-${t}`, click(`#main [data-tab="${t}"]`));
   }
 
+  // Toplu kapatma: Kokpit'in kendi skill'i açık kalır
+  await step('uzanti-kapat', `go('Alfa'); ${click('#main [data-tab=uzantilar]')} await new Promise((r) => setTimeout(r, 200)); ${click('[data-ext-close]')}`,
+    "document.querySelector('[data-ext-close]:disabled') && !state.extBusy && [...document.querySelectorAll('[data-ext]:checked')].map((x) => x.dataset.name).join() === 'deploy'");
+  await step('uzanti-varsayilan', `go('#ayarlar'); ${click('[data-ext-default]')}`, `${called('uzanti_varsayilan_kaydet')} && state.settings.uzantiKapali && document.querySelector('[data-ext-default]').checked`);
+
+  // Belgeler ağacı SE80 düzeninde: her satır girintisiyle
+  const tree = "[...document.querySelectorAll('.docs-tree > *')].map((x) => { const b = x.querySelector('.doc-item') ?? x; return b.style.getPropertyValue('--d') + ' ' + b.querySelector('span:not(.chev)').textContent; })";
+  const w = dil === 'en' ? ['Dictionary objects', 'Tables', 'Class library', 'Classes', 'Programs', 'Includes', 'Function groups', 'Function modules'] : ['Sözlük nesneleri', 'Tablolar', 'Sınıf kütüphanesi', 'Sınıflar', 'Programlar', "Include'lar", 'Fonksiyon grupları', 'Fonksiyon modülleri'];
+  const want = ['0 ZSD', `1 ${w[0]}`, `2 ${w[1]}`, '3 ZSD_T_LOG', `1 ${w[2]}`, `2 ${w[3]}`, '3 ZCL_SD_ORDER', `1 ${w[4]}`, '2 ZSD_P_ORDER', `3 ${w[5]}`, '4 ZSD_I_ORDER_TOP', '4 ZSD_I_ORDER_CLS',
+    `1 ${w[6]}`, '2 ZFG', `3 ${w[7]}`, '4 ZF_SD_X', `3 ${w[5]}`, '4 LZFGTOP', `1 ${w[5]}`, '2 ZSD_I_LONELY_CLS'];
+  await step('belge-agaci', `go('Alfa'); ${click('#main [data-tab=belgeler]')}`, `${tree}.join('|').startsWith(${JSON.stringify(want.join('|'))})`);
+  await step('belge-include', `${click('.docs-tree [data-obj=ZSD_I_ORDER_CLS]')} await new Promise((r) => setTimeout(r, 100));`, "document.querySelector('.doc-item.obj.active')?.dataset.obj === 'ZSD_I_ORDER_CLS' && document.querySelectorAll('.doc-item.part').length === 2");
+  await step('belge-kapat-ac', `${click('.docs-tree .doc-group.pkg')} revealObj(state.customers.find((x) => x.id === 'Alfa'), 'LZFGTOP'); render();`, "document.querySelector('.docs-tree [data-obj=LZFGTOP]')");
+  // Paketten alma: kod seçili gelir, tablo gelmez; birkaç programdaki include sorulur
+  await step('arsiv-paket', `${click('[data-archive]')} for (let i = 0; i < 40 && !document.querySelector('#ar-q'); i++) { document.querySelector('#modal-root [data-from="SAP-Dev"]')?.click(); await new Promise((r) => setTimeout(r, 50)); } document.querySelector('#ar-q').value = 'ZSD'; document.querySelector('#ar-find').click();`, "document.querySelectorAll('[data-pick]:checked').length === 3 && document.querySelectorAll('[data-pick]').length === 4");
+  await step('arsiv-sor', click('#ar-save'), "document.querySelectorAll('[data-main]').length === 2 && !document.querySelector('#ar-save').disabled");
+  await step('arsiv-kaydet', `document.querySelectorAll('[data-main]')[1].click(); ${click('#ar-save')}`, `${closed} && CALLS.some((x) => x[0] === 'arsiv_kaydet' && x[1].nesneler.length === 3 && x[1].ana.map((o) => o.name).join() === 'ZSD_P_ORDER,ZSD_P_B')`);
+
   // Zaman çizgisi ve raporlar
   await step('onceki-gun', `go('home'); ${click('[data-day="1"]')}`, 'state.dayBack === 1');
   await step('gun-raporu', click('[data-day-report]'), dialog('.report table'));
@@ -201,7 +219,7 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const start = Date.now();
 const LIMIT = 90000;
 try {
-  const all = [['tr-acik', { dil: 'tr', dark: false, width: 1320 }], ['en-koyu', { dil: 'en', dark: true, width: 980 }]];
+  const all = [['tr-acik', { dil: 'tr', dark: false, width: 1320 }], ['en-koyu', { dil: 'en', dark: true, width: 980 }], ['tr-genis', { dil: 'tr', dark: false, width: 2300 }]];
   const late = wait(LIMIT).then(() => bad.push(`deneme ${LIMIT / 1000} saniyede bitmedi`));
   const one = ([name, o]) => run(name, o).catch((e) => bad.push(`${name}: ${e.message}`));
   // Görüntü alınırken sırayla: bilgisayar yavaşsa iki pencere birbirini bekletmesin.

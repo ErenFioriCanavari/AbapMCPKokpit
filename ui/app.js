@@ -760,6 +760,13 @@ function short(n) {
   return n >= 1e9 ? f(n / 1e9, T('Mr')) : n >= 1e6 ? f(n / 1e6, T('Mn')) : n >= 1e3 ? f(n / 1e3, T('B')) : String(n);
 }
 
+// Her yanıtta sohbetin tamamı önbellekten yeniden okunur; toplama katılırsa tek sohbet milyonlarca token görünür.
+const freshTokens = (x) => x.token - x.onbellek;
+const NEW_TOKENS = T('Yeni işlenen token: yazdıklarınız, okunan dosyalar ve Claude\'un yanıtları.');
+const CACHED_TOKENS = T('Önbellekten yeniden okunan token: her yanıtta sohbetin o ana kadarki tamamı yeniden sayılır. Token başına haktan, yeni token\'ın en çok onda biri kadar harcar.');
+const tokenHeads = () => T`<th class="n" title="${NEW_TOKENS}">Yeni token</th><th class="n" title="${CACHED_TOKENS}">Önbellekten</th>`;
+const tokenCells = (x) => `<td class="n" title="${freshTokens(x).toLocaleString(LOC)}">${short(freshTokens(x))}</td><td class="n" title="${x.onbellek.toLocaleString(LOC)}">${short(x.onbellek)}</td>`;
+
 function limitCard(t, l) {
   const key = usageKey(t, l);
   const pin = T`<label class="pin"><input type="checkbox" data-usage-home="${esc(key)}" ${onHome(key) ? 'checked' : ''} ${!state.settings || state.settings.hata ? 'disabled' : ''}>Ana sayfaya ekle</label>`;
@@ -782,8 +789,8 @@ function limitCard(t, l) {
 function sumBy(rows, key) {
   const m = new Map();
   for (const r of rows) {
-    const x = m.get(r[key]) ?? { ad: r[key], istek: 0, token: 0, agirlik: 0 };
-    x.istek += r.istek; x.token += r.token; x.agirlik += r.agirlik;
+    const x = m.get(r[key]) ?? { ad: r[key], istek: 0, token: 0, onbellek: 0, agirlik: 0 };
+    x.istek += r.istek; x.token += r.token; x.onbellek += r.onbellek; x.agirlik += r.agirlik;
     m.set(r[key], x);
   }
   return [...m.values()].sort((a, b) => b.agirlik - a.agirlik);
@@ -793,11 +800,11 @@ function usageTable(title, rows, week = null) {
   const total = rows.reduce((n, r) => n + r.agirlik, 0) || 1;
   const pct = (r) => { const p = (r.agirlik / total) * 100; return p > 0 && p < 1 ? '<1' : Math.round(p); };
   return T`
-    <table class="usage">
-      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th>${week ? T('<th class="n" title="Haftalık hakkın bu müşteriye giden kısmı (yaklaşık)">Haftalık hak</th>') : ''}<th class="n">Yanıt</th><th class="n">Token</th></tr></thead>
-      <tbody>${rows.map((r) => T`<tr title="${esc(TR(r.ad))}: ${r.token.toLocaleString(LOC)} token"><td>${esc(TR(r.ad))}</td>
+    <table class="usage tight">
+      <thead><tr><th>${title}</th><th class="wide">Pay (yaklaşık)</th>${week ? T('<th class="n" title="Haftalık hakkın bu müşteriye giden kısmı (yaklaşık)">Haftalık hak</th>') : ''}<th class="n">Yanıt</th>${tokenHeads()}</tr></thead>
+      <tbody>${rows.map((r) => T`<tr><td title="${esc(TR(r.ad))}">${esc(TR(r.ad))}</td>
         <td><div class="share"><div class="bar"><i style="width:${(r.agirlik / total) * 100}%"></i></div><span>${pcts(pct(r))}</span></div></td>
-        ${week ? `<td class="n">${week[r.ad] ? pcts(pctText(week[r.ad].hafta)) : '—'}</td>` : ''}<td class="n">${r.istek.toLocaleString(LOC)}</td><td class="n">${short(r.token)}</td></tr>`).join('')}</tbody>
+        ${week ? `<td class="n">${week[r.ad] ? pcts(pctText(week[r.ad].hafta)) : '—'}</td>` : ''}<td class="n">${r.istek.toLocaleString(LOC)}</td>${tokenCells(r)}</tr>`).join('')}</tbody>
     </table>`;
 }
 
@@ -859,11 +866,11 @@ function customerUsage(c) {
       <div class="row"><div class="row-main"><div class="row-label">SAP çağrıları (son 7 gün)</div><div class="row-desc">${[...calls].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${esc(s)}: ${n.toLocaleString(LOC)}`).join(' · ') || T('Çağrı yok.')}</div></div></div>
     </div></div>
     ${sessions.length ? T`<div class="section-title">En çok hak harcayan sohbetler</div>
-      <table class="usage"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th><th class="n">Token</th><th style="width:150px"></th></tr></thead>
+      <table class="usage tight"><thead><tr><th>Tarih</th><th>Model</th><th class="n">Müşteri payı</th><th class="n">Yanıt</th>${tokenHeads()}<th style="width:92px"></th></tr></thead>
       <tbody>${sessions.slice(0, 10).map((o) => `<tr><td title="${esc(dateTime(o.bas))} – ${esc(dateTime(o.son))}">${esc(dateTime(o.bas))}</td><td title="${esc(o.model)}">${esc(o.model)}</td>
-        <td class="n">${pcts(pctText((o.agirlik / total) * 100))}</td><td class="n">${o.istek.toLocaleString(LOC)}</td><td class="n">${short(o.token)}</td>
+        <td class="n">${pcts(pctText((o.agirlik / total) * 100))}</td><td class="n">${o.istek.toLocaleString(LOC)}</td>${tokenCells(o)}
         <td class="n">${o.devam ? T`<button class="link" data-resume="${esc(o.id)}" title="Bu sohbeti Claude terminalinde açar">Devam et</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
-    <p class="usage-note">Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
+    <p class="usage-note">Her yanıtta sohbetin tamamı önbellekten yeniden okunur; bu yüzden önbellek sayısı hızla büyür. Bu token'lar haktan, yeni token'ın en çok onda biri kadar harcar. Yüzdeler yaklaşıktır: haftalık haktan Claude Code'a giden kısım, bu bilgisayardaki kullanıma göre müşterilere dağıtılır. Aynı hesabı başka bir bilgisayarda da kullanıyorsanız o kullanım da buraya dağılır.</p>`;
 }
 
 const periodBtns = () => [[1, T('Bugün')], [7, T('Son 7 gün')], [30, T('Son 30 gün')]]
@@ -876,7 +883,7 @@ function renderUsage() {
       ${state.usage ? state.usage.map(usageTool).join('') : T('<div class="empty">Kullanım kayıtları okunuyor…</div>')}
       ${monthsView()}
       <div class="usage-head"><h2>GitHub Copilot</h2><span class="grow">Kullanım bilgisini bilgisayara kaydetmez; GitHub hesabınızdan görülür.</span><button class="btn" data-usage-page="Copilot">Hesap sayfasını aç</button></div>
-      <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Token sayısına önbellekten okunanlar da dahildir.</p>`);
+      <p class="usage-note">Pay, model ve token türlerinin fiyat oranlarıyla hesaplanan bir tahmindir; sağlayıcının kesin hesabı değildir. Her yanıtta sohbetin tamamı önbellekten yeniden okunur; bu yüzden önbellek sayısı hızla büyür. Bu token'lar haktan, yeni token'ın en çok onda biri kadar harcar.</p>`);
 }
 
 // ---------- Değişiklikler ----------
@@ -1291,7 +1298,7 @@ function homeAi() {
     ${activityCalendar()}
     <div class="usage-bar" style="margin-top:28px">${periodBtns()}<span class="grow"></span><button class="link" data-view="${USAGE}">Ayrıntılı kullanım</button></div>
     <div class="stats" style="margin-top:12px">
-      ${tile(T('Yanıt'), num(answers), before ? (delta ? T`Önceki 7 güne göre ${delta > 0 ? '+' : '−\u2060'}${pcts(Math.abs(delta))}` : T('Önceki 7 günle aynı')) : T`${short(sum(rows, 'token'))} token`)}
+      ${tile(T('Yanıt'), num(answers), before ? (delta ? T`Önceki 7 güne göre ${delta > 0 ? '+' : '−\u2060'}${pcts(Math.abs(delta))}` : T('Önceki 7 günle aynı')) : T`${short(sum(rows, 'token') - sum(rows, 'onbellek'))} yeni token`)}
       ${tile(T('Sohbet'), num(talkList.length), talkList.length ? T`${new Set(talkList.map((o) => o.yer)).size} klasörde` : '')}
       ${tile(T('SAP çağrısı'), num(sum(calls, 'adet')), T`${new Set(calls.map((x) => `${x.yer}|${x.sunucu}`)).size} bağlantıda`)}
       ${tile(T('SAP değişikliği'), num(chg.length), chg.length ? T`${pcts(pctText((bad / chg.length) * 100))} hatalı` : T('Değişiklik yok'))}
@@ -1733,6 +1740,8 @@ function renderSettings() {
         <label class="switch"><input type="checkbox" data-cust-theme aria-label="Ekran rengi müşteriye göre değişsin" ${s.musteriTema ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div>
         <div class="row"><div class="row-main"><div class="row-label">VS Code pencerelerini müşteri rengine boya</div><div class="row-desc">Kapalıyken başlık ve durum çubuğu boyanmaz; Kokpit'teki müşteri renkleri kalır.</div></div>
         <label class="switch"><input type="checkbox" data-vsc-color aria-label="VS Code pencerelerini müşteri rengine boya" ${s.vscRenk ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
+      <div class="card"><div class="row"><div class="row-main"><div class="row-label">Plugin ve skill'ler varsayılan olarak kapalı</div><div class="row-desc">Bütün müşterilerde geçerlidir; sonradan eklenen müşteri, plugin ve skill'ler de kapalı gelir. Kokpit'in kendi skill'leri açık kalır. Müşterinin Plugin ve skiller sekmesinden tek tek açabilirsiniz.</div></div>
+        <label class="switch"><input type="checkbox" data-ext-default aria-label="Plugin ve skill'ler varsayılan olarak kapalı" ${s.uzantiKapali ? 'checked' : ''} ${s.hata ? 'disabled' : ''}></label></div></div>
       <div class="card"><form id="dev-form" class="dev-form">
         <label class="field"><span>SAP geliştirici adı</span><div class="input"><input id="dev-name" value="${esc(s.gelistirici)}" maxlength="12" placeholder="Örn. AYILMAZ" autocomplete="off" spellcheck="false"></div></label>
         <button type="submit" class="btn accent">Kaydet</button>
@@ -2504,14 +2513,17 @@ function extensionList(c) {
     <label class="switch"><input type="checkbox" data-ext="${kind}" data-name="${esc(name)}" aria-label="${esc(title)}" ${on ? 'checked' : ''}></label></div>`;
   const parts = (p) => [p.skill && T`${p.skill} skill`, p.ajan && T`${p.ajan} ajan`, p.hook && T('hook (oturum başında çalışabilir)')].filter(Boolean).join(' · ');
   const plugins = x.plugins.map((p) => row('plugin', p.id, p.acik, p.ad, [esc(p.id), parts(p)].filter(Boolean).join(' · '))).join('');
-  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [s.klasorde ? T('Müşteri klasöründe') : T('Kişisel'), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
+  const from = (s) => (s.sistem && s.klasorde ? T('Kokpit\'in skill\'i') : s.klasorde ? T('Müşteri klasöründe') : s.eslenen ? T('claude.ai hesabından') : T('Kişisel'));
+  const open = x.plugins.filter((p) => p.acik).length + x.skills.filter((s) => s.acik && !s.sistem).length;
+  const skills = x.skills.map((s) => row('skill', s.ad, s.acik, s.ad, [from(s), esc(s.aciklama)].filter(Boolean).join(' · '))).join('');
   return T`
+    <div class="tab-bar"><span>${open ? T`${open} plugin ve skill açık` : T('Kokpit\'e ait olmayanların hepsi kapalı')}</span><button class="btn" data-ext-close ${open && !state.extBusy ? '' : 'disabled'} title="Bütün plugin'leri, kişisel skill'leri ve klasördeki skill'leri bu müşteride kapatır. Kokpit'in kendi skill'leri açık kalır.">${state.extBusy ? T('Kapatılıyor…') : T('Tümünü kapat')}</button></div>
     <div class="section-title">Plugin'ler</div>
     ${x.hata ? `<div class="note warn" style="margin-bottom:12px">${ICON.err}<div>${esc(TR(x.hata))}</div></div>` : ''}
     <div class="card"><div class="rows">${plugins || T('<div class="empty">Kurulu plugin yok.</div>')}</div></div>
     <div class="section-title">Skill'ler</div>
     <div class="card"><div class="rows">${skills || T('<div class="empty">Skill yok.</div>')}</div></div>
-    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. claude.ai'den eşitlenen tekil skill'ler burada listelenmez.</div></div>`;
+    <div class="note" style="margin-top:16px">${ICON.info}<div>Seçim yalnızca bu müşterinin klasörüne yazılır ve <b>yeni açılan</b> Claude oturumlarında geçerli olur. Plugin içindeki bir skill tek başına kapatılamaz. Bütün müşterilerde kapatmak için Ayarlar > Genel'e bakın.</div></div>`;
 }
 
 async function loadExtensions(id) {
@@ -2537,6 +2549,32 @@ async function toggleExtension(c, box) {
     toast(T`${c.id} · ${ad}: ${acik ? T('açıldı') : T('kapatıldı')}. Açık Claude oturumlarını yeniden başlatın.`);
   } catch {}
   render();
+}
+
+async function closeExtensions(c) {
+  state.extBusy = true;
+  render();
+  try {
+    const r = await call('uzantilari_kapat', { id: c.id });
+    delete state.backups[c.id];
+    if (r.hata) toast(T`${r.adet} skill kapatıldı, plugin'ler kapatılamadı. ${TR(r.hata)}`, 'err');
+    else toast(T`${c.id}: ${r.adet} plugin ve skill kapatıldı. Açık Claude oturumlarını yeniden başlatın.`);
+  } catch {}
+  state.extBusy = false;
+  await loadExtensions(c.id);
+}
+
+async function toggleExtensionDefault(box) {
+  const kapali = box.checked;
+  box.disabled = true; // Claude Code'a sorulur, birkaç saniye sürebilir
+  try {
+    const warn = await call('uzanti_varsayilan_kaydet', { kapali });
+    state.ext = {};
+    state.backups = {};
+    if (warn.length) toast(T`Bazıları uygulanamadı: ${warn.map(TR).join(' ')}`, 'err');
+    else toast(kapali ? T('Plugin ve skill\'ler bütün müşterilerde kapatıldı. Açık Claude oturumlarını yeniden başlatın.') : T('Kokpit\'in kapattığı plugin ve skill\'ler geri açıldı. Açık Claude oturumlarını yeniden başlatın.'));
+  } catch {}
+  await loadSettings();
 }
 
 // ---------- Basit Markdown (CLAUDE.md görüntüleme) ----------
@@ -2633,12 +2671,14 @@ function kokpitRules(c) {
     ${body}`;
 }
 
-/** Nesne tipleri, ağaçtaki sırayla: [belge.rs'teki ad, başlık]. */
-const OBJ_GROUPS = [['Sınıf', T('Sınıflar')], ['Interface', T('Interface\'ler')], ['Fonksiyon', T('Fonksiyonlar')], ['Program', T('Programlar')], ['Include', T('Include\'lar')], ['Tablo', T('Tablolar')], ['Yapı', T('Yapılar')],
-  ['Sözlük', T('Diğer sözlük nesneleri')], ['CDS', 'CDS'], ['Mesaj sınıfı', T('Mesaj sınıfları')], ['Enhancement', T('Enhancement\'lar')], ['UI5', 'UI5'], ['Diğer', T('Diğer nesneler')]];
+/** Paketin altındaki klasörler, SE80'deki düzenle: [başlık, belge.rs'teki tip veya alt klasörler]. */
+const OBJ_GROUPS = [[T('Sözlük nesneleri'), [[T('Tablolar'), 'Tablo'], [T('Yapılar'), 'Yapı'], [T('Diğer sözlük nesneleri'), 'Sözlük']]], [T('Sınıf kütüphanesi'), [[T('Sınıflar'), 'Sınıf'], [T('Interface\'ler'), 'Interface']]],
+  [T('Programlar'), 'Program'], [T('Fonksiyon grupları'), 'Fonksiyon grubu'], [T('Fonksiyonlar'), 'Fonksiyon'], [T('Include\'lar'), 'Include'], [T('Mesaj sınıfları'), 'Mesaj sınıfı'], ['CDS', 'CDS'], [T('Enhancement\'lar'), 'Enhancement'], ['UI5', 'UI5'], [T('Diğer nesneler'), 'Diğer']];
+const OBJ_KIND = { Sınıf: T('Sınıf'), Fonksiyon: T('Fonksiyon'), 'Fonksiyon grubu': T('Fonksiyon grubu'), Tablo: T('Tablo'), Yapı: T('Yapı'), Sözlük: T('Sözlük nesnesi'), 'Mesaj sınıfı': T('Mesaj sınıfı'), Diğer: T('Diğer') };
 
-/** Farklı uygulamalarda aynı adlı UI5 dosyaları olur (Main.controller.js); onları paket ayırır. */
-const objId = (s) => (s.grup === 'UI5' && s.paket ? `${s.paket}/${s.ad}` : s.ad);
+/** Farklı uygulamalarda aynı adlı UI5 dosyaları olur (Main.controller.js); onları paket ayırır. Grubun adı bir modülünkiyle aynı olabilir. */
+const groupId = (ad) => `${ad} (grup)`;
+const objId = (s) => (s.grup === 'UI5' && s.paket ? `${s.paket}/${s.ad}` : s.grup === 'Fonksiyon grubu' ? groupId(s.ad) : s.ad);
 
 /** Belgelerdeki nesneler: { id, ad, grup, paket, kayitlar: [{ d, bolumler }] } ; kayıtlar yeniden eskiye. */
 function docObjects(docs) {
@@ -2661,22 +2701,70 @@ function docObjects(docs) {
     o.paket = all.find((s) => s.paket)?.paket ?? '';
     // Include'ları, kodunu içeren en yeni kayıttan.
     o.include = o.kayitlar.map((k) => k.bolumler.flatMap((s) => s.include)).find((l) => l.length) ?? [];
+    o.ust = all.find((s) => s.ust)?.ust ?? '';
+  }
+  // Başlığı ne derse desin, bir programın INCLUDE ettiği veya içinde yalnızca yerel sınıf olan nesne include'dur.
+  const called = new Set([...map.values()].flatMap((o) => o.include));
+  for (const o of map.values()) {
+    const all = o.kayitlar.flatMap((k) => k.bolumler);
+    const local = !/(^|_)C[LX]_/.test(o.ad) && all.some((s) => s.sinif === false && !/test/i.test(s.baslik)) && !all.some((s) => s.sinif);
+    if (o.grup === 'Sınıf' ? called.has(o.ad) || local : ['Program', 'Diğer'].includes(o.grup) && called.has(o.ad) && o.kayitlar[0].d.tur !== 'nesne') o.grup = 'Include';
   }
   return [...map.values()].sort((a, b) => byName(a.ad, b.ad));
 }
 
-/** Include'lar onları çağıran programın altındadır; ortak include her programında görünür. { kids: id -> nesneler, roots } */
+/** Program > include'lar, fonksiyon grubu > modüller ve include'lar. Ortak include her programında görünür. { kids: nesne -> { modul, include }, roots } */
 function docNest(objects) {
   const byId = new Map(objects.map((o) => [o.id, o]));
-  const kids = new Map(objects.map((o) => [o.id, o.include.map((n) => byId.get(n)).filter((x) => x?.grup === 'Include' && x !== o)]));
-  const owned = new Set([...kids.values()].flat());
-  const roots = objects.filter((o) => !owned.has(o));
+  const groups = new Map(objects.filter((o) => o.grup === 'Fonksiyon grubu').map((o) => [o.ad, o]));
+  // Kendisi arşivde olmayan grup yalnızca başlık olarak durur.
+  for (const o of objects) {
+    if (o.grup === 'Fonksiyon' && o.ust && !groups.has(o.ust)) groups.set(o.ust, { id: groupId(o.ust), ad: o.ust, grup: 'Fonksiyon grubu', paket: '', include: [], sanal: true });
+  }
+  const all = [...objects, ...[...groups.values()].filter((g) => g.sanal)];
+  const kids = new Map(all.map((o) => [o, { modul: [], include: o.include.map((n) => byId.get(n)).filter((x) => x?.grup === 'Include' && x !== o) }]));
+  // LZFGF01, ZFG grubunundur; birkaç grup uyuyorsa adı en uzun olan.
+  const byLength = [...groups.values()].sort((a, b) => b.ad.length - a.ad.length);
+  for (const o of objects) {
+    const g = o.grup === 'Fonksiyon' ? groups.get(o.ust) : o.grup === 'Include' ? byLength.find((x) => o.ad.startsWith(x.ad.replace(/[^/]+$/, 'L$&'))) : null;
+    if (!g) continue;
+    const list = kids.get(g)[o.grup === 'Include' ? 'include' : 'modul'];
+    if (!list.includes(o)) list.push(o);
+    if (g.sanal) g.paket ||= o.paket;
+  }
+  const below = (o) => [...kids.get(o).modul, ...kids.get(o).include];
+  const owned = new Set(all.flatMap(below));
+  const roots = all.filter((o) => !owned.has(o)).sort((a, b) => byName(a.ad, b.ad));
   // Birbirini çağıran include'lar kaybolmasın: hiçbir kökten ulaşılamayan da kök olur.
   const seen = new Set();
-  const visit = (o) => { if (!seen.has(o)) { seen.add(o); kids.get(o.id).forEach(visit); } };
+  const visit = (o) => { if (!seen.has(o)) { seen.add(o); below(o).forEach(visit); } };
   roots.forEach(visit);
-  for (const o of objects) if (!seen.has(o)) { roots.push(o); visit(o); }
+  for (const o of all) if (!seen.has(o)) { roots.push(o); visit(o); }
   return { kids, roots };
+}
+
+/** Ağacın düğümleri: { key, ad, o?, adet, alt }. `o` nesnedir; klasörde ve arşivde olmayan grupta yoktur. */
+function docNodes(c, objects) {
+  const { kids, roots } = docNest(objects);
+  const folder = (path, ad, alt, adet = alt.length) => (alt.length ? [{ key: foldKey(c, ...path), ad, adet, alt }] : []);
+  const node = (o, path, up = []) => {
+    const at = [...path, o.id];
+    const line = [...up, o];
+    const list = (l, name) => l.filter((k) => !line.includes(k)).map((k) => node(k, [...at, name], line));
+    const alt = [...folder([...at, 'modul'], T('Fonksiyon modülleri'), list(kids.get(o).modul, 'modul')), ...folder([...at, 'include'], T('Include\'lar'), list(kids.get(o).include, 'include'))];
+    return { key: foldKey(c, ...at), ad: o.ad, o: o.sanal ? null : o, adet: '', alt };
+  };
+  const reach = (n, set) => { if (n.o) set.add(n.o); n.alt.forEach((k) => reach(k, set)); return set; };
+  return [...new Set(roots.map((o) => o.paket))].sort((a, b) => !a - !b || byName(a, b)).flatMap((p) => {
+    const at = ['paket', p];
+    const type = ([title, g]) => {
+      if (!Array.isArray(g)) return folder([...at, g], title, roots.filter((o) => o.paket === p && o.grup === g).map((o) => node(o, [...at, g])));
+      const alt = g.flatMap(type);
+      return folder([...at, title], title, alt, alt.reduce((n, x) => n + x.adet, 0));
+    };
+    const alt = OBJ_GROUPS.flatMap(type);
+    return folder(at, p || T('Paketi bilinmeyenler'), alt, alt.reduce((set, n) => reach(n, set), new Set()).size);
+  });
 }
 
 const docDate = (t) => (t ? t.split('-').reverse().join('.') : '');
@@ -2756,56 +2844,45 @@ function objParts(o) {
   return { name, names: names.length > 1 ? names : [] };
 }
 
-function objItem(o, sel, desc = '') {
+function objItem(o, sel, desc = '', depth = 0) {
+  const at = `style="--d:${depth}"`;
   const active = sel.nesne === o.id;
   const jobs = o.kayitlar.filter(({ d }) => d.tur === 'is').length;
-  return `<button class="doc-item obj ${active && !sel.parca ? 'active' : ''}" data-obj="${esc(o.id)}" title="${esc(o.ad)}"><span class="mono">${esc(o.ad)}</span>${desc || jobs > 1 ? `<small>${esc([desc, jobs > 1 && T`${jobs} işte`].filter(Boolean).join(' · '))}</small>` : ''}</button>${active
-    ? objParts(o).names.map((p) => `<button class="doc-item part ${sel.parca === p ? 'active' : ''}" data-obj="${esc(o.id)}" data-part="${esc(p)}" title="${esc(p)}"><span class="mono">${esc(p)}</span></button>`).join('') : ''}`;
+  return `<button class="doc-item obj ${active && !sel.parca ? 'active' : ''}" ${at} data-obj="${esc(o.id)}" title="${esc(o.ad)}"><span class="mono">${esc(o.ad)}</span>${desc || jobs > 1 ? `<small>${esc([desc, jobs > 1 && T`${jobs} işte`].filter(Boolean).join(' · '))}</small>` : ''}</button>${active
+    ? objParts(o).names.map((p) => `<button class="doc-item part ${sel.parca === p ? 'active' : ''}" ${at} data-obj="${esc(o.id)}" data-part="${esc(p)}" title="${esc(p)}"><span class="mono">${esc(p)}</span></button>`).join('') : ''}`;
 }
 
 const foldKey = (c, ...path) => [c.id, ...path].join('#');
 
-/** Seçilen nesnenin paketi, tipi ve üstündeki program ağaçta açılır. */
+/** Nesne sayısı azsa bütün ağaç, çoksa yalnızca paketler açık başlar. */
+const docOpen = (n, depth, small) => state.docFold.get(n.key) ?? (small || !depth);
+const docSmall = (objects) => objects.length <= 30;
+
+/** Seçilen nesne ağaçta görünür olur: üstündeki klasörler ve program açılır. */
 function revealObj(c, id) {
   if (!Array.isArray(state.docs[c.id])) return;
-  const { kids, roots } = docNest(docObjects(state.docs[c.id]));
-  const path = (o, up = []) => (o.id === id ? [...up, o] : up.includes(o) ? null : kids.get(o.id).reduce((r, k) => r ?? path(k, [...up, o]), null));
-  const line = roots.reduce((r, o) => r ?? path(o), null);
-  if (!line) return;
-  const o = line[0];
-  line.slice(0, -1).forEach((x) => state.docFold.set(foldKey(c, 'include', x.id), true));
-  state.docFold.set(foldKey(c, 'paket', o.paket), true);
-  state.docFold.set(foldKey(c, 'paket', o.paket, o.grup), true);
+  const objects = docObjects(state.docs[c.id]);
+  const paths = (n, up) => (n.o?.id === id ? [up] : n.alt.flatMap((k) => paths(k, [...up, n])));
+  const all = docNodes(c, objects).flatMap((n) => paths(n, []));
+  // Ortak include birkaç yerdedir; biri zaten görünüyorsa ötekiler açılmaz.
+  if (all.some((l) => l.every((n, i) => docOpen(n, i, docSmall(objects))))) return;
+  all[0]?.forEach((n) => state.docFold.set(n.key, true));
 }
 
 function docTree(c, docs, objects, sel) {
-  // Açılıp kapatılan gruplar hatırlanır.
-  const node = (key, cls, name, count, body, start = true) => {
-    if (!count) return '';
-    const open = state.docFold.get(key) ?? start;
-    return `<button class="doc-group ${cls}" data-fold="${esc(key)}" aria-expanded="${open}"><span class="chev">${ICON.chev}</span><span>${esc(name)}</span><small>${count}</small></button>${open ? `<div class="${cls}">${body()}</div>` : ''}`;
+  const fold = (n, depth, open) => `<button class="doc-group ${depth ? '' : 'pkg'}" style="--d:${depth}" data-fold="${esc(n.key)}" aria-expanded="${open}"><span class="chev">${ICON.chev}</span><span>${esc(n.ad)}</span><small>${n.adet}</small></button>`;
+  const small = docSmall(objects);
+  const draw = (n, depth) => {
+    if (n.o && !n.alt.length) return objItem(n.o, sel, '', depth);
+    const open = docOpen(n, depth, small);
+    const head = n.o ? T`<div class="doc-prog"><button class="doc-fold" style="--d:${depth}" data-fold="${esc(n.key)}" aria-expanded="${open}" aria-label="${esc(n.ad)}: alt nesneler"><span class="chev">${ICON.chev}</span></button>${objItem(n.o, sel, '', depth)}</div>` : fold(n, depth, open);
+    return head + (open ? n.alt.map((k) => draw(k, depth + 1)).join('') : '');
   };
-  const group = (name, items) => node(foldKey(c, 'grup', name), '', name, items.length, () => items.join(''));
-  // Paket > Tip > Nesne > Include. Çok nesne varsa tipler kapalı başlar.
-  const { kids, roots } = docNest(objects);
-  const small = objects.length <= 30;
-  const reach = (o, set) => { if (!set.has(o)) { set.add(o); kids.get(o.id).forEach((k) => reach(k, set)); } return set; };
-  const item = (o, up = []) => {
-    const mine = kids.get(o.id).filter((k) => !up.includes(k));
-    if (!mine.length) return objItem(o, sel);
-    const key = foldKey(c, 'include', o.id);
-    const open = state.docFold.get(key) ?? small;
-    return T`<div class="doc-prog"><button class="doc-fold" data-fold="${esc(key)}" aria-expanded="${open}" aria-label="${esc(o.ad)}: include'lar" title="${mine.length} include"><span class="chev">${ICON.chev}</span></button>${objItem(o, sel)}</div>${open ? `<div class="doc-kids">${mine.map((k) => item(k, [...up, o])).join('')}</div>` : ''}`;
+  const tree = docNodes(c, objects).map((n) => draw(n, 0)).join('');
+  const group = (name, items) => {
+    const n = { key: foldKey(c, 'grup', name), ad: name, adet: items.length };
+    return items.length ? fold(n, 0, docOpen(n, 0)) + (docOpen(n, 0) ? items.join('') : '') : '';
   };
-  const packages = [...new Set(roots.map((o) => o.paket))].sort((a, b) => !a - !b || byName(a, b));
-  const tree = packages.map((p) => {
-    const mine = roots.filter((o) => o.paket === p);
-    const total = mine.reduce((set, o) => reach(o, set), new Set()).size;
-    return node(foldKey(c, 'paket', p), 'pkg', p || T('Paketi bilinmeyenler'), total, () => OBJ_GROUPS.map(([g, title]) => {
-      const l = mine.filter((o) => o.grup === g);
-      return node(foldKey(c, 'paket', p, g), 'type', title, l.length, () => l.map((o) => item(o)).join(''), small);
-    }).join(''));
-  }).join('');
   const of = (tur) => docs.filter((d) => d.tur === tur);
   const topics = [...new Set(of('konu').map((d) => d.konu))].sort(byName);
   return tree
@@ -2842,7 +2919,7 @@ function objectPage(c, docs, o, parca) {
   const part = objParts(o);
   const label = (d) => [{ nesne: T('Son kayıt'), gecmis: T('Önceki hâl') }[d.tur], [docDate(d.tarih), d.saat].filter(Boolean).join(' '), d.sistem, d.tur === 'nesne' || d.tur === 'gecmis' ? d.is || d.request : d.baslik].filter(Boolean).join(' · ');
   const notes = docs.filter((d) => d.tur === 'not' && fold(d.baslik).includes(fold(o.ad)));
-  return T`<div class="docs-head"><div class="grow"><h2 class="mono">${esc(o.ad)}${parca ? ` <small>${esc(parca)}</small>` : ''}</h2><div class="row-desc">${esc([o.paket, o.grup, jobs && T`${jobs} işte geçiyor`].filter(Boolean).join(' · '))}</div></div>
+  return T`<div class="docs-head"><div class="grow"><h2 class="mono">${esc(o.ad)}${parca ? ` <small>${esc(parca)}</small>` : ''}</h2><div class="row-desc">${esc([o.paket, OBJ_KIND[o.grup] ?? o.grup, jobs && T`${jobs} işte geçiyor`].filter(Boolean).join(' · '))}</div></div>
       ${last.tur === 'nesne' ? T`<button class="btn small" data-doc-show="${esc(last.yol)}">Klasörde göster</button>` : ''}
       <button class="btn small" data-note-new="${esc(o.ad)}">Not ekle</button></div>
     <div class="note" style="margin-bottom:12px">${ICON.info}<div>Arşivlendiği günkü kod; SAP'deki güncel hâli farklı olabilir.</div></div>
@@ -2857,7 +2934,10 @@ function objectPage(c, docs, o, parca) {
   }).join('')}`;
 }
 
-/** "SAP'den al": ada veya request'e göre nesne arar, seçilenleri arşive kaydeder. */
+/** Paket alınırken seçili gelen tipler: yalnızca kod. */
+const CODE_TYPES = new Set(['PROG', 'INCL', 'CLAS', 'INTF', 'FUGR', 'FUGR/FF', 'FUGR/I', 'DDLS', 'DCLS', 'DDLX', 'BDEF', 'SRVD']);
+
+/** "SAP'den al": ada, pakete veya request'e göre nesne arar, seçilenleri arşive kaydeder. Include, ana programıyla birlikte gelir. */
 async function archiveDialog(c) {
   const systems = c.systems.filter((x) => x.credSaved);
   let s = systems[0];
@@ -2877,8 +2957,8 @@ async function archiveDialog(c) {
   openDialog(T`<form>
       <div class="dialog-body">
         <h2>SAP'den arşive al</h2>
-        <p>${esc(c.id)} · ${esc(s.name)}. Nesnelerin SAP'deki aktif kodu <code class="mono">docs\\nesne</code> altına kaydedilir. SAP'de hiçbir şey değişmez.</p>
-        <div class="docs-bar"><div class="input"><input id="ar-q" placeholder="Nesne adı (ZPP_R*) veya request numarası" aria-label="Nesne adı veya request numarası" autocomplete="off" spellcheck="false"></div><button type="submit" class="btn" id="ar-find">Ara</button></div>
+        <p>${esc(c.id)} · ${esc(s.name)}. Nesnelerin SAP'deki aktif kodu <code class="mono">docs\\nesne</code> altına kaydedilir. Include ana programıyla, program include'larıyla birlikte gelir. SAP'de hiçbir şey değişmez.</p>
+        <div class="docs-bar"><div class="input"><input id="ar-q" placeholder="Nesne adı (ZPP_R*), paket veya request" aria-label="Nesne adı, paket veya request" autocomplete="off" spellcheck="false"></div><button type="submit" class="btn" id="ar-find">Ara</button></div>
         <div id="ar-list"></div>
         <div class="error"></div>
       </div>
@@ -2888,6 +2968,7 @@ async function archiveDialog(c) {
     const err = (m) => { el('.error').textContent = m; };
     let found = [];
     let query = '';
+    let pending = null; // ana program sorulurken bekleyen seçim
     const picked = () => [...d.querySelectorAll('[data-pick]:checked')].map((x) => found[Number(x.dataset.pick)]);
     const count = () => { const n = picked().length; el('#ar-save').disabled = !n; el('#ar-save').textContent = n ? T`${n} nesneyi arşive al` : T('Arşive al'); };
     const busy = (on, text = '') => { d.querySelectorAll('button:not([data-no]), input').forEach((x) => { x.disabled = on; }); el('#ar-find').textContent = on && text === T('Aranıyor…') ? text : T('Ara'); if (on && text !== T('Aranıyor…')) el('#ar-save').textContent = text; };
@@ -2896,44 +2977,63 @@ async function archiveDialog(c) {
     el('#ar-q').focus();
     d.addEventListener('change', (e) => {
       if (e.target.id === 'ar-all') d.querySelectorAll('[data-pick]').forEach((x) => { x.checked = e.target.checked; });
-      count();
+      if (!pending) count();
     });
     el('form').onsubmit = async (e) => {
       e.preventDefault();
       query = el('#ar-q').value.trim().toUpperCase();
       if (!query || el('#ar-find').disabled) return;
       err('');
+      pending = null;
       busy(true, T('Aranıyor…'));
       try {
         const r = await invoke('arsiv_ara', { id: c.id, sistem: s.name, onay: s.live, metin: query });
         found = r.nesneler;
-        // Request'in nesneleri seçili gelir; ada göre aramada kullanıcı seçer.
+        // Request'in nesneleri ve paketin kodları seçili gelir; ada göre aramada kullanıcı seçer.
         const on = /^[A-Z0-9]{3}K\w{6}$/.test(query) ? 'checked' : '';
+        const mark = (o) => on || (r.paket && CODE_TYPES.has(o.type) ? 'checked' : '');
         el('#ar-list').innerHTML = found.length ? T`<label class="sys-item"><input type="checkbox" id="ar-all" ${on}><span class="grow">Hepsini seç (${found.length})</span></label>
-          <div class="sys-list short">${found.map((o, i) => `<label class="sys-item"><input type="checkbox" data-pick="${i}" ${on}><span class="grow">${esc(o.name)}<small>${esc(o.description)}</small></span><span class="mono">${esc(o.type)}</span></label>`).join('')}</div>${r.kesildi ? T`<p>Yalnızca ilk ${found.length} nesne listelendi; adı daraltın.</p>` : ''}` : T('<div class="docs-none">Arşivlenebilecek nesne bulunamadı.</div>');
+          <div class="sys-list short">${found.map((o, i) => `<label class="sys-item"><input type="checkbox" data-pick="${i}" ${mark(o)}><span class="grow">${esc(o.name)}<small>${esc(o.description)}</small></span><span class="mono">${esc(o.type)}</span></label>`).join('')}</div>${r.kesildi ? T`<p>Yalnızca ilk ${found.length} nesne listelendi; adı daraltın.</p>` : ''}` : T('<div class="docs-none">Arşivlenebilecek nesne bulunamadı.</div>');
       } catch (x) { failed(x); }
       busy(false);
       count();
     };
     el('#ar-save').onclick = async () => {
-      const list = picked();
+      const list = pending?.list ?? picked();
       err('');
       busy(true, T('Kaydediliyor…'));
       try {
-        const { sonuc } = await invoke('arsiv_kaydet', { id: c.id, sistem: s.name, onay: s.live, nesneler: list, request: query });
+        const main = pending ?? { list, ...(list.some((o) => o.type === 'INCL' || o.type === 'FUGR/I') ? await invoke('arsiv_ana_program', { id: c.id, sistem: s.name, onay: s.live, nesneler: list }) : { ekle: [], sor: [], yok: [] }) };
+        const programs = [...new Map(main.sor.flatMap((x) => x.programlar).map((o) => [`${o.type}:${o.name}`, o])).values()];
+        if (!pending && programs.length) {
+          pending = main;
+          el('#ar-list').innerHTML = T`<p>Bazı include'lar birden çok programda kullanılıyor. Hangileri de alınsın?</p>
+            <div class="sys-list short">${programs.map((o, i) => `<label class="sys-item"><input type="checkbox" data-main="${i}"><span class="grow">${esc(o.name)}<small>${esc(main.sor.filter((x) => x.programlar.some((y) => y.name === o.name)).map((x) => x.ad).join(', '))}</small></span></label>`).join('')}</div>`;
+          busy(false);
+          el('#ar-save').textContent = T('Devam');
+          return;
+        }
+        const ana = [...main.ekle, ...[...d.querySelectorAll('[data-main]:checked')].map((x) => programs[Number(x.dataset.main)])];
+        const { sonuc } = await invoke('arsiv_kaydet', { id: c.id, sistem: s.name, onay: s.live, nesneler: list, ana, request: query });
+        const more = sonuc.filter((x) => x.related && x.status !== 'error').length;
         const bad = sonuc.filter((x) => x.status === 'error');
         const same = sonuc.filter((x) => x.status === 'same').length;
         const ok = sonuc.length - bad.length;
         close();
-        if (ok) toast(T`${c.id}: ${ok} nesne arşivde${same ? T`, ${same} tanesi zaten günceldi` : ''}.`);
+        if (ok) toast(T`${c.id}: ${ok} nesne arşivde${more ? T`, ${more} tanesi bağlı program, include veya modül` : ''}${same ? T`, ${same} tanesi zaten günceldi` : ''}.`);
+        if (main.yok.length) toast(T`Size ait ana programı bulunamayan include: ${main.yok.slice(0, 5).join(', ')}${main.yok.length > 5 ? T` ve ${main.yok.length - 5} nesne daha` : ''}`);
         if (bad.length) toast(T`Alınamayan: ${bad.map((x) => `${x.name} (${TR(x.error)})`).slice(0, 5).join(', ')}${bad.length > 5 ? T` ve ${bad.length - 5} nesne daha` : ''}`, 'err');
         delete state.docs[c.id];
         state.docText.clear();
         const first = sonuc.find((x) => x.status !== 'error');
-        if (first) state.docSel[c.id] = { nesne: first.name };
+        if (first) state.docSel[c.id] = { nesne: first.type === 'FUGR' ? groupId(first.name) : first.name };
         delete state.docQuery[c.id];
         render();
-      } catch (x) { failed(x); busy(false); count(); }
+      } catch (x) {
+        failed(x);
+        busy(false);
+        if (pending) el('#ar-save').textContent = T('Devam'); else count();
+      }
     };
   });
 }
@@ -3885,6 +3985,7 @@ $('#main').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(t.closest('.code').querySelector('pre').textContent); toast(T('Kod kopyalandı.')); } catch { toast(T('Kopyalanamadı.'), 'err'); }
     return;
   }
+  if (t.dataset.extClose !== undefined && c) return closeExtensions(c);
   if (t.dataset.tab) { state.tab = t.dataset.tab; state.editing = null; if (c) delete state.ext[c.id]; if (c) delete state.rules[`${c.id}#kokpit`]; render(); if (state.tab === 'belgeler' && c) reloadDocs(c); return; }
 
   if (t.dataset.act && c) {
@@ -4088,6 +4189,7 @@ $('#main').addEventListener('change', async (e) => {
   const c = state.customers.find((x) => x.id === state.view);
   if (e.target.dataset.ext && c) return toggleExtension(c, e.target);
   if (e.target.dataset.pkgAll !== undefined && state.editing) { state.editing.all = e.target.checked; return render(); }
+  if (e.target.dataset.extDefault !== undefined) return toggleExtensionDefault(e.target);
   if (e.target.dataset.vscColor !== undefined) return togglePainting(e.target.checked);
   if (e.target.dataset.custTheme !== undefined) return call('musteri_tema_kaydet', { acik: e.target.checked }).catch(() => {}).then(loadSettings);
   if (e.target.dataset.tray !== undefined) return call('tepsi_kaydet', { acik: e.target.checked }).catch(() => {}).then(loadSettings);

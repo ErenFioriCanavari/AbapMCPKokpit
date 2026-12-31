@@ -5,6 +5,7 @@
 use crate::dosya;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +43,8 @@ pub struct Settings {
     pub musteri_tema: bool,
     /// Pencere kapatılınca Kokpit sistem tepsisinde çalışmaya devam eder.
     pub tepsi: bool,
+    /// Plugin ve skill'ler bütün müşterilerde varsayılan olarak kapalı mı.
+    pub uzanti_kapali: bool,
     /// Dosya okunamadıysa nedeni; sunucu bu durumda bütün kuralları açık sayar.
     pub hata: Option<String>,
 }
@@ -118,6 +121,7 @@ pub fn read(kokpit_dir: &Path) -> Settings {
         vsc_renk: paints(&v),
         musteri_tema: v["customerTheme"] != false,
         tepsi: v["tray"] == true,
+        uzanti_kapali: v["extensions"]["off"] == true,
         customers: if v["customers"].is_object() { v["customers"].clone() } else { json!({}) },
         limits: if v["limits"].is_object() { v["limits"].clone() } else { json!({}) },
         hata,
@@ -364,8 +368,61 @@ fn prune(root: &mut Map<String, Value>) {
     }
 }
 
+/// "Varsayılan olarak kapalı" ayarının bir müşteride kapattıkları. Ayar geri alınınca yalnızca bunlar açılır;
+/// kullanıcının kendi seçtikleri kalır.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Closed {
+    pub plugins: Vec<String>,
+    pub skills: Vec<String>,
+}
+
+/// Ayar açık mı ve müşteri başına kapattıkları.
+pub fn extensions(kokpit_dir: &Path) -> Result<(bool, BTreeMap<String, Closed>), String> {
+    let v = load(kokpit_dir)?;
+    let e = &v["extensions"];
+    let applied = e["applied"].as_object().into_iter().flatten()
+        .map(|(id, c)| (id.clone(), Closed { plugins: ids(&c["plugins"]), skills: ids(&c["skills"]) })).collect();
+    Ok((e["off"] == true, applied))
+}
+
+fn save_extensions(kokpit_dir: &Path, off: bool, applied: &BTreeMap<String, Closed>) -> Result<(), String> {
+    let mut v = load(kokpit_dir)?;
+    let root = v.as_object_mut().ok_or("ayarlar.json geçerli değil.")?;
+    if !off && applied.is_empty() {
+        root.remove("extensions");
+    } else {
+        let l: Map<String, Value> = applied.iter().map(|(id, c)| (id.clone(), json!({ "plugins": c.plugins, "skills": c.skills }))).collect();
+        root.insert("extensions".into(), json!({ "off": off, "applied": l }));
+    }
+    save(kokpit_dir, &v)
+}
+
+pub fn set_extensions_off(kokpit_dir: &Path, off: bool) -> Result<(), String> {
+    let (_, applied) = extensions(kokpit_dir)?;
+    save_extensions(kokpit_dir, off, &applied)
+}
+
+/// Müşterinin kaydını değiştirir; `None` siler.
+pub fn set_closed(kokpit_dir: &Path, customer: &str, closed: Option<Closed>) -> Result<(), String> {
+    let (off, mut applied) = extensions(kokpit_dir)?;
+    let old = applied.get(customer).cloned();
+    if old == closed {
+        return Ok(());
+    }
+    match closed {
+        Some(c) => applied.insert(customer.into(), c),
+        None => applied.remove(customer),
+    };
+    save_extensions(kokpit_dir, off, &applied)
+}
+
 /// Müşterinin kural istisnalarını yeni ada taşır; `new` yoksa siler.
 pub fn move_customer(kokpit_dir: &Path, old: &str, new: Option<&str>) -> Result<(), String> {
+    let closed = extensions(kokpit_dir)?.1.remove(old);
+    if let Some(n) = new {
+        set_closed(kokpit_dir, n, closed)?;
+    }
+    set_closed(kokpit_dir, old, None)?;
     let mut v = load(kokpit_dir)?;
     if let Some(p) = v["limits"][old].as_u64() {
         set_limit(kokpit_dir, old, None)?;
